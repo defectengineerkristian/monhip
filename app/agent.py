@@ -30,6 +30,7 @@ import filedrop
 import gitwork
 import images
 import memory
+import netzwerk
 import notebook
 import office
 import ordnen
@@ -475,6 +476,15 @@ AUDIOBOOK_TOOLS = [  # Chat mit Dateizugriff, Gruppe „media“: Hörbuch aus e
                     "nur wenn der Nutzer ausdrücklich erst eine Übersicht will; sonst weglassen"}),
 ]
 
+NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen, nur lesend (netzwerk.py)
+    _tool("netzwerk_ansehen", "Zeigt das Netzwerk – nur lesend, ändert nichts und sieht keine Inhalte. dieser_pc: "
+          "welche Programme dieses PCs gerade mit welchen Servern verbunden sind und die Datenmenge seit dem Start; "
+          "heimnetz: welche Geräte im Heimnetz erreichbar sind (Name, IP, Router); internet: Leitung, Höchst- und "
+          "aktuelle Geschwindigkeit und Datenmenge am Router (über UPnP).", optional=("bereich",),
+          bereich={"type": "string", "enum": ["dieser_pc", "heimnetz", "internet"],
+                   "description": "Standard: dieser_pc"}),
+]
+
 NOTEBOOK_TOOLS = [  # mit Dateizugriff, Gruppe „notebooks“: Jupyter-Notebooks (notebook.py)
     _tool("notebook_lesen", "Liest ein Jupyter-Notebook (.ipynb): jede Zelle mit Nummer, Typ und Inhalt, dazu ihre "
           "Ausgaben (gekürzt) und Fehler. Abbildungen (Diagramme, Bilder) bekommst du als Bild angehängt, wenn du "
@@ -523,7 +533,7 @@ CONFIRMS_ITSELF = frozenset({
 # Werkzeuggruppen, die man in den Einstellungen abschalten kann (jede kostet bei jeder Anfrage Kontext) – nur zusammen
 # mit ihrer Voraussetzung (Dateien, Befehle, Internet) aktiv; Agent(groups={name: False}) schaltet ab, Standard an
 TOOL_GROUPS = ("calc", "checkpoints", "plan", "office", "organize", "media", "processes", "download", "clipboard",
-               "notebooks")
+               "notebooks", "network")
 
 LABELS = {
     "list_directory": tr('Ordner ansehen'), "read_file": tr('Datei lesen'), "write_file": tr('Datei schreiben'),
@@ -560,6 +570,7 @@ LABELS = {
     "notebook_zelle": tr('Notebook ändern'), "notebook_anlegen": tr('Notebook anlegen'),
     "notebook_ausfuehren": tr('Notebook ausführen'), "bild_erzeugen": tr('Bild erzeugen'),
     "bild_bearbeiten": tr('Bild bearbeiten'), "hoerbuch_erstellen": tr('Hörbuch erstellen'),
+    "netzwerk_ansehen": tr('Netzwerk ansehen'),
 }
 ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "browser_lesen": "🌐", "browser_klicken": "🌐",
          "browser_eingeben": "🌐", "browser_nutzer_fragen": "🌐", "search_files": "⌕", "write_file": "✎", "edit_file": "✎",
@@ -573,7 +584,7 @@ ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "
          "pdf_bearbeiten": "✎", "bilder_bearbeiten": "▣", "rechnen": "=", "download_file": "⬇",
          "clipboard_read": "📋", "clipboard_write": "📋", "fenster_liste": "▣", "fenster_bedienen": "⌨",
          "notebook_lesen": "📓", "notebook_zelle": "✎", "notebook_anlegen": "📓", "notebook_ausfuehren": "❯",
-         "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "hoerbuch_erstellen": "🎧"}  # Experten-Modus sonst ohne
+         "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐"}  # Experten-Modus sonst ohne
 # Bildzeichen
 
 FILE_PROMPT = (
@@ -624,6 +635,8 @@ ORGANIZE_PROMPT = (
     "freigibt.")
 
 MEDIA_PROMPT = "PDFs bearbeitest du mit pdf_bearbeiten, viele Bilder mit bilder_bearbeiten (beide legen neue Dateien an)."
+NETWORK_PROMPT = ("Fragen zum Netzwerk (Verbindungen dieses PCs, Geräte im Heimnetz, Internet-Geschwindigkeit): "
+                  "netzwerk_ansehen – statt eigener Befehle.")
 AUDIOBOOK_PROMPT = ("Hörbuch, Vorlesen oder Audio aus einer PDF: IMMER hoerbuch_erstellen – keine eigenen Skripte, keine "
                     "Pakete installieren, keine Online-Stimmen. Ruf es gleich ohne vorschau auf: Monhip zeigt dem Nutzer "
                     "vor dem Erzeugen selbst Kapitel, Dauer und Ordner zur Bestätigung. vorschau=true nur, wenn er "
@@ -1044,7 +1057,7 @@ class Agent:
                  share_files: bool = False, expert=None, expert_start=None, notes=None, room=None,
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
-                 audiobook: bool = False):
+                 audiobook: bool = False, network: bool = False):
         self.confirm = confirm              # confirm(titel, text) -> "yes" | "no" | "all", blockiert bis Antwort
         # Werkzeuggruppen (TOOL_GROUPS) – abgeschaltete stehen weder in den Werkzeugen noch im System-Prompt
         self.groups = {g: bool((groups or {}).get(g, True)) for g in TOOL_GROUPS}
@@ -1113,6 +1126,7 @@ class Agent:
                       + (ORGANIZE_TOOLS if files and g["organize"] else [])
                       + (MEDIA_TOOLS if files and g["media"] else [])
                       + (AUDIOBOOK_TOOLS if audiobook and files and g["media"] else [])
+                      + (NETWORK_TOOLS if network and g["network"] else [])
                       + (NOTEBOOK_TOOLS if files and g["notebooks"] else [])
                       + (NOTEBOOK_RUN_TOOLS if files and commands and g["notebooks"] else [])
                       + (CMD_TOOLS if commands else []) + (PROCESS_TOOLS if commands and g["processes"] else [])
@@ -1176,6 +1190,8 @@ class Agent:
             parts.append(SCREEN_PROMPT)
         if self.control:
             parts.append(CONTROL_PROMPT)
+        if "netzwerk_ansehen" in on:
+            parts.append(NETWORK_PROMPT)
         if self.memory:
             parts.append(MEMORY_PROMPT.format(notes=memory.prompt_block()))
         if self.reminders:
@@ -2095,6 +2111,9 @@ class Agent:
             self._sichern(dst)  # neue Dateien – bei einem neuen Zielordner schon durch ihn abgedeckt
         done, errors = bildwerk.run(jobs, opts)
         return bildwerk.summary(done, errors, target)
+
+    def tool_netzwerk_ansehen(self, bereich="dieser_pc"):
+        return netzwerk.report(str(bereich or "dieser_pc"), ask=self._ok)
 
     def tool_hoerbuch_erstellen(self, path, kapitel="", seiten="", ziel="", vorschau=False):
         src = self._path(path)

@@ -1190,4 +1190,7 @@ ENGLISH = {
     'Im Heimnetz suchen': 'Search home network',
     'Zugelassen per Anklopfen (eigener Schlüssel):': 'Admitted by knocking (own key):',
     'Zugang entziehen': 'Revoke access',
+    'Netzwerk ansehen': 'View network',
+    'Geräte im Netzwerk suchen?': 'Search for devices on the network?',
+    'Windows führt dieses Netzwerk als „öffentlich“. Um alle Geräte zu finden, würde Monhip jede Adresse von {0} kurz anstupsen (ein leeres Datenpaket). Das ist nur in deinem eigenen Netz sinnvoll – in einem Café oder Hotel besser ablehnen.\n\nJetzt anstupsen?': 'Windows treats this network as “public”. To find all devices, Monhip would briefly nudge every address of {0} (an empty data packet). That only makes sense on your own network – better decline in a café or hotel.\n\nNudge now?',
 }

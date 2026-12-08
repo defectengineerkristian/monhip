@@ -13,6 +13,8 @@ Teamwork rooms. Everything runs on your own computer.
   pages, fills in forms, and asks you to handle logins and captchas yourself.
 - **Agent tools:** files and folders, Office documents, Python and shell commands,
   Jupyter notebooks – each action can require confirmation.
+- **Network (read-only):** which programs on this PC talk to which servers, which devices are on
+  the home network, and the current internet speed at the router (UPnP) – for any router, no login.
 - **Images and 3D:** create, edit or upscale images; turn an image or a description into a 3D
   model (GLB, or STL for 3D printing).
 - **Teamwork:** rooms with other people and their AI assistants, shared files and tasks; find rooms

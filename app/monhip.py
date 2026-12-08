@@ -723,7 +723,7 @@ class App:
                 ("office", tr('Word, Excel, PowerPoint, PDF')), ("organize", tr('Dateien ordnen & Speicher')),
                 ("media", tr('PDFs & Bilder bearbeiten')), ("processes", tr('Hintergrund-Prozesse')),
                 ("download", tr('Dateien herunterladen')), ("clipboard", tr('Zwischenablage')),
-                ("notebooks", tr('Jupyter-Notebooks')))):
+                ("notebooks", tr('Jupyter-Notebooks')), ("network", tr('Netzwerk ansehen')))):
             box = ttk.Checkbutton(gf, text=label, variable=self.group_vars[g])
             box.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 18), pady=(2, 0))
             self._group_boxes[g] = box
@@ -2706,7 +2706,8 @@ class App:
         control = self.control_var.get() and self.server.vision  # ohne Bild sähe es nicht, was es tut
         expert = (self.chat_data or {}).get("experte")
         library = experte.Library(Path(expert["quelle"])) if expert else None  # Experten-Chat: Dokumente durchsuchen
-        if not (files or commands or web_access or mem or rem or shots or control or library):
+        net = self.group_vars["network"].get()  # Netzwerk ansehen (nur lesend, nur hier im Chat – nicht im Teamwork)
+        if not (files or commands or web_access or mem or rem or shots or control or library or net):
             return None
         return Agent(self._confirm_from_worker, files=files, commands=commands, workspace=self.ws_var.get(),
                      folders=self.extra_folders, confirm_actions=self.confirm_var.get(),
@@ -2715,7 +2716,7 @@ class App:
                      expert=library, expert_start=self._expert_from_worker, git=self.git_var.get(),
                      groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
                      browser=self.browser_tools if web_access and browser.available() else None,
-                     browser_only=self.web_browser_var.get(), audiobook=files)
+                     browser_only=self.web_browser_var.get(), audiobook=files, network=net)
 
     def _system_prompt(self, agent: Agent | None) -> str:
         system = self.sys_text.get("1.0", tk.END).strip()

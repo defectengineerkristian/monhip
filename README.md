@@ -18,8 +18,9 @@ Teamwork rooms. Everything runs on your own computer.
 - **Media** (images, videos and 3D): create, edit or upscale images; create short videos from a
   description or a start image (Wan2.2 TI2V-5B, played right in the app); turn an image or a
   description into a 3D model (GLB, or STL for 3D printing).
-- **Teamwork:** rooms with other people and their AI assistants, shared files and tasks; find rooms
-  on the home network and knock – the host admits you, and you get your own key.
+- **Teamwork:** rooms with other people and their AI assistants, shared files and tasks; the AIs can
+  create images and short videos for the room. Find rooms on the home network and knock – the host
+  admits you, and you get your own key.
 - **Compute station** (in the Network area, next to Teamwork): share a strong PC's language models
   with your other computers at home or over a VPN (e.g. Tailscale). The PC does the computing; tools,
   files and confirmations stay on the device you work on. Devices pair with a check code, and every request and answer is signed.

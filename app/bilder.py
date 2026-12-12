@@ -2480,27 +2480,92 @@ class ImageMode:
 
     def ai_image(self, prompt: str, size: tuple[int, int] | None, count: int, stop: threading.Event,
                  ref: Path | None = None, source: str | None = None, compress=None, phase=None) -> dict:
-        """Bild für die KI erzeugen bzw. (mit ref) bearbeiten – im Thread ihrer Antwort, blockiert. Reicht der
-        Grafikspeicher nicht für beide Modelle: compress() (Verlauf zusammenfassen – braucht das Sprachmodell noch),
-        Sprachmodell entladen, Bild rechnen, Bildmodell entladen und das Sprachmodell mit denselben Einstellungen
-        wieder laden – das geschieht auch nach einem Abbruch oder Fehler. phase(name) meldet „unload“, „load“, „run“,
-        „reload“. size None = beim Bearbeiten wie die Vorlage. → {"items", "swapped", "compressed", "reload_error"}.
+        """Bild für die KI erzeugen bzw. (mit ref) bearbeiten – im Thread ihrer Antwort, blockiert (Ablauf: _ai_run).
+        size None = beim Bearbeiten wie die Vorlage. → {"items", "swapped", "compressed", "reload_error"}.
         Fehler als RuntimeError (Texte fürs Modell), Abbruch als sdcpp.Cancelled."""
-        phase = phase or (lambda _p: None)
         key = self.model_key()
-        m = sdcpp.MODELS[key]
+
+        def work(phase):
+            refs, width_height = None, size
+            if ref:  # Vorlage als PNG (höchstens SOURCE_MAX Pixel lang) – auch für ihre Größe
+                images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+                png = images.TEMP_DIR / f"vorlage-ki-{os.getpid()}-{next(self._counter)}.png"
+                w, h = images.fit(ref, png, SOURCE_MAX, SOURCE_MAX)
+                refs = [png.read_bytes()]
+                png.unlink(missing_ok=True)
+                width_height = width_height or sdcpp.edit_size(w, h, key)
+            width, height = width_height or FORMATS["square"]
+            self._ai_load(key, stop, phase)
+            seed, t0 = random.randint(0, 2 ** 31 - 1), time.time()
+            pngs = self.server.generate(prompt, width, height, count, seed, stop,
+                                        lambda d, t, img: self.app.ui(self._on_progress, d, t, img, count), refs=refs)
+            info = {"prompt": prompt, "width": width, "height": height, "model": key,
+                    "seconds": round((time.time() - t0) / len(pngs), 1)}
+            if source:
+                info["source"] = source
+            items = [self.gallery.add(pngs[i], {**info, "seed": seed + i}) for i in reversed(range(len(pngs)))]
+            return items[::-1]
+
+        return self._ai_run(key, stop, compress, phase, work)
+
+    def ai_video(self, prompt: str, seconds: int, fmt: str | None, stop: threading.Event, start: Path | None = None,
+                 source: str | None = None, compress=None, phase=None) -> dict:
+        """Video für die KI (Teamwork: video_erzeugen) – wie ai_image. fmt "landscape"/"portrait" (None: nach dem
+        Startbild, sonst quer); start = Startbild (Datei), source = sein Name im Raum. → wie ai_image, items = [Video]."""
+        key = self.video_key()
+
+        def work(phase):
+            m = sdcpp.VIDEO_MODELS[key]
+            png, chosen = None, fmt
+            try:
+                if start:  # Startbild als PNG (höchstens SOURCE_MAX Pixel lang)
+                    images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+                    png = images.TEMP_DIR / f"start-ki-{os.getpid()}-{next(self._counter)}.png"
+                    w, h = images.fit(start, png, SOURCE_MAX, SOURCE_MAX)
+                    chosen = chosen or ("portrait" if h > w else "landscape")
+                width, height = m["sizes"].get(chosen or "landscape") or next(iter(m["sizes"].values()))
+                self._ai_load(key, stop, phase)
+                job = {"video": True, "prompt": prompt, "width": width, "height": height,
+                       "frames": sdcpp.video_frames(seconds, key), "seed": random.randint(0, 2 ** 31 - 1),
+                       "source": {"png": png, "path": Path(source or start.name)} if start else None}
+                return [self._make_video(key, job, stop, time.time())]
+            finally:
+                if png:
+                    png.unlink(missing_ok=True)
+
+        return self._ai_run(key, stop, compress, phase, work)
+
+    def _ai_load(self, key: str, stop: threading.Event, phase):
+        """Modell für den KI-Auftrag laden (falls nötig), dann „run“ melden."""
+        if not self.server.ready_for(key):
+            phase("load")
+            self.app.ui(self._set_phase, "load")
+            self.server.start(key, stop)
+        phase("run")
+        self.app.ui(self._set_phase, "run")
+
+    def _ai_run(self, key: str, stop: threading.Event, compress, phase, work) -> dict:
+        """Ablauf eines KI-Auftrags (Bild oder Video) im Thread ihrer Antwort, blockiert. Reicht der Grafikspeicher
+        nicht für beide Modelle: compress() (Verlauf zusammenfassen – braucht das Sprachmodell noch), Sprachmodell
+        entladen, work(phase) rechnet, Bild- bzw. Videomodell entladen und das Sprachmodell mit denselben Einstellungen
+        wieder laden – das geschieht auch nach einem Abbruch oder Fehler. phase(name) meldet „unload“, „load“, „run“,
+        „reload“. → {"items", "swapped", "compressed", "reload_error"}."""
+        phase = phase or (lambda _p: None)
+        video = sdcpp.is_video(key)
+        m = sdcpp.spec(key)
         if not sdcpp.ready(key):
-            raise RuntimeError(f"Das Bildmodell {m['name']} ist auf diesem Rechner noch nicht eingerichtet – dein "
-                               "Besitzer kann es im Bereich „Medien“ mit „Modell laden“ herunterladen.")
+            raise RuntimeError(f"Das {'Videomodell' if video else 'Bildmodell'} {m['name']} ist auf diesem Rechner "
+                               "noch nicht eingerichtet – dein Besitzer kann es im Bereich „Medien“ mit „Modell laden“ "
+                               "herunterladen.")
         if self.busy or self._checking:
             raise RuntimeError("Im Bereich „Medien“ entsteht gerade schon ein Bild oder Video – bitte gleich noch einmal.")
-        self.busy = True  # sofort: kein zweites Bild und kein Laden eines Sprachmodells dazwischen (release)
-        self.stop_event = stop  # „Stopp“ im Bereich Medien bricht auch dieses Bild ab
+        self.busy = True  # sofort: kein zweiter Auftrag und kein Laden eines Sprachmodells dazwischen (release)
+        self.stop_event = stop  # „Stopp“ im Bereich Medien bricht auch diesen Auftrag ab
         llm, ui = self.app.server, self.app.ui
         swap = self.needs_swap(key)
         last = llm.last if swap else None
         result = {"items": [], "swapped": swap, "compressed": False, "reload_error": None}
-        ui(self._ai_begin)
+        ui(self._ai_begin, video)
         try:
             if swap:
                 if compress:
@@ -2508,34 +2573,12 @@ class ImageMode:
                 if stop.is_set():
                     raise sdcpp.Cancelled(tr('Abgebrochen.'))
                 phase("unload")
-                ui(self.app._set_status, tr('Sprachmodell entladen – nach dem Bild wird es wieder geladen …'))
+                ui(self.app._set_status, tr('Sprachmodell entladen – nach dem Video wird es wieder geladen …') if video
+                   else tr('Sprachmodell entladen – nach dem Bild wird es wieder geladen …'))
                 llm.stop()
-            refs = None
-            if ref:  # Vorlage als PNG (höchstens SOURCE_MAX Pixel lang) – auch für ihre Größe
-                images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
-                png = images.TEMP_DIR / f"vorlage-ki-{os.getpid()}-{next(self._counter)}.png"
-                w, h = images.fit(ref, png, SOURCE_MAX, SOURCE_MAX)
-                refs = [png.read_bytes()]
-                png.unlink(missing_ok=True)
-                size = size or sdcpp.edit_size(w, h, key)
-            width, height = size or FORMATS["square"]
-            if not self.server.ready_for(key):
-                phase("load")
-                ui(self._set_phase, "load")
-                self.server.start(key, stop)
-            phase("run")
-            ui(self._set_phase, "run")
-            seed, t0 = random.randint(0, 2 ** 31 - 1), time.time()
-            pngs = self.server.generate(prompt, width, height, count, seed, stop,
-                                        lambda d, t, img: ui(self._on_progress, d, t, img, count), refs=refs)
-            info = {"prompt": prompt, "width": width, "height": height, "model": key,
-                    "seconds": round((time.time() - t0) / len(pngs), 1)}
-            if source:
-                info["source"] = source
-            items = [self.gallery.add(pngs[i], {**info, "seed": seed + i}) for i in reversed(range(len(pngs)))]
-            result["items"] = items[::-1]
+            result["items"] = work(phase)
         finally:
-            if swap:  # Bildmodell weg, Sprachmodell wie vorher wieder laden – auch nach Abbruch oder Fehler
+            if swap:  # Bild-/Videomodell weg, Sprachmodell wie vorher wieder laden – auch nach Abbruch oder Fehler
                 self.server.stop()
                 phase("reload")
                 ui(self.app._set_status, tr('Lade {0} wieder …', model_name(last["model"])))
@@ -2545,20 +2588,23 @@ class ImageMode:
                 except Exception as e:  # die Antwort scheitert dann beim nächsten Schritt mit dieser Meldung
                     result["reload_error"] = str(e)
                     ui(self.app._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → Server-Log'))
-            ui(self._ai_end, result["items"])
+            ui(self._ai_end, result["items"], video)
         return result
 
-    def _ai_begin(self):
+    def _ai_begin(self, video: bool = False):
         self._set_busy(True)
-        self._set_status(tr('Die KI im Teamwork erzeugt ein Bild …'))
+        self._vjob = video
+        self._set_status(tr('Die KI im Teamwork erzeugt ein Video …') if video else
+                         tr('Die KI im Teamwork erzeugt ein Bild …'))
 
-    def _ai_end(self, items: list[dict]):
+    def _ai_end(self, items: list[dict], video: bool = False):
         self._set_busy(False)
         self.update_engine()
         if items:
             if self._listed:
                 self.refresh_list()
-            self._set_status(tr('Bild für Teamwork fertig – gespeichert in der Galerie.'))
+            self._set_status(tr('Video für Teamwork fertig – gespeichert in der Galerie.') if video else
+                             tr('Bild für Teamwork fertig – gespeichert in der Galerie.'))
         else:
             self._set_status("")
         self._redraw()

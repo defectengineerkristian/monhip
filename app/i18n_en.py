@@ -1405,4 +1405,11 @@ ENGLISH = {
     'Verlängert „{0}“ ({1} s) – geht vom letzten Bild aus weiter  ·  zum Vergrößern anklicken': 'Extends “{0}” ({1} s) – continues from the last frame  ·  click to enlarge',
     'Das letzte Bild des Videos ließ sich nicht holen.': 'Could not get the last frame of the video.',
     'Die Videos ließen sich nicht zusammenfügen.': 'The videos could not be joined.',
+    'Video erzeugen': 'Generate video',
+    'Die KI im Teamwork erzeugt ein Video …': 'The AI in Teamwork is generating a video …',
+    'Video für Teamwork fertig – gespeichert in der Galerie.': 'Video for Teamwork done – saved in the gallery.',
+    'Sprachmodell entladen – nach dem Video wird es wieder geladen …': 'Language model unloaded – it will be loaded again after the video …',
+    'Entlade das Sprachmodell für das Video …': 'Unloading the language model for the video …',
+    'Lade das Videomodell …': 'Loading the video model …',
+    'Erzeuge das Video (dauert einige Minuten) …': 'Generating the video (takes a few minutes) …',
 }

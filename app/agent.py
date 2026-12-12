@@ -359,6 +359,18 @@ IMAGE_TOOLS = [  # Teamwork: Bild mit dem Bildmodell des eigenen Rechners erzeug
                 "das zuletzt geteilte Bild"},
           anzahl={"type": "integer", "description": "Varianten, 1–4 (Standard 1)"}),
 ]
+VIDEO_TOOLS = [  # Teamwork: kurzes Video mit dem Videomodell des eigenen Rechners erzeugen und teilen
+    _tool("video_erzeugen", "Erzeugt mit dem Videomodell auf deinem Rechner einen kurzen Videoclip (1–5 Sekunden, "
+          "ohne Ton) und teilt ihn im Gruppenchat – nur auf ausdrücklichen Wunsch nach einem Video. Dauert einige "
+          "Minuten.", optional=("format", "laenge", "bild"),
+          beschreibung={"type": "string", "description": "Genaue Beschreibung auf Englisch: Motiv, Umgebung, was "
+                        "sich bewegt und wie, Kamerabewegung, Licht, Stil – eine Szene ohne Schnitt"},
+          format={"type": "string", "enum": ["querformat", "hochformat"],
+                  "description": "Standard: querformat (mit Startbild: wie das Bild)"},
+          laenge={"type": "integer", "description": "Sekunden, 1–5 (Standard 3)"},
+          bild={"type": "string", "description": "Optional: Dateiname eines im Gruppenchat geteilten Bildes wie in "
+                "„[Bild geteilt: …]“ – das Video beginnt mit diesem Bild"}),
+]
 REMOTE_TOOLS = [  # Fernarbeit (rechenstation.py): Ergebnis an den PC, der die Aufträge gibt
     _tool("datei_senden", "Schickt eine Datei von diesem Rechner (aus einem freigegebenen Ordner) an den PC, von dem "
           "aus du gerade Aufträge bekommst – dort kann dein Nutzer sie öffnen. Er bestätigt jede Datei.", path=PATH),
@@ -500,7 +512,7 @@ CONFIRMS_ITSELF = frozenset({
     "create_excel_workbook", "create_presentation", "create_pdf", "run_command", "run_python", "projekt_write",
     "projekt_edit", "projekt_delete", "projekt_upload", "datei_teilen", "dateien_ordnen", "bilder_bearbeiten",
     "checkpoint_zurueck", "prozess_starten", "download_file", "clipboard_read", "clipboard_write",
-    "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "hoerbuch_erstellen", "datei_senden"})
+    "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "video_erzeugen", "hoerbuch_erstellen", "datei_senden"})
 
 # Werkzeuggruppen, die man in den Einstellungen abschalten kann (jede kostet bei jeder Anfrage Kontext) – nur zusammen
 # mit ihrer Voraussetzung (Dateien, Befehle, Internet) aktiv; Agent(groups={name: False}) schaltet ab, Standard an
@@ -539,7 +551,8 @@ LABELS = {
     "download_file": tr('Datei herunterladen'), "clipboard_read": tr('Zwischenablage lesen'),
     "clipboard_write": tr('In die Zwischenablage'), "fenster_liste": tr('Fenster auflisten'),
     "fenster_bedienen": tr('Fenster bedienen'), "bild_erzeugen": tr('Bild erzeugen'),
-    "bild_bearbeiten": tr('Bild bearbeiten'), "hoerbuch_erstellen": tr('Hörbuch erstellen'),
+    "bild_bearbeiten": tr('Bild bearbeiten'), "video_erzeugen": tr('Video erzeugen'),
+    "hoerbuch_erstellen": tr('Hörbuch erstellen'),
     "netzwerk_ansehen": tr('Netzwerk ansehen'),
 }
 ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "browser_lesen": "🌐", "browser_klicken": "🌐",
@@ -553,7 +566,7 @@ ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "
          "prozess_ausgabe": "❯", "prozess_stoppen": "❯", "dateien_ordnen": "📁", "speicher_analysieren": "⌕",
          "pdf_bearbeiten": "✎", "bilder_bearbeiten": "▣", "rechnen": "=", "download_file": "⬇",
          "clipboard_read": "📋", "clipboard_write": "📋", "fenster_liste": "▣", "fenster_bedienen": "⌨",
-         "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐"}  # Experten-Modus sonst ohne
+         "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "video_erzeugen": "▶", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐"}  # Experten-Modus sonst ohne
 # Bildzeichen
 
 FILE_PROMPT = (
@@ -706,6 +719,11 @@ IMAGE_PROMPT = (
     "die Sonne rot“). Geht es um Ideen, Vorschläge oder Beschreibungen, antworte einfach mit Text. Beschreibung bzw. "
     "Anweisung genau und auf Englisch. Das Bild hängt danach von selbst an deiner Antwort – sag nur kurz, was du "
     "gemacht hast, ohne Link und ohne Bild-Markdown.")
+VIDEO_PROMPT = (
+    "Videos: video_erzeugen macht einen kurzen Clip (1–5 Sekunden, ohne Ton) mit dem Videomodell {model} und teilt "
+    "ihn – auf Wunsch ausgehend von einem im Gruppenchat geteilten Bild. Nur aufrufen, wenn jemand ausdrücklich ein "
+    "Video möchte; das dauert einige Minuten. Beschreibung genau und auf Englisch, mit der Bewegung im Clip. Das "
+    "Video hängt danach von selbst an deiner Antwort – sag nur kurz, was du gemacht hast, ohne Link.")
 SHARE_PROMPT = (
     "Mit datei_teilen schickst du eine Datei aus deinen freigegebenen Ordnern in den Gruppenchat (z. B. ein "
     "erstelltes Dokument, ein Bild oder ein gebautes Programm). Teile nur, worum gebeten wurde oder was eindeutig "
@@ -1007,7 +1025,7 @@ class Agent:
                  share_files: bool = False, expert=None, expert_start=None, notes=None, room=None,
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
-                 audiobook: bool = False, network: bool = False, send_file=None):
+                 audiobook: bool = False, network: bool = False, send_file=None, videos: str = ""):
         self.confirm = confirm              # confirm(titel, text) -> "yes" | "no" | "all", blockiert bis Antwort
         # Werkzeuggruppen (TOOL_GROUPS) – abgeschaltete stehen weder in den Werkzeugen noch im System-Prompt
         self.groups = {g: bool((groups or {}).get(g, True)) for g in TOOL_GROUPS}
@@ -1028,6 +1046,10 @@ class Agent:
         # anzahl, format, bild) -> Meldung erzeugt bzw. bearbeitet und teilt – setzt RoomMode._ai_worker
         self.images = images
         self.image_fn = None
+        # Teamwork: videos = Name des Videomodells (dann gibt es video_erzeugen); video_fn(text, sekunden, format, bild)
+        # -> Meldung erzeugt und teilt das Video – setzt RoomMode._ai_worker
+        self.videos = videos
+        self.video_fn = None
         # Chat: audiobook → Werkzeug hoerbuch_erstellen; audiobook_fn(pdf, kapitel, seiten, ziel, vorschau, ok) ->
         # Meldung (Modellwechsel und Erzeugen, monhip._audiobook_job) – setzt monhip._launch_turn
         self.audiobook_fn = None
@@ -1093,7 +1115,7 @@ class Agent:
                       + (TEAM_DOWNLOAD_TOOLS + (TEAM_UPLOAD_TOOLS if team_write else []) if team and files else [])
                       + (SHARE_TOOLS if share_files and files else [])
                       + (REMOTE_TOOLS if send_file and files else [])
-                      + (IMAGE_TOOLS if images else [])
+                      + (IMAGE_TOOLS if images else []) + (VIDEO_TOOLS if videos else [])
                       + (EXPERT_TOOLS if expert else [])
                       + (EXPERT_START_TOOLS if expert_start and files and not expert else [])
                       + (NOTES_TOOLS if notes else []) + (ROOM_TOOLS if room else []))
@@ -1158,6 +1180,8 @@ class Agent:
             parts.append(SHARE_PROMPT)
         if "bild_erzeugen" in self._allowed:
             parts.append(IMAGE_PROMPT.format(model=self.images))
+        if "video_erzeugen" in self._allowed:
+            parts.append(VIDEO_PROMPT.format(model=self.videos))
         if self.expert:
             files = self.expert.info.get("dateien", {})
             done = sum(1 for e in files.values() if e.get("status") == "ok")
@@ -1783,6 +1807,26 @@ class Agent:
             return "Vom Nutzer abgelehnt."
         return self.image_fn("edit", text, count, None, name)
 
+    def tool_video_erzeugen(self, beschreibung, format="", laenge=3, bild=""):
+        if not self.video_fn:
+            raise ToolError("Videos gehen gerade nicht (keine laufende Antwort im Raum).")
+        text = str(beschreibung or "").strip()
+        if not text:
+            raise ToolError("Die Beschreibung ist leer.")
+        try:
+            seconds = max(1, min(5, int(laenge or 3)))
+        except (TypeError, ValueError):
+            seconds = 3
+        fmt = {"querformat": "landscape", "hochformat": "portrait"}.get(str(format or "").strip().lower())
+        name = str(bild or "").strip()
+        start = f"Startbild: {name}\n\n" if name else ""
+        if not self._ask_always("Video erzeugen und im Raum teilen?", f"{start}{text}\n\n{seconds} s, "
+                                f"{format or ('wie das Startbild' if name else 'querformat')}. Das dauert einige Minuten; "
+                                "alle im Raum sehen das Video unter der Antwort deiner KI. Reicht der Grafikspeicher "
+                                "nicht für beide Modelle, wird das Sprachmodell dafür kurz entladen."):
+            return "Vom Nutzer abgelehnt."
+        return self.video_fn(text, seconds, fmt, name)
+
     def _image_args(self, text, count) -> tuple[str, int]:
         if not self.image_fn:
             raise ToolError("Bilder gehen gerade nicht (keine laufende Antwort im Raum).")
@@ -2298,7 +2342,7 @@ def describe_call(name: str, raw_args: str) -> tuple[str, str, str]:
         if name == "bilder_bearbeiten":
             items = a.get("dateien")
             detail = ", ".join(map(str, items)) if isinstance(items, list) else str(items or "")
-        if name in ("bild_erzeugen", "bild_bearbeiten"):  # Bild (beim Bearbeiten) und Beschreibung
+        if name in ("bild_erzeugen", "bild_bearbeiten", "video_erzeugen"):  # Bild (Vorlage/Start) und Beschreibung
             text = str(a.get("beschreibung") or a.get("anweisung") or "")
             detail = (f"{a['bild']}: " if a.get("bild") else "") + (text[:80] + "…" if len(text) > 80 else text)
         if name in ("datei_teilen", "projekt_upload"):  # nur der Dateiname – der Pfad verriete z. B. den Benutzernamen

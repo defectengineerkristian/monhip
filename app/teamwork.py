@@ -2009,6 +2009,9 @@ class RoomMode:
         # Bilder erzeugen/bearbeiten: nur, wenn Bild-Engine und gewähltes Bildmodell eingerichtet sind
         image_key = app.images.model_key()
         image_model = sdcpp.MODELS[image_key]["name"] if sdcpp.ready(image_key) else ""
+        # … ebenso Videos: nur mit eingerichtetem Videomodell (samt ffmpeg)
+        video_key = app.images.video_key()
+        video_model = sdcpp.VIDEO_MODELS[video_key]["name"] if sdcpp.ready(video_key) else ""
         # Werkzeuggruppen: im Raum immer alle (Erlaubnis regelt die Rückfragen) – außer der Zwischenablage des eigenen
         # Rechners, die andere im Raum sonst auslesen lassen könnten
         return Agent(confirm, files=tools["files"], commands=tools["commands"], workspace=app.ws_var.get(),
@@ -2020,7 +2023,8 @@ class RoomMode:
                      notes=self._notes_from_worker,
                      # Aufgaben, Teamstand, Rückfragen; chain: wer gerade auf diese Antwort wartet (Rückfrage-Kette)
                      room=_RoomTools(self, list(chain)),
-                     images=image_model)  # bild_erzeugen/bild_bearbeiten; image_fn setzt _ai_worker
+                     images=image_model,  # bild_erzeugen/bild_bearbeiten; image_fn setzt _ai_worker
+                     videos=video_model)  # video_erzeugen; video_fn setzt _ai_worker
 
     def _system_prompt(self, agent) -> str:
         """Nur, was sich selten ändert – Teilnehmer, Aufgaben und Arbeitsstand setzt _with_state vor die neueste
@@ -2239,9 +2243,55 @@ class RoomMode:
             finally:
                 done.set()
 
+        def make_video(text: str, seconds: int, fmt: str | None, name: str) -> str:
+            """video_erzeugen: wie make_image (ImageMode.ai_video) – auf Wunsch mit einem geteilten Bild als Start –,
+            dann die WebM-Datei im Raum teilen."""
+            done = threading.Event()
+            image_jobs.append(done)
+            try:
+                start = source = None
+                if name:
+                    f = self._room_image(name)
+                    if not f:
+                        known = [p["name"] for p in self._room_images()[:8]]
+                        raise ToolError(f"Im Raum gibt es kein geteiltes Bild „{name}“."
+                                        + (" Geteilte Bilder: " + ", ".join(known) if known else ""))
+                    start, source = self._fetch_full(f, client), f["name"]
+                texts = {"unload": tr('Entlade das Sprachmodell für das Video …'), "load": tr('Lade das Videomodell …'),
+                         "run": tr('Erzeuge das Video (dauert einige Minuten) …'),
+                         "reload": tr('Lade das Sprachmodell wieder …')}
+                try:
+                    res = self.app.images.ai_video(text, seconds, fmt, self.ai_stop, start=start, source=source,
+                                                   compress=window.compress_now,
+                                                   phase=lambda p: emit("image_phase", texts.get(p, p)))
+                except sdcpp.Cancelled:
+                    raise ToolError("Abgebrochen.") from None
+                except (RuntimeError, OSError, ValueError) as e:
+                    raise ToolError(str(e)) from None
+                finally:
+                    if self.app.server.is_running():
+                        url["base"] = window.base_url = self.app.server.base_url
+                item = res["items"][0]
+                clip = self.app.images.gallery.video_path(item)
+                if not clip:
+                    raise ToolError("Das Video wurde erzeugt, die Datei fehlt aber.")
+                shared_name = share(clip)["name"]
+                out = (f"Video erzeugt ({item['width']} × {item['height']}, {item['duration']} s, gerechnet in "
+                       f"{round(item['seconds'])} s) und im Raum geteilt: „{shared_name}“. Es hängt schon an deiner "
+                       "Antwort – kein Link nötig.")
+                if res["swapped"]:
+                    out += (" Dein Sprachmodell war dafür kurz entladen"
+                            + (" – der Verlauf davor ist jetzt zusammengefasst" if res["compressed"] else "") + ".")
+                if res["reload_error"]:
+                    out += f" Das Sprachmodell ließ sich danach nicht wieder laden: {res['reload_error']}"
+                return out
+            finally:
+                done.set()
+
         if agent:
             agent.share = share
             agent.image_fn = make_image
+            agent.video_fn = make_video
             if agent.room:
                 agent.room.ask_fn = ask
 

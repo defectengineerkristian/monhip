@@ -74,6 +74,43 @@ class ImageTools(unittest.TestCase):
         self.assertEqual((label, detail), ("Bild bearbeiten", "haus.jpg: blue roof"))
 
 
+class VideoTools(unittest.TestCase):
+    def make(self, answer="yes", always_ask=False):
+        asked, calls = [], []
+        a = agent.Agent(lambda title, text: asked.append(title) or answer, always_ask=always_ask,
+                        videos="Wan2.2 TI2V-5B")
+        a.video_fn = lambda *args: calls.append(args) or "Video geteilt"
+        return a, calls, asked
+
+    def test_tool_only_with_a_video_model(self):
+        names = {t["function"]["name"] for t in agent.Agent(lambda *a: "yes", images="FLUX.2").tools}
+        self.assertNotIn("video_erzeugen", names)
+        a, _, _ = self.make()
+        self.assertIn("video_erzeugen", a._allowed)
+        self.assertIn("Wan2.2 TI2V-5B", a.system_prompt())
+
+    def test_arguments_are_mapped_and_limited(self):
+        a, calls, asked = self.make()
+        out = a.execute("video_erzeugen", json.dumps({"beschreibung": " a fox runs ", "format": "Hochformat",
+                                                      "laenge": 9, "bild": "fuchs.png"}))
+        self.assertEqual(out, "Video geteilt")
+        self.assertEqual(calls, [("a fox runs", 5, "portrait", "fuchs.png")])
+        a.execute("video_erzeugen", json.dumps({"beschreibung": "x", "laenge": "nix"}))
+        self.assertEqual(calls[-1], ("x", 3, None, ""))  # Standard: 3 s, Format nach Startbild bzw. quer
+        self.assertEqual(asked, [])  # „Alles erlauben“: keine Rückfrage
+
+    def test_permission_errors_and_description(self):
+        a, calls, asked = self.make(answer="no", always_ask=True)
+        self.assertEqual(a.execute("video_erzeugen", json.dumps({"beschreibung": "x"})), "Vom Nutzer abgelehnt.")
+        self.assertEqual((calls, len(asked)), ([], 1))
+        self.assertIn("leer", a.execute("video_erzeugen", json.dumps({"beschreibung": " "})))
+        a.video_fn = None
+        self.assertIn("keine laufende Antwort", a.execute("video_erzeugen", json.dumps({"beschreibung": "x"})))
+        _icon, label, detail = agent.describe_call("video_erzeugen", json.dumps({"beschreibung": "a fox",
+                                                                                 "bild": "fuchs.png"}))
+        self.assertEqual((label, detail), ("Video erzeugen", "fuchs.png: a fox"))
+
+
 class ConversationUrl(unittest.TestCase):
     def test_base_url_is_asked_at_every_step(self):
         """Nach bild_erzeugen ist das Sprachmodell neu geladen (anderer Port) – der nächste Schritt geht dorthin."""
@@ -182,6 +219,13 @@ class FakeImageServer:
             raise self.fail
         return [b"\x89PNG bild%d" % i for i in range(count)]
 
+    def generate_video(self, prompt, width, height, frames, seed, stop, on_progress=None, start_image=None):
+        self.log.append(("video.generate", width, height, frames))
+        self.refs = start_image
+        if self.fail:
+            raise self.fail
+        return b"webm-daten", {"fps": 24, "frames": frames}
+
 
 class AiImage(unittest.TestCase):
     def setUp(self):
@@ -252,6 +296,57 @@ class AiImage(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "gerade schon"):
             self.run_image(4000)
         self.assertEqual(self.log, [])
+
+
+class AiVideo(AiImage):
+    """ImageMode.ai_video: derselbe Ablauf wie beim Bild, mit dem Videomodell und optionalem Startbild."""
+
+    def setUp(self):
+        super().setUp()
+        self.mode.app.cfg["video_model"] = "wan2.2-ti2v-5b"
+        for patch in (mock.patch.object(bilder.videos, "poster", return_value=b"\x89PNG erstes"),
+                      mock.patch.object(bilder.images, "TEMP_DIR", self.dir)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_video(self, free, **kw):
+        with mock.patch.object(sdcpp, "free_vram_mib", return_value=free):
+            return self.mode.ai_video("a fox runs", 3, kw.pop("fmt", None), threading.Event(),
+                                      compress=self.compress, phase=lambda p: self.log.append("phase " + p), **kw)
+
+    def test_video_swap_order_and_gallery(self):
+        res = self.run_video(4000)
+        frames = sdcpp.video_frames(3, "wan2.2-ti2v-5b")
+        self.assertEqual(self.log, ["compress", "phase unload", "llm.stop", "phase load", "bild.start", "phase run",
+                                    ("video.generate", 1280, 704, frames), "bild.stop", "phase reload",
+                                    ("llm.restart", "Qwen.gguf")])
+        item = res["items"][0]
+        self.assertEqual(self.mode.gallery.video_path(item).read_bytes(), b"webm-daten")
+        self.assertEqual(self.mode.gallery.path(item).read_bytes(), b"\x89PNG erstes")
+        self.assertEqual((item["frames"], item["fps"], item["model"]), (frames, 24, "wan2.2-ti2v-5b"))
+        self.assertIsNone(self.mode.server.refs)  # ohne Startbild
+
+    def test_start_image_sets_the_format(self):
+        def fit(src, target, w, h):
+            Path(target).write_bytes(b"\x89PNG start")
+            return 900, 1600  # hochkant
+
+        with mock.patch.object(bilder.images, "fit", side_effect=fit):
+            res = self.run_video(15000, start=self.dir / "fuchs.png", source="fuchs.png")
+        self.assertIn(("video.generate", 704, 1280, sdcpp.video_frames(3)), self.log)
+        self.assertEqual(self.mode.server.refs, b"\x89PNG start")
+        self.assertEqual(res["items"][0]["source"], "fuchs.png")
+        self.assertEqual(list(self.dir.glob("start-ki-*")), [])  # aufgeräumt
+
+    def test_language_model_comes_back_after_a_failed_video(self):
+        self.mode.server.fail = RuntimeError("kaputt")
+        with self.assertRaisesRegex(RuntimeError, "kaputt"):
+            self.run_video(4000, fmt="portrait")
+        self.assertEqual(self.log[-3:], ["bild.stop", "phase reload", ("llm.restart", "Qwen.gguf")])
+
+    # die geerbten Bild-Tests laufen in AiImage – hier nicht doppelt
+    test_swap_order = test_no_swap_when_both_fit = test_language_model_comes_back_after_a_cancel = None
+    test_edit_uses_the_reference_and_its_aspect = test_not_set_up_or_busy = None
 
 
 class RoomImages(unittest.TestCase):

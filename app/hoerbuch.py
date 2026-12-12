@@ -225,17 +225,7 @@ def plan(voice: str) -> dict:
             if missing:  # kein llama.cpp mit dieser CUDA-Version: Laufzeit von NVIDIA
                 p["nvidia"] += [_nvidia_archive(major, "cuda_cudart"), _nvidia_archive(major, "libcublas")]
     if not find_ffmpeg():
-        rel = downloads.get_json(FFMPEG_URL)
-        want = (r"ffmpeg-n(\d+)\.(\d+)-latest-win64-lgpl-[\d.]+\.zip$" if plattform.WINDOWS else
-                r"ffmpeg-n(\d+)\.(\d+)-latest-linux(?:arm)?64-lgpl-[\d.]+\.tar\.xz$")
-        arch = "linuxarm64" if platform.machine().lower() in ("aarch64", "arm64") else "linux64"
-        found = sorted(((int(m.group(1)), int(m.group(2))), a) for a in rel.get("assets", [])
-                       if (m := re.search(want, a["name"])) and (plattform.WINDOWS or f"-{arch}-" in a["name"]))
-        if not found:
-            raise RuntimeError(tr('ffmpeg wurde auf GitHub nicht gefunden – unter Linux: sudo apt install ffmpeg'))
-        (major, minor), asset = found[-1]
-        p["ffmpeg"] = (asset["name"], asset["browser_download_url"], asset["size"], downloads.asset_sha256(asset))
-        p["ffmpeg_target"] = SERVER_DIR / f"ffmpeg-b{major * 100 + minor}-lgpl"
+        p["ffmpeg"], p["ffmpeg_target"] = ffmpeg_download()
     path, size, sha = MODELS[VOICES[voice]["variant"]]
     dest = MODEL_DIR / Path(path).name
     p["weights"] = [] if dest.is_file() else [(dest.name, HF_URL.format(path=path), size, dest, sha)]
@@ -262,11 +252,33 @@ def install(p: dict, progress, cancel):
             raise
         downloads.remove_older(p["target"], _FOLDER_RE)
     if p["ffmpeg"]:
-        done = downloads.install_zips([p["ffmpeg"]], p["ffmpeg_target"], FFMPEG_EXE, progress, cancel, done=done,
-                                      total=total)
-        _keep_only(p["ffmpeg_target"], {FFMPEG_EXE, "LICENSE.txt", "LICENSE"})
+        done = install_ffmpeg(p["ffmpeg"], p["ffmpeg_target"], progress, cancel, done, total)
     for _name, url, _size, dest, sha in p["weights"]:
         done = downloads.fetch_one(url, dest, progress, cancel, done, total, sha256=sha)
+
+
+def ffmpeg_download() -> tuple[tuple, Path]:
+    """Neuestes ffmpeg (LGPL) auf GitHub (Netzwerk – im Thread): ((name, url, größe, sha), Zielordner). Braucht auch der
+    Bereich „Medien“ für Videos (Vorschaubild, Abspielen)."""
+    rel = downloads.get_json(FFMPEG_URL)
+    want = (r"ffmpeg-n(\d+)\.(\d+)-latest-win64-lgpl-[\d.]+\.zip$" if plattform.WINDOWS else
+            r"ffmpeg-n(\d+)\.(\d+)-latest-linux(?:arm)?64-lgpl-[\d.]+\.tar\.xz$")
+    arch = "linuxarm64" if platform.machine().lower() in ("aarch64", "arm64") else "linux64"
+    found = sorted(((int(m.group(1)), int(m.group(2))), a) for a in rel.get("assets", [])
+                   if (m := re.search(want, a["name"])) and (plattform.WINDOWS or f"-{arch}-" in a["name"]))
+    if not found:
+        raise RuntimeError(tr('ffmpeg wurde auf GitHub nicht gefunden – unter Linux: sudo apt install ffmpeg'))
+    (major, minor), asset = found[-1]
+    return ((asset["name"], asset["browser_download_url"], asset["size"], downloads.asset_sha256(asset)),
+            SERVER_DIR / f"ffmpeg-b{major * 100 + minor}-lgpl")
+
+
+def install_ffmpeg(asset: tuple, target: Path, progress, cancel, done: int = 0, total: int = 0) -> int:
+    """ffmpeg aus ffmpeg_download() nach server/ffmpeg-b<version>-lgpl/ – nur das Programm und die Lizenz."""
+    SERVER_DIR.mkdir(parents=True, exist_ok=True)
+    done = downloads.install_zips([asset], target, FFMPEG_EXE, progress, cancel, done=done, total=total)
+    _keep_only(target, {FFMPEG_EXE, "LICENSE.txt", "LICENSE"})
+    return done
 
 
 def _install_nvidia(url: str, sha: str, target: Path, progress, cancel, done: int, total: int) -> int:

@@ -144,11 +144,14 @@ DEFAULTS = {
     "freigabe": {},
     "freigabe_geraete": {},
     "rechenstationen": [],
-    # Bilder (bilder.py, sdcpp.py)
+    # Medien – Bilder und Videos (bilder.py, sdcpp.py, videos.py)
     "image_model": sdcpp.DEFAULT_MODEL,
     "image_format": "square",      # bilder.FORMATS
     "image_count": 1,
-    "image_unload": "ask",         # Sprachmodell für Bilder entladen: ask (nachfragen) | auto
+    "image_unload": "ask",         # Sprachmodell für Bilder und Videos entladen: ask (nachfragen) | auto
+    "video_model": sdcpp.DEFAULT_VIDEO_MODEL,
+    "video_format": "landscape",   # sdcpp.VIDEO_MODELS[…]["sizes"]: landscape | portrait
+    "video_seconds": 3,            # Länge in Sekunden (sdcpp.video_lengths)
     # Updates (aktualisieren.py): beim Start fragen? „Nein danke“ → False, bis Monhip aktualisiert wurde (erkennbar an
     # einer anderen Versionsnummer als beim letzten Start – update_seen_version)
     "update_prompt": True,
@@ -267,7 +270,7 @@ class App:
 
         self._build_sidebar()
         self._build_main()
-        self.images = bilder.ImageMode(self, self.image_side, self.main_frame)  # Bereich „Bilder“
+        self.images = bilder.ImageMode(self, self.image_side, self.main_frame)  # Bereich „Medien“ (Bilder, Videos, 3D)
         self._build_settings()
         self.set_theme(self.cfg.get("theme", "dark"), save=False)
         self.sources = quellen.SourcePanel(self, before=self.main_frame)
@@ -318,7 +321,7 @@ class App:
         # Moduswahl: Chat | Teamwork | Bilder
         modes = ttk.Frame(side, style="Sidebar.TFrame", padding=(8, 10, 8, 6))
         modes.pack(side=tk.TOP, fill=tk.X)
-        self.mode_switch = ModeSwitch(modes, [("chat", "Chat"), ("room", tr('Netzwerk')), ("images", tr('Bilder'))],
+        self.mode_switch = ModeSwitch(modes, [("chat", "Chat"), ("room", tr('Netzwerk')), ("images", tr('Medien'))],
                                       self.set_mode, self.ui_scale)
         self.mode_switch.pack(fill=tk.X)
 
@@ -488,7 +491,7 @@ class App:
         view.fixed_column()
         return frame, text, view
 
-    # ================================================================ Modus: Chat | Teamwork | Bilder
+    # ================================================================ Modus: Chat | Netzwerk | Medien
 
     def set_mode(self, mode: str):
         mode = mode if mode in ("chat", "room", "images") else "chat"
@@ -534,7 +537,7 @@ class App:
         (self.images.prompt if images else self.input).focus_set()
 
     def _on_drop(self, paths):
-        """Dateien aufs Fenster gezogen: im Chat und im Teamwork als Anhang, im Bereich Bilder als Vorlage zum
+        """Dateien aufs Fenster gezogen: im Chat und im Teamwork als Anhang, im Bereich Medien als Vorlage zum
         Bearbeiten."""
         if self.mode == "images":
             self.images.on_drop(paths)
@@ -582,7 +585,7 @@ class App:
         self.settings_nb = nb
         tabs = {}
         for key, title in [("models", tr('Modelle')), ("tools", tr('Werkzeuge')), ("memory", tr('Gedächtnis')),
-                           ("images", tr('Bilder')), ("look", tr('Darstellung')), ("speech", tr('Sprache')),
+                           ("images", tr('Medien')), ("look", tr('Darstellung')), ("speech", tr('Sprache')),
                            ("log", tr('Erweitert'))]:
             tabs[key] = ttk.Frame(nb, padding=14)
             nb.add(tabs[key], text=title)
@@ -1128,7 +1131,7 @@ class App:
         geometry = None
         if not self._settings_placed:
             self.root.update_idletasks()
-            # so hoch, wie der längste Reiter es braucht (z. B. „Bilder“ samt 3D-Modellen), höchstens 90 % des Bildschirms
+            # so hoch, wie der längste Reiter es braucht (z. B. „Medien“ samt Videos und 3D-Modellen), höchstens 90 % des Bildschirms
             screen = win.winfo_screenheight()
             w = min(self._settings_width(), win.winfo_screenwidth())
             h = max(round(600 * self.ui_scale), min(win.winfo_reqheight(), int(screen * 0.9)))
@@ -1842,8 +1845,8 @@ class App:
             dialogs.showerror("Monhip", tr('„Max. Tokens pro Bild“ muss eine Zahl sein (Einstellungen → Modelle).'))
             return
         if not self.images.release():
-            dialogs.showinfo("Monhip", tr('Gerade entsteht ein Bild. Bitte warten, bis es fertig ist, oder es im '
-                                          'Bereich „Bilder“ stoppen – dann das Sprachmodell laden.'))
+            dialogs.showinfo("Monhip", tr('Gerade entsteht ein Bild oder Video. Bitte warten, bis es fertig ist, oder es im '
+                                          'Bereich „Medien“ stoppen – dann das Sprachmodell laden.'))
             return
         self._begin_load(model, server, ctx, mmproj, image_tokens)
 

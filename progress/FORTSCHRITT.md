@@ -13,3 +13,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 - **Ordner im Repository:** `Monhip.pyw`, `app/`, `README.md`, `installer/` (nur `Monhip-Setup.exe` und
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
+
+## Seit v0.0.3
+- 12.12.2026: Bereich „Bilder“ heißt jetzt „Medien“ – mit den Abschnitten Bilder, Videos und 3D.
+- 12.12.2026: Videos erstellen (Wan2.2 TI2V-5B) aus einer Beschreibung oder einem Startbild; sie laufen direkt
+  in der Vorschau und stehen in der gemeinsamen Galerie.

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import downloads
 import engines
+import hoerbuch
 import llamacpp
 import plattform
 import rocm_packages
@@ -83,6 +84,33 @@ MODELS = {  # das erste ist der Standard (DEFAULT_MODEL) und steht oben in der A
 }
 DEFAULT_MODEL = "qwen-image-2.1-turbo"  # bietet auch der Windows-Installer an (ImageModel.cs)
 EDIT_AREA = 1024 * 1024  # Bearbeiten: Ergebnis mit etwa so vielen Pixeln, Seitenverhältnis wie die Vorlage
+
+# Videomodelle (Bereich „Medien“ → „Video erstellen“) – dieselbe Engine (sd-server, Auftrag über /sdcpp/v1/vid_gen),
+# aufgebaut wie die Bildmodelle; das Textverständnis heißt hier t5xxl. Dazu: Bilder je Sekunde (fps), Bildzahl immer
+# frame_step·n + 1 (bis max_frames) und die Formate (sizes, Seiten ein Vielfaches von 32). Das Video kommt als WebM;
+# Vorschaubild und Abspielen in Monhip übernimmt ffmpeg (wird mit dem Modell geladen, falls es fehlt).
+_WAN22 = "QuantStack/Wan2.2-TI2V-5B-GGUF"
+VIDEO_MODELS = {  # das erste ist der Standard (DEFAULT_VIDEO_MODEL)
+    "wan2.2-ti2v-5b": {
+        "label": tr('Wan2.2 TI2V-5B – Video aus einer Beschreibung oder einem Startbild (13 GB, ab 12 GB '
+                    'Grafikspeicher)'),
+        "name": "Wan2.2 TI2V-5B",
+        "folder": "Wan2.2-TI2V-5B",
+        "files": [("diffusion-model", _WAN22, "Wan2.2-TI2V-5B-Q8_0.gguf"),
+                  ("t5xxl", "city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q8_0.gguf"),
+                  ("vae", _WAN22, "VAE/Wan2.2_VAE.safetensors")],
+        "steps": 20, "cfg": 5.0, "sampler": "euler", "flow_shift": 5.0, "gb": 12.9, "align": 32,
+        "fps": 24, "frame_step": 4, "max_frames": 121,
+        "compute_mib": 8000,  # Rechnen eines Videos (viele Bilder auf einmal) – deutlich mehr als bei einem Bild
+        # Gewichte im Arbeitsspeicher, auf die Grafikkarte nur, solange sie gebraucht werden: sonst blieb das
+        # Textverständnis (knapp 6 GB) beim Zusammensetzen der Bilder (VAE) liegen, und das lief erst nach zwei
+        # Fehlversuchen in kleinen Kacheln
+        "server_args": ["--offload-to-cpu"],
+        "sizes": {"landscape": (1280, 704), "portrait": (704, 1280)},
+        "license": tr('Apache 2.0 – die Videos dürfen auch kommerziell genutzt werden.'),
+    },
+}
+DEFAULT_VIDEO_MODEL = "wan2.2-ti2v-5b"
 QWEN_VULKAN_COMPAT_ENV = ("GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2")
 
 
@@ -102,8 +130,28 @@ def model_key(key: str | None) -> str:
     return DEFAULT_MODEL
 
 
+def video_key(key: str | None) -> str:
+    """Gültiger Schlüssel eines Videomodells (sonst der Standard)."""
+    return key if key in VIDEO_MODELS else DEFAULT_VIDEO_MODEL
+
+
+def is_video(key: str | None) -> bool:
+    return key in VIDEO_MODELS
+
+
+def _key(key: str | None) -> str:
+    """Schlüssel eines Bild- oder Videomodells – die Funktionen unten gelten für beide."""
+    return key if key in VIDEO_MODELS else model_key(key)
+
+
+def spec(key: str | None) -> dict:
+    """Eintrag des Bild- bzw. Videomodells (MODELS bzw. VIDEO_MODELS)."""
+    key = _key(key)
+    return VIDEO_MODELS.get(key) or MODELS[key]
+
+
 def _present(key: str) -> bool:
-    return _complete(MODELS[key], _files(key))
+    return _complete(spec(key), _files(key))
 
 
 def _complete(m: dict, files) -> bool:
@@ -114,7 +162,7 @@ def _files(key: str, kind: str | None = None) -> list[tuple[str, str, str]]:
     """(Rolle, Repository, Pfad) der Dateien eines Bildmodells – passend zur Engine (kind, sonst die installierte). Das
     int8-Format von Qwen-Image (convrot) rechnet ausgereift nur mit CUDA; mit Vulkan kamen auf AMD-Karten Bildfetzen
     heraus. Ohne CUDA daher die Ersatzdateien aus "portable" (GGUF) – mit ROCm das int8-Modell, wenn es schon da ist."""
-    m = MODELS[key]
+    m = spec(key)
     alt = m.get("portable")
     if not alt:
         return m["files"]
@@ -133,9 +181,9 @@ def engine_kind() -> str:
 
 
 def model_files(key: str, kind: str | None = None) -> list[tuple[str, Path, str]]:
-    """[(Rolle, Zieldatei, URL)] eines Bildmodells – für die installierte Engine bzw. die Art kind."""
-    key = model_key(key)
-    folder = MODEL_DIR / MODELS[key]["folder"]
+    """[(Rolle, Zieldatei, URL)] eines Bild- bzw. Videomodells – für die installierte Engine bzw. die Art kind."""
+    key = _key(key)
+    folder = MODEL_DIR / spec(key)["folder"]
     return [(role, folder / Path(path).name, HF_URL.format(repo=repo, path=path))
             for role, repo, path in _files(key, kind)]
 
@@ -155,7 +203,8 @@ def _usable(exe: Path, kind: str) -> bool:
 
 
 def ready(key: str) -> bool:
-    return bool(find_server() and model_ready(key))
+    """Engine und Modell da – bei einem Videomodell auch ffmpeg (Vorschaubild, Abspielen)."""
+    return bool(find_server() and model_ready(key) and (not is_video(key) or hoerbuch.find_ffmpeg()))
 
 
 _kind_label = engines.kind_label
@@ -171,7 +220,7 @@ def describe(key: str) -> str:
         program = f"stable-diffusion.cpp b{m.group(1)} ({_kind_label(m.group(2))})"
     else:
         program = f"sd-server ({exe})"
-    model = MODELS[model_key(key)]["name"]
+    model = spec(key)["name"]
     return program + (tr(' · Modell {0}', model) if model_ready(key) else tr(' · Modell {0} fehlt noch', model))
 
 
@@ -183,7 +232,7 @@ def missing_gb(key: str) -> float:
     """Ungefähr noch herunterzuladen (GB) – ohne Netz, aus dem Katalog: der Anteil der fehlenden Dateien."""
     files = model_files(key)
     gone = sum(1 for _, dest, _ in files if not dest.is_file())
-    return MODELS[model_key(key)]["gb"] * gone / len(files) if gone else 0.0
+    return spec(key)["gb"] * gone / len(files) if gone else 0.0
 
 
 def edit_size(width: int, height: int, key: str | None = None, area: int = EDIT_AREA) -> tuple[int, int]:
@@ -192,6 +241,19 @@ def edit_size(width: int, height: int, key: str | None = None, area: int = EDIT_
     align = MODELS[model_key(key)]["align"]
     f = (area / max(1, width * height)) ** 0.5
     return tuple(min(2048, max(256, round(side * f / align) * align)) for side in (width, height))
+
+
+def video_frames(seconds: float, key: str | None = None) -> int:
+    """Bildzahl für etwa seconds Sekunden: frame_step·n + 1 (so verlangt es das Modell), höchstens max_frames."""
+    m = VIDEO_MODELS[video_key(key)]
+    n = max(1, round(seconds * m["fps"] / m["frame_step"]))
+    return min(m["max_frames"], n * m["frame_step"] + 1)
+
+
+def video_lengths(key: str | None = None) -> list[int]:
+    """Wählbare Längen in Sekunden (1 bis so lang, wie max_frames reicht)."""
+    m = VIDEO_MODELS[video_key(key)]
+    return list(range(1, max(1, (m["max_frames"] - 1) // m["fps"]) + 1))
 
 
 # ---------------------------------------------------------------- Herunterladen
@@ -239,13 +301,17 @@ def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None,
 def plan(key: str = DEFAULT_MODEL, update: bool = True) -> dict:
     """Was fehlt (Netzwerk – im Thread aufrufen): program = [(name, url, größe)] der Programm-Zips (leer, wenn das
     neueste schon da ist), weights = [(name, url, größe, ziel)] der fehlenden Modelldateien, size = alles zusammen.
-    update=False: eine vorhandene Bild-Engine nicht aktualisieren, nur Fehlendes (beim Laden eines Modells)."""
+    update=False: eine vorhandene Bild-Engine nicht aktualisieren, nur Fehlendes (beim Laden eines Modells).
+    Bei einem Videomodell kommt ffmpeg dazu, wenn es fehlt (ffmpeg = Archiv oder None, ffmpeg_target)."""
     have = find_server()
+    ffmpeg, ffmpeg_target = (hoerbuch.ffmpeg_download() if is_video(key) and not hoerbuch.find_ffmpeg()
+                             else (None, None))
+    extra = {"ffmpeg": ffmpeg, "ffmpeg_target": ffmpeg_target}
     if not update and have:
         weights = [(dest.name, url, downloads.head_size(url), dest) for _, dest, url in model_files(key)
                    if not dest.is_file()]
         return {"tag": "", "kind": "", "gpu": "", "target": None, "program": [], "weights": weights,
-                "model": model_key(key), "size": sum(x[2] for x in weights)}
+                "model": _key(key), "size": sum(x[2] for x in weights) + (ffmpeg[2] if ffmpeg else 0), **extra}
     vendor, gpu, cuda = llamacpp.detect_gpu()
     system = None if plattform.WINDOWS else plattform.which("sd-server")
     tag, kind, target, program, rocm_version = "", "", None, [], None
@@ -274,15 +340,18 @@ def plan(key: str = DEFAULT_MODEL, update: bool = True) -> dict:
                if not dest.is_file()]
     runtime = rocm_packages.plan(rocm_version) if rocm_version and not _rocm_available(rocm_version) else None
     return {"tag": tag, "kind": _kind_label(kind) if kind else "", "gpu": gpu, "target": target, "program": program,
-            "weights": weights, "model": model_key(key), "rocm_version": rocm_version,
-            "runtime": runtime,
-            "size": sum(x[2] for x in program) + sum(x[2] for x in weights) + (runtime["size"] if runtime else 0)}
+            "weights": weights, "model": _key(key), "rocm_version": rocm_version,
+            "runtime": runtime, **extra,
+            "size": (sum(x[2] for x in program) + sum(x[2] for x in weights) + (runtime["size"] if runtime else 0)
+                     + (ffmpeg[2] if ffmpeg else 0))}
 
 
 def install(p: dict, progress, cancel):
-    """Lädt, was plan() aufzählt: bei ROCm erst die passende AMD-Laufzeit, dann das Programm nach
-    server/sd-b<build>-<art>/ (ältere derselben Art fliegen raus) und die Modelldateien."""
+    """Lädt, was plan() aufzählt: bei ROCm erst die passende AMD-Laufzeit, dann ggf. ffmpeg (Videos), das Programm
+    nach server/sd-b<build>-<art>/ (ältere derselben Art fliegen raus) und die Modelldateien."""
     done = rocm_packages.install(p["runtime"], lambda d, _n: progress(d, p["size"]), cancel) if p.get("runtime") else 0
+    if p.get("ffmpeg"):
+        done = hoerbuch.install_ffmpeg(p["ffmpeg"], p["ffmpeg_target"], progress, cancel, done, p["size"])
     engines.install(p, SERVER_DIR, SERVER_EXE, _FOLDER_RE, progress, cancel, done=done, check=_check_rocm)
 
 
@@ -310,7 +379,7 @@ def free_vram_mib() -> int | None:
 def need_vram_mib(key: str) -> int:
     """So viel Grafikspeicher braucht das Bildmodell, damit es ganz auf die Grafikkarte passt."""
     files = sum(dest.stat().st_size for _, dest, _ in model_files(key) if dest.is_file()) // 2 ** 20
-    return (files or 9000) + COMPUTE_MIB
+    return (files or 9000) + spec(key).get("compute_mib", COMPUTE_MIB)
 
 
 # ---------------------------------------------------------------- Server
@@ -370,7 +439,7 @@ class ImageServer(ManagedServer):
         self.model, self.compatibility_active = None, False
 
     def ready_for(self, key: str) -> bool:
-        key = model_key(key)
+        key = _key(key)
         return (self.is_running() and self.model == key and not self._reload_required and
                 (key != "qwen-image-2.1-turbo" or self._compatibility_mode ==
                  compatibility_mode(self._get_compatibility())))
@@ -381,14 +450,14 @@ class ImageServer(ManagedServer):
 
     def start(self, key: str, cancel: threading.Event, timeout: float = 900):
         """Startet sd-server mit dem Modell und blockiert, bis es geladen ist (im Thread aufrufen)."""
-        key = model_key(key)
+        key = _key(key)
         mode = compatibility_mode(self._get_compatibility())
         # „Kompatibel“ bleibt als bestätigter Vulkan-Rückweg verfügbar, auch nach einer ROCm-Installation.
         exe = (find_server("vulkan") if key == "qwen-image-2.1-turbo" and mode == "compatible" else None) or find_server()
         if not exe or not model_ready(key):
-            raise RuntimeError(tr('Bild-Engine oder Bildmodell fehlt – bitte unter Einstellungen → Bilder '
+            raise RuntimeError(tr('Bild-Engine oder Bild- bzw. Videomodell fehlt – bitte unter Einstellungen → Medien '
                                   'herunterladen.'))
-        m = MODELS[key]
+        m = spec(key)
         runtime_problem = None
         is_rocm = exe.parent.name.endswith("-rocm") and plattform.WINDOWS
         if is_rocm:
@@ -427,6 +496,7 @@ class ImageServer(ManagedServer):
                      "--eager-load"]
             if m.get("sigmas"):
                 args += ["--sigmas", ",".join(str(sigma) for sigma in m["sigmas"])]
+            args += m.get("server_args", [])
             env = {}
             if compatible:
                 # Exakt der lokal bestätigte Vergleichspfad 03: Entrauschen weiterhin auf der GPU,
@@ -520,4 +590,59 @@ class ImageServer(ManagedServer):
                 image = base64.b64decode(pv["b64_json"]) if key != seen and pv.get("b64_json") else None
                 seen = key
                 on_progress(min(done, total), total, image)
+            time.sleep(poll)
+
+    def generate_video(self, prompt: str, width: int, height: int, frames: int, seed: int, stop: threading.Event,
+                       on_progress=None, poll: float = 0.5, start_image: bytes | None = None) -> tuple[bytes, dict]:
+        """Ein Video (Videomodell geladen) → (WebM-Datei als Bytes, {"fps", "frames"}). start_image = erstes Bild
+        (PNG-Bytes, Video aus einem Bild). on_progress(erledigt, gesamt, vorschau, abschnitt): Schritte des Entrauschens
+        mit kleinem Vorschaubild (PNG-Bytes oder None); abschnitt "decode", sobald die Bilder entstehen (dauert bei
+        Videos merklich). stop bricht ab (Cancelled)."""
+        m = VIDEO_MODELS[video_key(self.model)]
+        base = self.base_url
+        sample = {"sample_steps": m["steps"], "sample_method": m["sampler"], "flow_shift": m["flow_shift"],
+                  "guidance": {"txt_cfg": m["cfg"]}}
+        body = {"prompt": prompt, "negative_prompt": "", "width": width, "height": height, "seed": seed,
+                "video_frames": frames, "fps": m["fps"], "output_format": "webm", "preview": "proj",
+                "preview_interval": 1, "sample_params": sample}
+        if start_image:
+            body["init_image"] = base64.b64encode(start_image).decode("ascii")
+        job = _request(base + "/sdcpp/v1/vid_gen", body)
+        jid = job.get("id")
+        if not jid:
+            raise RuntimeError(tr('Die Video-Engine hat den Auftrag nicht angenommen.'))
+        total = m["steps"]
+        seen, cancel_sent = None, False
+        while True:
+            if stop.is_set() and not cancel_sent:
+                try:
+                    _request(f"{base}/sdcpp/v1/jobs/{jid}/cancel", {})
+                except (OSError, RuntimeError):
+                    pass
+                cancel_sent = True
+            if not self.is_running():
+                raise RuntimeError(tr('Die Bild-Engine wurde beendet.'))
+            st = _request(f"{base}/sdcpp/v1/jobs/{jid}", timeout=60)
+            status = st.get("status")
+            if status == "completed":
+                result = st.get("result") or {}
+                if not result.get("b64_json"):
+                    raise RuntimeError(tr('Die Video-Engine hat kein Video geliefert.'))
+                if on_progress:
+                    on_progress(total, total, None, "")
+                return base64.b64decode(result["b64_json"]), {"fps": result.get("fps") or m["fps"],
+                                                              "frames": result.get("frame_count") or frames}
+            if status == "cancelled" or (cancel_sent and status == "failed"):
+                raise Cancelled(tr('Abgebrochen.'))
+            if status == "failed":
+                err = st.get("error") or {}
+                raise RuntimeError(tr('Video konnte nicht erzeugt werden: {0}', err.get("message") or "?"))
+            if on_progress:
+                prog, pv = st.get("progress") or {}, st.get("preview") or {}
+                stage = "decode" if "decod" in str(prog.get("stage") or "").lower() else ""
+                done = pv.get("step") or (prog.get("completed") if prog.get("unit") == "steps" else 0) or 0
+                key = (pv.get("pass"), pv.get("step"))
+                image = base64.b64decode(pv["b64_json"]) if key != seen and pv.get("b64_json") else None
+                seen = key
+                on_progress(total if stage else min(int(done), total), total, image, stage)
             time.sleep(poll)

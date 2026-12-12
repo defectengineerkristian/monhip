@@ -370,9 +370,9 @@ class FakeSd(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        if self.path == "/sdcpp/v1/img_gen":
+        if self.path in ("/sdcpp/v1/img_gen", "/sdcpp/v1/vid_gen"):
             jid = f"job_{len(self.jobs)}"
-            self.jobs[jid] = {"body": body, "polls": 0, "cancel": False}
+            self.jobs[jid] = {"body": body, "polls": 0, "cancel": False, "video": self.path.endswith("vid_gen")}
             self._send(202, {"id": jid, "status": "queued"})
         elif self.path.endswith("/cancel"):
             self.jobs[self.path.split("/")[-2]]["cancel"] = True
@@ -387,8 +387,21 @@ class FakeSd(http.server.BaseHTTPRequestHandler):
             return
         job["polls"] += 1
         body = job["body"]
-        steps, count = body["sample_params"]["sample_steps"], body["batch_count"]
         n = job["polls"]
+        if job["video"] and not job["cancel"] and not self.fail:  # Schritte, dann Zusammensetzen, dann das Video
+            steps = body["sample_params"]["sample_steps"]
+            if n <= steps:
+                self._send(200, {"status": "generating", "preview": {"pass": 1, "step": n, "total_steps": steps,
+                                                                     "b64_json": base64.b64encode(b"bild").decode()},
+                                 "progress": {"stage": "sampling", "unit": "steps", "completed": n, "total": steps}})
+            elif n == steps + 1:
+                self._send(200, {"status": "generating", "progress": {"stage": "decoding", "unit": "frames"}})
+            else:
+                self._send(200, {"status": "completed", "result": {
+                    "output_format": "webm", "mime_type": "video/webm", "fps": body["fps"],
+                    "frame_count": body["video_frames"], "b64_json": base64.b64encode(b"\x1aE\xdf\xa3webm").decode()}})
+            return
+        steps, count = body["sample_params"]["sample_steps"], body.get("batch_count", 1)
         if job["cancel"]:
             self._send(200, {"status": "cancelled", "error": {"code": "cancelled"}})
         elif self.fail:
@@ -461,6 +474,135 @@ class Generate(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.server.generate("x", 1024, 1024, 1, 1, threading.Event(), poll=0.01)
 
+    def test_video_with_start_image_progress_and_decode_stage(self):
+        self.server.model = "wan2.2-ti2v-5b"
+        m = sdcpp.VIDEO_MODELS["wan2.2-ti2v-5b"]
+        seen = []
+        clip, meta = self.server.generate_video("a fox runs", 1280, 704, 73, 9, threading.Event(),
+                                                lambda *a: seen.append(a), poll=0.01, start_image=b"\x89PNG start")
+        self.assertEqual(clip, b"\x1aE\xdf\xa3webm")
+        self.assertEqual(meta, {"fps": m["fps"], "frames": 73})
+        body = FakeSd.jobs["job_0"]["body"]
+        self.assertTrue(FakeSd.jobs["job_0"]["video"])
+        self.assertEqual((body["width"], body["height"], body["video_frames"], body["fps"], body["output_format"]),
+                         (1280, 704, 73, m["fps"], "webm"))
+        self.assertEqual(base64.b64decode(body["init_image"]), b"\x89PNG start")
+        self.assertEqual(body["sample_params"]["flow_shift"], m["flow_shift"])
+        self.assertNotIn("batch_count", body)
+        steps = [a[0] for a in seen if not a[3]]
+        self.assertEqual(steps[:m["steps"]], list(range(1, m["steps"] + 1)))
+        self.assertIn("decode", [a[3] for a in seen])  # „Setze das Video zusammen …“
+        self.assertEqual(seen[-1][:2], (m["steps"], m["steps"]))
+        # ohne Startbild kein init_image
+        self.server.generate_video("x", 704, 1280, 25, 1, threading.Event(), poll=0.01)
+        self.assertNotIn("init_image", FakeSd.jobs["job_1"]["body"])
+
+    def test_video_stop_and_failure(self):
+        self.server.model = "wan2.2-ti2v-5b"
+        stop = threading.Event()
+        with self.assertRaises(sdcpp.Cancelled):
+            self.server.generate_video("x", 1280, 704, 25, 1, stop, lambda *a: stop.set(), poll=0.01)
+        self.assertTrue(FakeSd.jobs["job_0"]["cancel"])
+        FakeSd.fail = True
+        with self.assertRaisesRegex(RuntimeError, "kaputt"):
+            self.server.generate_video("x", 1280, 704, 25, 1, threading.Event(), poll=0.01)
+
+
+class VideoCatalog(unittest.TestCase):
+    """Videomodelle: Teile, Bildzahl (frame_step·n + 1), Längen, Formate, Download samt ffmpeg."""
+
+    def test_models_and_frames(self):
+        for key, m in sdcpp.VIDEO_MODELS.items():
+            with self.subTest(key=key):
+                roles = [role for role, _, _ in m["files"]]
+                self.assertEqual({"diffusion-model", "t5xxl", "vae"} - set(roles), set())
+                self.assertTrue(m["license"] and m["gb"] > 0 and m["fps"] > 0)
+                for w, h in m["sizes"].values():
+                    self.assertEqual((w % m["align"], h % m["align"]), (0, 0))
+                for seconds in sdcpp.video_lengths(key):
+                    frames = sdcpp.video_frames(seconds, key)
+                    self.assertEqual((frames - 1) % m["frame_step"], 0)
+                    self.assertLessEqual(frames, m["max_frames"])
+                    self.assertAlmostEqual(frames / m["fps"], seconds, delta=0.2)
+        self.assertEqual(next(iter(sdcpp.VIDEO_MODELS)), sdcpp.DEFAULT_VIDEO_MODEL)
+        self.assertEqual(sdcpp.video_key("gibt-es-nicht"), sdcpp.DEFAULT_VIDEO_MODEL)
+        self.assertEqual(sdcpp.video_frames(99), sdcpp.VIDEO_MODELS[sdcpp.DEFAULT_VIDEO_MODEL]["max_frames"])
+        # Bild- und Videomodelle bleiben getrennt: ein Videomodell ist nie das gewählte Bildmodell
+        self.assertEqual(sdcpp.model_key("wan2.2-ti2v-5b"), sdcpp.model_key(None))
+        self.assertTrue(sdcpp.is_video("wan2.2-ti2v-5b") and not sdcpp.is_video(sdcpp.DEFAULT_MODEL))
+        self.assertGreater(sdcpp.need_vram_mib("wan2.2-ti2v-5b") - sdcpp.need_vram_mib(sdcpp.DEFAULT_MODEL), 0)
+
+    def test_plan_adds_ffmpeg_only_for_videos_and_ready_needs_it(self):
+        key = "wan2.2-ti2v-5b"
+        archive = ("ffmpeg.zip", "https://example.invalid/ffmpeg.zip", 50, None)
+        with tempfile.TemporaryDirectory() as d:
+            models, servers = Path(d) / "bild", Path(d) / "server"
+            (servers / "sd-b1060-cuda12").mkdir(parents=True)
+            (servers / "sd-b1060-cuda12" / sdcpp.SERVER_EXE).write_bytes(b"")
+            with mock.patch.object(sdcpp, "MODEL_DIR", models), mock.patch.object(sdcpp, "SERVER_DIR", servers), \
+                    mock.patch.object(sdcpp.hoerbuch, "find_ffmpeg", return_value=None), \
+                    mock.patch.object(sdcpp.hoerbuch, "ffmpeg_download", return_value=(archive, servers / "ff")), \
+                    mock.patch.object(sdcpp.downloads, "head_size", return_value=700):
+                p = sdcpp.plan(key, update=False)
+                self.assertEqual(p["ffmpeg"], archive)
+                self.assertEqual(p["size"], 3 * 700 + 50)
+                self.assertEqual(sdcpp.plan(sdcpp.DEFAULT_MODEL, update=False)["ffmpeg"], None)
+                for _, dest, _ in sdcpp.model_files(key):
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(b"x")
+                self.assertTrue(sdcpp.model_ready(key))
+                self.assertFalse(sdcpp.ready(key))  # ohne ffmpeg nicht bereit
+                with mock.patch.object(sdcpp.hoerbuch, "find_ffmpeg", return_value=Path("ffmpeg")):
+                    self.assertTrue(sdcpp.ready(key))
+                    self.assertIsNone(sdcpp.plan(key, update=False)["ffmpeg"])
+                # install: erst ffmpeg, dann (hier nichts mehr) die Modelldateien
+                with mock.patch.object(sdcpp.hoerbuch, "install_ffmpeg", return_value=50) as inst:
+                    sdcpp.install({**p, "weights": []}, lambda *_a: None, threading.Event())
+                inst.assert_called_once()
+                self.assertEqual(inst.call_args.args[:2], (archive, servers / "ff"))
+
+    def test_server_starts_video_model_with_its_files(self):
+        server = sdcpp.ImageServer(lambda _t: None)
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.stdout = []
+        with mock.patch.object(sdcpp, "find_server", return_value=Path("/server/sd-b1060-cuda12") / sdcpp.SERVER_EXE), \
+                mock.patch.object(sdcpp, "model_ready", return_value=True), \
+                mock.patch.object(sdcpp, "_free_port", return_value=54417), \
+                mock.patch.object(sdcpp, "_request", return_value={"state": "ready"}), \
+                mock.patch.object(backend, "_end_with_app", return_value=True), \
+                mock.patch.object(sdcpp.plattform, "popen", return_value=proc) as popen:
+            server.start("wan2.2-ti2v-5b", threading.Event())
+        args = popen.call_args.args[0]
+        for role in ("--diffusion-model", "--t5xxl", "--vae"):
+            self.assertIn(role, args)
+        self.assertNotIn("--llm", args)
+        self.assertTrue(server.ready_for("wan2.2-ti2v-5b"))
+        self.assertFalse(server.ready_for(sdcpp.DEFAULT_MODEL))  # fürs Bild wird neu geladen
+        server.stop()
+
+
+class Videos(unittest.TestCase):
+    """videos.py: PPM-Bilder aus ffmpeg trennen, Größe in der Fläche."""
+
+    def test_parse_ppm_stream(self):
+        import videos
+        frame = lambda w, h, c: b"P6\n%d %d\n255\n" % (w, h) + bytes([c, c, c]) * (w * h)  # noqa: E731
+        data = frame(4, 2, 1) + frame(4, 2, 2) + frame(4, 2, 3)
+        frames = videos.parse_ppm(data)
+        self.assertEqual(frames, [frame(4, 2, 1), frame(4, 2, 2), frame(4, 2, 3)])
+        self.assertEqual(len(videos.parse_ppm(data, limit=2)), 2)
+        self.assertEqual(videos.parse_ppm(data[:-5]), frames[:2])  # abgeschnittenes letztes Bild fällt weg
+        self.assertEqual(videos.parse_ppm(b""), [])
+        with self.assertRaises(ValueError):
+            videos.parse_ppm(b"P5\n1 1\n255\n\x00")
+
+    def test_fit(self):
+        import videos
+        self.assertEqual(videos.fit(1280, 704, 640, 640), (640, 352))
+        self.assertEqual(videos.fit(704, 1280, 1000, 640), (352, 640))
+        self.assertEqual(videos.fit(1280, 704, 4000, 4000), (1280, 704))  # nie größer als das Video
+
 
 # ---------------------------------------------------------------- Galerie
 
@@ -505,6 +647,26 @@ class Gallery(unittest.TestCase):
         # fehlende Datei: Eintrag verschwindet beim Laden
         (self.dir / second["file"]).unlink()
         self.assertEqual([e["file"] for e in galerie.Gallery(self.dir).items], ["0000 alt.png"])
+
+    def test_video_entry_with_its_file(self):
+        g = galerie.Gallery(self.dir)
+        item = g.add_video(png_with_text([]), b"webm-daten", {"prompt": "ein Fuchs", "width": 1280, "height": 704,
+                                                              "fps": 24, "frames": 73, "duration": 3.0})
+        self.assertTrue(item["file"].endswith(".png") and item["video"] == item["file"][:-4] + ".webm")
+        self.assertEqual(g.video_path(item).read_bytes(), b"webm-daten")
+        self.assertIsNone(g.model_path(item))
+        self.assertIsNone(g.video_path({"file": "x.png", "video": "../x.webm"}))  # nur Namen in diesem Ordner
+        # bilder.json verloren: das erste Bild findet seine Videodatei wieder
+        (self.dir / "bilder.json").unlink()
+        adopted = galerie.Gallery(self.dir).find(item["file"])
+        self.assertEqual(adopted["video"], item["video"])
+        # Löschen: Bild und Video in den Papierkorb
+        recycled = []
+        with mock.patch.object(galerie.plattform, "recycle", side_effect=lambda p: (recycled.append(p.name),
+                                                                                       p.unlink())):
+            g.remove(item)
+        self.assertEqual(sorted(recycled), sorted([item["file"], item["video"]]))
+        self.assertEqual(list(self.dir.glob("*.webm")), [])
 
     def test_broken_index_is_rebuilt(self):
         (self.dir / "b.png").write_bytes(png_with_text([]))

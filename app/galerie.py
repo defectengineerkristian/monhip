@@ -5,8 +5,9 @@ Die PNG-Dateien sind das Maßgebliche: Fehlt eine, verschwindet ihr Eintrag; lie
 Hand hineinkopiert, bilder.json gelöscht), kommt sie dazu – mit der Beschreibung aus ihren eingebetteten
 Erzeugungsdaten, soweit vorhanden (stable-diffusion.cpp schreibt sie wie die A1111-WebUI in den Text „parameters“).
 
-3D-Modelle (Bereich „Bilder“ → „3D-Modell“) stehen mit ihrem Vorlagebild in der Galerie; die GLB-Datei liegt daneben
-unter demselben Namen und steht im Eintrag als „model3d“."""
+3D-Modelle (Bereich „Medien“ → „3D-Modell“) stehen mit ihrem Vorlagebild in der Galerie; die GLB-Datei liegt daneben
+unter demselben Namen und steht im Eintrag als „model3d“. Videos ebenso: das erste Bild als PNG, die WebM-Datei
+daneben („video“)."""
 
 import json
 import re
@@ -143,6 +144,10 @@ class Gallery:
                 if size and "width" not in info:
                     info["width"], info["height"] = size
                 created = datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds")
+                # Vorlagebild eines 3D-Modells bzw. erstes Bild eines Videos: die Datei daneben gehört dazu
+                for kind, ext in (("model3d", ".glb"), ("video", ".webm")):
+                    if p.with_suffix(ext).is_file():
+                        info[kind] = p.with_suffix(ext).name
                 items.append({"file": p.name, "created": created, **info})
                 added = True
             items.sort(key=lambda e: str(e.get("created", "")), reverse=True)
@@ -184,16 +189,21 @@ class Gallery:
             self.save()
             return item
 
+    def _pair_name(self, ext: str) -> tuple[datetime, str]:
+        """Freier Name für ein Bild samt Datei daneben (ext): keiner der beiden darf schon da sein."""
+        now = datetime.now()
+        name = self._free_name(now)
+        while (self.dir / Path(name).with_suffix(ext).name).exists():  # Rest eines gelöschten Eintrags
+            now = now.replace(microsecond=0) + timedelta(seconds=1)
+            name = self._free_name(now)
+        return now, name
+
     def add_model(self, png: bytes, glb: Path, info: dict) -> dict:
         """Neues 3D-Modell: sein Vorlagebild als Eintrag (wie ein Bild), die GLB-Datei daneben unter demselben Namen
         (…/2026-11-10 12-00-00.glb) – im Eintrag als „model3d“. glb wird dorthin verschoben."""
         with self._lock:
             self.dir.mkdir(parents=True, exist_ok=True)
-            now = datetime.now()
-            name = self._free_name(now)
-            while (self.dir / Path(name).with_suffix(".glb").name).exists():  # Rest eines gelöschten Eintrags
-                now = now.replace(microsecond=0) + timedelta(seconds=1)
-                name = self._free_name(now)
+            now, name = self._pair_name(".glb")
             model = Path(name).with_suffix(".glb").name
             shutil.move(str(glb), str(self.dir / model))
             (self.dir / name).write_bytes(png)
@@ -202,13 +212,34 @@ class Gallery:
             self.save()
             return item
 
-    def model_path(self, item: dict) -> Path | None:
-        """GLB-Datei eines 3D-Modells (None bei einem Bild oder wenn sie fehlt)."""
-        name = item.get("model3d")
-        if not isinstance(name, str) or name != Path(name).name or not name.lower().endswith(".glb"):
+    def add_video(self, poster: bytes, video: bytes, info: dict) -> dict:
+        """Neues Video: sein erstes Bild (PNG) als Eintrag, die WebM-Datei daneben unter demselben Namen – im Eintrag
+        als „video“."""
+        with self._lock:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            now, name = self._pair_name(".webm")
+            clip = Path(name).with_suffix(".webm").name
+            (self.dir / clip).write_bytes(video)
+            (self.dir / name).write_bytes(poster)
+            item = {"file": name, "created": now.isoformat(timespec="seconds"), **info, "video": clip}
+            self.items.insert(0, item)
+            self.save()
+            return item
+
+    def _beside(self, item: dict, kind: str, ext: str) -> Path | None:
+        name = item.get(kind)
+        if not isinstance(name, str) or name != Path(name).name or not name.lower().endswith(ext):
             return None  # nur ein Dateiname in diesem Ordner
         path = self.dir / name
         return path if path.is_file() else None
+
+    def model_path(self, item: dict) -> Path | None:
+        """GLB-Datei eines 3D-Modells (None bei einem Bild oder wenn sie fehlt)."""
+        return self._beside(item, "model3d", ".glb")
+
+    def video_path(self, item: dict) -> Path | None:
+        """WebM-Datei eines Videos (None bei einem Bild oder wenn sie fehlt)."""
+        return self._beside(item, "video", ".webm")
 
     def snapshot(self) -> list[dict]:
         """Die Einträge als eigene Liste – zum Durchgehen in der Oberfläche, während ein Thread Bilder hinzufügt."""
@@ -220,11 +251,12 @@ class Gallery:
             return next((e for e in self.items if e["file"] == name), None)
 
     def remove(self, item: dict):
-        """Bild (bei einem 3D-Modell auch die GLB-Datei) in den Papierkorb (dort wiederherstellbar), Vorschau löschen, Eintrag entfernen."""
+        """Bild (bei einem 3D-Modell auch die GLB-Datei, bei einem Video die WebM-Datei) in den Papierkorb (dort
+        wiederherstellbar), Vorschau löschen, Eintrag entfernen."""
         with self._lock:
-            model = self.model_path(item)
-            if model:
-                plattform.recycle(model)
+            for extra in (self.model_path(item), self.video_path(item)):
+                if extra:
+                    plattform.recycle(extra)
             p = self.path(item)
             if p.exists():
                 plattform.recycle(p)

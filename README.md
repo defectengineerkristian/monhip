@@ -1,7 +1,7 @@
 # Monhip
 
 A desktop app for local AI on Windows and Linux, in English or German: chat with GGUF
-models, work with files and documents, create images and 3D models, and collaborate in
+models, work with files and documents, create images, videos and 3D models, and collaborate in
 Teamwork rooms. Everything runs on your own computer.
 
 ## Features
@@ -15,8 +15,9 @@ Teamwork rooms. Everything runs on your own computer.
   can require confirmation.
 - **Network (read-only):** which programs on this PC talk to which servers, which devices are on
   the home network, and the current internet speed at the router (UPnP) – for any router, no login.
-- **Images and 3D:** create, edit or upscale images; turn an image or a description into a 3D
-  model (GLB, or STL for 3D printing).
+- **Media** (images, videos and 3D): create, edit or upscale images; create short videos from a
+  description or a start image (Wan2.2 TI2V-5B, played right in the app); turn an image or a
+  description into a 3D model (GLB, or STL for 3D printing).
 - **Teamwork:** rooms with other people and their AI assistants, shared files and tasks; find rooms
   on the home network and knock – the host admits you, and you get your own key.
 - **Compute station** (in the Network area, next to Teamwork): share a strong PC's language models
@@ -59,7 +60,7 @@ sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 me
 1. **Settings → Models:** click **Download / update llama.cpp**, then **Download…** for a
    recommended model – or add your own `.gguf` files.
 2. Select the model and click **Load model**.
-3. Images and 3D models: missing engines and model files are offered for download the
+3. Images, videos and 3D models: missing engines and model files are offered for download the
    first time you use them.
 
 ## Notes
@@ -67,7 +68,7 @@ sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 me
 - Data (settings, chats, models) is stored next to the app; set `MONHIP_DATA` to use another
   folder. The Linux package uses `~/.local/share/monhip`.
 - AMD graphics: if Qwen-Image shows color noise, choose **Compatible (slower)** under
-  **Settings → Images → Qwen Image: compute mode**.
+  **Settings → Media → Qwen Image: compute mode**.
 - Browser: needs the add-on library pywebview. On Windows, click **Set up browser** in the
   browser panel; on Linux, run `sudo apt install python3-webview gir1.2-webkit2-4.1`
   (the browser then opens in its own window).

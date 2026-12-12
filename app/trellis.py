@@ -222,7 +222,7 @@ def generate(key: str, image: Path, out: Path, resolution: int, seed: int, stop:
     exe = find_cli()
     key = variant_key(key)
     if not exe or not model_ready(key):
-        raise RuntimeError(tr('3D-Engine oder Modell fehlt – bitte unter Einstellungen → Bilder herunterladen.'))
+        raise RuntimeError(tr('3D-Engine oder Modell fehlt – bitte unter Einstellungen → Medien herunterladen.'))
     args = [str(exe), "-i", str(image), "-o", str(out), "--models", str(MODEL_DIR / key),
             "--res", str(resolution if resolution in RESOLUTIONS else RESOLUTIONS[0]), "--seed", str(seed),
             "--require-gpu"]  # ohne Grafikkarte lieber gleich eine Meldung als stundenlanges Rechnen

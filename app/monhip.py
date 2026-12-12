@@ -43,6 +43,8 @@ import pdftext
 import pdfwerk
 import quellen
 import rechenstand
+import rechenstation
+import rechenstation_netz as station_net
 import reminders
 import teamwork_netz as room_net
 import sdcpp
@@ -57,7 +59,7 @@ from teamwork import RoomMode
 from themes import FAMILY, THEMES, ThemeManager, label_to_key, mix_hex
 from widgets import EditMenu, ModeSwitch, PopupMenu, precise_timer, rounded, scrolled
 
-VERSION = "0.0.2"  # auf GitHub als Release „v0.0.2“ (danach richtet sich das Update im Installer)
+VERSION = "0.0.3"  # auf GitHub als Release „v0.0.3“ (danach richtet sich das Update im Installer)
 TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht: ihre Uhrzeit fürs Modell (_api_message)
 APP_DIR = plattform.DATA_DIR  # Daten: neben dem Programm (Code in app/), installiert unter Linux im Benutzerordner
 CONFIG_FILE = APP_DIR / "config.json"
@@ -135,6 +137,11 @@ DEFAULTS = {
     "room_ai": "",
     "room_mode": "limited",        # Erlaubnis der eigenen KI im Teamwork: all | limited | strict (roomui.ROOM_MODES)
     "client_id": "",               # Kennung dieser Installation (Wiederbeitritt nach Neustart)
+    # Rechenstation (rechenstation.py): Freigabe dieses PCs (on, name, bind, port, wechseln, id), die dafür gekoppelten
+    # Geräte und die gekoppelten PCs, deren Modelle dieser Rechner nutzt (mit Schlüssel – config.json nie weitergeben)
+    "freigabe": {},
+    "freigabe_geraete": {},
+    "rechenstationen": [],
     # Bilder (bilder.py, sdcpp.py)
     "image_model": sdcpp.DEFAULT_MODEL,
     "image_format": "square",      # bilder.FORMATS
@@ -196,7 +203,9 @@ class App:
         self._tts_live = False   # die laufende Antwort wird schon beim Entstehen vorgelesen
         self.background(images.cleanup_temp)
         self.models: list[Path] = []
-        self.sel_model: Path | None = None
+        self.remote_models: list[station_net.RemoteModel] = []  # Modelle gekoppelter Rechenstationen
+        self.sel_model: Path | station_net.RemoteModel | None = None
+        self._loading: threading.Event | None = None  # ein Modell wird gerade geladen (Abbruch-Signal dieses Ladens)
         self.history: list[dict] = []
         self.chat_data: dict | None = None  # None = neuer, noch ungespeicherter Chat
         self.stop_event = threading.Event()
@@ -261,8 +270,10 @@ class App:
                                                  main_need=lambda: self.top_bar.winfo_reqwidth())
         self.browser_tools = browserpanel.BrowserTools(self.browser)
         self._browser_open = False
+        self.station = rechenstation.Rechenstation(self)  # vor RoomMode: dessen Leiste zeigt die Rechenstation
         self.room = RoomMode(self, self.room_side, self.room_view)
         self.refresh_models()
+        self.station.startup()
         self.refresh_chat_list()
         self.new_chat()
         self.set_mode(self.cfg.get("mode", "chat"))
@@ -300,7 +311,7 @@ class App:
         # Moduswahl: Chat | Teamwork | Bilder
         modes = ttk.Frame(side, style="Sidebar.TFrame", padding=(8, 10, 8, 6))
         modes.pack(side=tk.TOP, fill=tk.X)
-        self.mode_switch = ModeSwitch(modes, [("chat", "Chat"), ("room", "Teamwork"), ("images", tr('Bilder'))],
+        self.mode_switch = ModeSwitch(modes, [("chat", "Chat"), ("room", tr('Netzwerk')), ("images", tr('Bilder'))],
                                       self.set_mode, self.ui_scale)
         self.mode_switch.pack(fill=tk.X)
 
@@ -386,6 +397,7 @@ class App:
         ttk.Button(top, width=3, command=lambda: self.browser.toggle(), **icons.only("globe")).grid(
             row=0, column=6, padx=(4, 0))
         self.status_var = tk.StringVar(value=tr('Kein Modell geladen'))
+        self._status_base = (tr('Kein Modell geladen'), False)  # _set_status ohne Zusatz der Rechenstation
         self._status_labels = [ttk.Label(top, textvariable=self.status_var, style="Muted.TLabel")]
         # bis unter „Browser“: rechts bündig mit dem letzten Knopf, wie bei den Bildern
         self._status_labels[0].grid(row=1, column=2, columnspan=5, sticky="e", pady=(3, 0))
@@ -525,7 +537,7 @@ class App:
     def update_title(self):
         if self.mode == "room":
             info = self.room.info
-            title = f"Teamwork  ·  {info['room']}" if info else "Teamwork"
+            title = f"Teamwork  ·  {info['room']}" if info else tr('Netzwerk')
         else:
             title = self._chat_title
         self.title_var.set(title if len(title) <= 60 else title[:59] + "…")
@@ -723,7 +735,7 @@ class App:
                 ("office", tr('Word, Excel, PowerPoint, PDF')), ("organize", tr('Dateien ordnen & Speicher')),
                 ("media", tr('PDFs & Bilder bearbeiten')), ("processes", tr('Hintergrund-Prozesse')),
                 ("download", tr('Dateien herunterladen')), ("clipboard", tr('Zwischenablage')),
-                ("notebooks", tr('Jupyter-Notebooks')), ("network", tr('Netzwerk ansehen')))):
+                ("network", tr('Netzwerk ansehen')))):
             box = ttk.Checkbutton(gf, text=label, variable=self.group_vars[g])
             box.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 18), pady=(2, 0))
             self._group_boxes[g] = box
@@ -900,6 +912,13 @@ class App:
             'und wenn eine Aktion auf deine Bestätigung wartet. Was in wenigen Sekunden fertig ist, meldet sich '
             'nicht.'), style="Muted.TLabel", wraplength=round(560 * self.ui_scale)).grid(
             row=8, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.autostart_var = tk.BooleanVar(value=plattform.autostart_enabled())
+        ttk.Checkbutton(t, text=tr('Monhip beim Anmelden starten'), variable=self.autostart_var,
+                        command=self._toggle_autostart).grid(row=9, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        ttk.Label(t, text=tr(
+            'Praktisch für die Rechenstation: Nach einem Neustart sind die Freigabe bzw. die Fernarbeit von selbst '
+            'wieder da.'), style="Muted.TLabel", wraplength=round(560 * self.ui_scale)).grid(
+            row=10, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # ---- Server-Log
         t = tabs["log"]
@@ -1336,18 +1355,26 @@ class App:
 
     def refresh_models(self):
         MODEL_DIR.mkdir(exist_ok=True)  # damit man Modelle gleich hineinlegen kann
-        # ohne die Dateien der Bildmodelle (modelle/bild/) – die sind keine Sprachmodelle für den Chat
+        # ohne Bild-, Stimm- und Diktiermodelle (modelle/bild/, modelle/stimmen/ mit Qwen3-TTS, modelle/whisper/) – die
+        # sind keine Sprachmodelle für den Chat (und gehen auch nicht an gekoppelte Geräte)
+        skip = (sdcpp.MODEL_DIR, sprachausgabe.VOICE_DIR, speech.MODEL_DIR)
         self.models = [p for p in find_models([str(MODEL_DIR)] + self.cfg["folders"])
-                       if not p.is_relative_to(sdcpp.MODEL_DIR)]
+                       if not any(p.is_relative_to(d) for d in skip)]
         for f in self.cfg["extra_models"]:
             p = Path(f)
             if p.is_file() and p not in self.models:
                 self.models.append(p)
+        # dahinter die Modelle gekoppelter Rechenstationen („Modell · PC“, zuletzt bekannte Liste)
+        self.remote_models = self.station.models() if hasattr(self, "station") else []
+        choices = self.models + self.remote_models
         self.settings_model_combo.configure(
-            values=[f"{model_name(p)}   ({model_size(p) / 1024 ** 3:.1f} GB)" for p in self.models])
-        if self.models:
-            self.models_info.set(tr('{0} Modelle gefunden', len(self.models)))
-            self.model_combo.configure(values=[model_name(p) for p in self.models])
+            values=[f"{model_name(p)}   ({self._model_bytes(p) / 1024 ** 3:.1f} GB)" for p in choices])
+        if choices:
+            info = tr('{0} Modelle gefunden', len(self.models))
+            if self.remote_models:
+                info += tr('  ·  {0} von gekoppelten PCs', len(self.remote_models))
+            self.models_info.set(info)
+            self.model_combo.configure(values=[model_name(p) for p in choices])
         else:
             self.models_info.set(tr('Keine .gguf-Modelle gefunden – in den Modellordner legen und „Aktualisieren“ '
                                     'klicken, oder über „Herunterladen…“ laden.'))
@@ -1355,21 +1382,36 @@ class App:
             self.model_combo.configure(values=[])
             self.model_var.set(tr('Keine Modelle – siehe Einstellungen'))
 
-        wanted = self.sel_model or (Path(self.cfg["last_model"]) if self.cfg["last_model"] else None)
-        idx = next((i for i, p in enumerate(self.models) if wanted and same_path(p, wanted)), None)
-        if idx is None and wanted:  # z. B. nach dem Verschieben in einen anderen Ordner: gleicher Dateiname
-            idx = next((i for i, p in enumerate(self.models) if p.name.lower() == wanted.name.lower()), None)
-        if idx is None and self.models:
+        idx = self._model_index(self.sel_model or self.cfg["last_model"] or None)
+        if idx is None and choices:
             idx = 0
         self.sel_model = None
         if idx is not None:
             self._select_model(idx)
         self._fill_sources()
 
+    @staticmethod
+    def _model_bytes(model) -> int:
+        return model.size if isinstance(model, station_net.RemoteModel) else model_size(model)
+
+    def _model_index(self, wanted) -> int | None:
+        """Platz von wanted (Pfad, Modell einer Rechenstation oder Eintrag aus config.json) in der Modellauswahl."""
+        if not wanted:
+            return None
+        key = str(wanted)
+        if key.startswith(station_net.REMOTE_PREFIX):
+            return next((i for i, m in enumerate(self.models + self.remote_models) if str(m) == key), None)
+        wanted = Path(key)
+        idx = next((i for i, p in enumerate(self.models) if same_path(p, wanted)), None)
+        if idx is None:  # z. B. nach dem Verschieben in einen anderen Ordner: gleicher Dateiname
+            idx = next((i for i, p in enumerate(self.models) if p.name.lower() == wanted.name.lower()), None)
+        return idx
+
     def _select_model(self, idx: int):
-        if idx is None or not (0 <= idx < len(self.models)):
+        choices = self.models + self.remote_models
+        if idx is None or not (0 <= idx < len(choices)):
             return
-        self.sel_model = self.models[idx]
+        self.sel_model = choices[idx]
         self.model_combo.current(idx)
         self.settings_model_combo.current(idx)
 
@@ -1610,6 +1652,9 @@ class App:
 
     def load_model(self):
         model = self.sel_model
+        if isinstance(model, station_net.RemoteModel):
+            self._load_remote(model)
+            return
         if not model:
             if not self.models:
                 dialogs.showinfo("Monhip", tr(
@@ -1643,10 +1688,15 @@ class App:
             dialogs.showinfo("Monhip", tr('Gerade entsteht ein Bild. Bitte warten, bis es fertig ist, oder es im '
                                           'Bereich „Bilder“ stoppen – dann das Sprachmodell laden.'))
             return
+        self._begin_load(model, server, ctx, mmproj, image_tokens)
+
+    def _begin_load(self, model: Path, server: dict, ctx: int, mmproj: Path | None, image_tokens: int | None,
+                    waiter=None):
+        """Eigenes Modell laden (alles geprüft). waiter(fehlertext | None): meldet das Ende (Rechenstation)."""
         self.cfg["last_model"] = str(model)
         self.save_config()
         self.load_cancel.set()  # ein noch laufendes Laden (z. B. Doppelklick) still abbrechen
-        cancel = self.load_cancel = threading.Event()
+        cancel = self.load_cancel = self._loading = threading.Event()
         ngl, extra = self.ngl_var.get().strip(), self.extra_var.get()
         self._set_load_buttons(tk.DISABLED)
         self._set_status(tr('Lade {0} …', model_name(model)))
@@ -1659,16 +1709,72 @@ class App:
             self.server.start(server, model, ctx, ngl, extra, cancel, mmproj=mmproj, image_tokens=image_tokens)
 
         started = time.monotonic()
+        self.background(work, lambda _, err: self._loaded(model, cancel, err, started, waiter))
+
+    def _load_remote(self, model: station_net.RemoteModel):
+        """Modell einer gekoppelten Rechenstation nutzen: dort laden lassen, hier nur das Relay (rechenstation.py)."""
+        self.cfg["last_model"] = str(model)
+        self.save_config()
+        self.load_cancel.set()
+        cancel = self.load_cancel = self._loading = threading.Event()
+        self._set_load_buttons(tk.DISABLED)
+        self._set_status(tr('Lade {0} …', model_name(model)))
+        pending = self._kv_pending()
+
+        def work():
+            self._kv_save(pending)
+            self.station.connect(model, cancel)
+
+        started = time.monotonic()
         self.background(work, lambda _, err: self._loaded(model, cancel, err, started))
 
-    def _loaded(self, model: Path, cancel: threading.Event, err: str | None, started: float | None = None):
+    def load_for_station(self, path: Path, finished):
+        """Rechenstation: ein gekoppeltes Gerät möchte dieses Modell (Tk-Thread). Hier am PC wird nichts gefragt – was
+        dagegen spricht, geht als Meldung an das Gerät. finished(fehlertext | None) meldet das Ende."""
+        server, ctx, image_tokens = self._selected_server(), None, None
+        try:
+            ctx = int(self.ctx_var.get())
+            image_tokens = int(self.imgtok_var.get()) if self.imgtok_var.get().strip() else None
+        except ValueError:
+            pass
+        if path not in self.models:
+            problem = tr('Dieses Modell gibt es hier nicht (mehr).')
+        elif not server:
+            problem = tr('Auf diesem PC ist llama.cpp noch nicht eingerichtet.')
+        elif ctx is None:
+            problem = tr('Kontext muss eine Zahl sein (Einstellungen → Modelle).')
+        elif self.busy or self.room.ai_busy or (self.expert_job and not self._expert_paused):
+            problem = tr('Hier antwortet gerade eine KI – bitte gleich noch einmal versuchen.')
+        elif self._loading is not None and not self._loading.is_set():
+            problem = tr('Hier wird gerade ein Modell geladen – bitte gleich noch einmal versuchen.')
+        elif not self.images.release():
+            problem = tr('Hier entsteht gerade ein Bild – bitte warten, bis es fertig ist.')
+        else:
+            problem = None
+        if problem:
+            finished(problem)
+            return
+        self._select_model(self.models.index(path))
+        mmproj = find_mmproj(path) if self.vision_var.get() else None
+        self._begin_load(path, server, ctx, mmproj, image_tokens, waiter=finished)
+
+    def _loaded(self, model, cancel: threading.Event, err: str | None, started: float | None = None, waiter=None):
+        if self._loading is cancel:
+            self._loading = None
         if cancel.is_set():  # inzwischen entladen
+            if waiter:
+                waiter(tr('Das Laden wurde abgebrochen.'))
             return
         self._set_load_buttons(tk.NORMAL)
         if err:
-            self._set_status(tr('Laden fehlgeschlagen – Details unter Einstellungen → Server-Log'))
+            remote = isinstance(model, station_net.RemoteModel)
+            self._set_status(tr('Rechenstation nicht verfügbar') if remote else
+                             tr('Laden fehlgeschlagen – Details unter Einstellungen → Server-Log'))
             self.notify_done(tr('Modell konnte nicht geladen werden'), model_name(model), started)
-            dialogs.showerror("Monhip", err)
+            if waiter:  # Rechenstation: die Meldung geht an das Gerät – hier am PC sitzt evtl. niemand
+                waiter(err)
+            else:
+                dialogs.showerror("Monhip", err)
             return
         self.notify_done(tr('Modell geladen'), model_name(model), started)
         self._set_status(tr('Geladen: {0}', model_name(model)) + (tr('  ·  versteht Bilder') if self.server.vision else "")
@@ -1680,9 +1786,12 @@ class App:
         self.images.model_changed()
         self._estimate_context()
         self._kv_enter()
+        if waiter:
+            waiter(None)
 
     def unload_model(self):
         self.load_cancel.set()
+        self._loading = None
         self.stop_event.set()
         if self.expert_job:  # ohne Modell geht die Auswertung nicht weiter („Fortsetzen“ nach dem Laden)
             self.expert_job.stop_event.set()
@@ -1763,7 +1872,7 @@ class App:
         """Werkzeuggruppen ohne ihre Voraussetzung (Dateien, Befehle, Internet) gesperrt zeigen."""
         files, cmd, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
         needs = {"checkpoints": files, "office": files, "organize": files, "media": files, "processes": cmd,
-                 "plan": files or cmd, "download": files and web_access, "notebooks": files}
+                 "plan": files or cmd, "download": files and web_access}
         for g, box in self._group_boxes.items():
             box.state(["!disabled"] if needs.get(g, True) else ["disabled"])
 
@@ -2311,7 +2420,7 @@ class App:
             fast = hoerbuch.backend_of(hoerbuch.find_cli()) == "cuda"
             work = hoerbuchtext.duration_text(chars * (0.25 if fast else 2.0), language)
             llm = self.server
-            swap = bool(llm.is_running() and llm.model) and (
+            swap = bool(llm.uses_gpu() and llm.model) and (  # Rechenstation: das Modell liegt woanders
                 (free := sdcpp.free_vram_mib()) is None or free < hoerbuch.NEED_MIB)
             question = tr('„{0}“: {1} von {2} Kapiteln, {3} Hördauer.\nDas Erzeugen dauert {4}.\nZiel: {5}',
                           book["title"], len(chosen), len(book["chapters"]),
@@ -2600,10 +2709,25 @@ class App:
                                 **(icons.opts("stop", "accent_fg") if stop else {"image": ""}))
 
     def _set_status(self, text: str, ok: bool = False):
-        """Statuszeile des Modells (Kopfzeile und Reiter Laden) – mit Haken, wenn es geladen ist."""
-        self.status_var.set(text)
+        """Statuszeile des Modells (Kopfzeile und Reiter Laden) – mit Haken, wenn es geladen ist. Ist das Modell für
+        andere Geräte freigegeben (Rechenstation), steht das dahinter."""
+        self._status_base = (text, ok)
+        station = getattr(self, "station", None)
+        self.status_var.set(text + (station.status_suffix() if station else ""))
         for label in self._status_labels:
             label.configure(**(icons.opts("check", "ok", 14, disabled=None) if ok else {"image": ""}))
+
+    def _toggle_autostart(self):
+        """Einstellungen → Darstellung: Monhip beim Anmelden starten (nur für diesen Benutzer)."""
+        try:
+            plattform.set_autostart(self.autostart_var.get())
+        except OSError as e:
+            dialogs.showerror("Monhip", tr('Der Autostart ließ sich nicht ändern: {0}', e))
+        self.autostart_var.set(plattform.autostart_enabled())
+
+    def refresh_status(self):
+        """Statuszeile neu – z. B. wenn ein Gerät anfängt oder aufhört, das freigegebene Modell zu nutzen."""
+        self._set_status(*self._status_base)
 
     def send(self):
         text = self.input.get("1.0", tk.END).strip()
@@ -3767,6 +3891,7 @@ class App:
             pass
 
     def on_close(self):
+        self.station.shutdown()  # Freigabe beenden (bleibt eingeschaltet – beim nächsten Start wieder offen)
         self.save_config()
         self.root.withdraw()  # sofort weg – Server beenden und Raum schließen dauert evtl. ein paar Sekunden
         self.stop_event.set()

@@ -1180,7 +1180,7 @@ class ImageMode:
         """Ist ein Sprachmodell geladen und zu wenig Grafikspeicher frei: fragen (oder nicht, wenn so eingestellt) und
         es entladen. False = abbrechen."""
         app = self.app
-        if not app.server.is_running() or self.server.ready_for(key):
+        if not app.server.uses_gpu() or self.server.ready_for(key):  # Rechenstation: Modell liegt woanders
             return True
         free = sdcpp.free_vram_mib()
         if free is not None and free >= sdcpp.need_vram_mib(key):
@@ -1489,7 +1489,7 @@ class ImageMode:
         image_mib = sdcpp.need_vram_mib(self.server.model) - sdcpp.COMPUTE_MIB if self.server.model else 0
         if self.server.is_running() and free + image_mib >= need:
             return True
-        if not (app.server.is_running() and app.server.model):
+        if not (app.server.uses_gpu() and app.server.model):
             return self.server.is_running()
         if app.busy or app.room.ai_busy:
             dialogs.showinfo(tr('Bilder hochskalieren'), tr(
@@ -1684,7 +1684,7 @@ class ImageMode:
                 'Das Sprachmodell antwortet gerade. Für das 3D-Modell muss es entladen werden – bitte warten, bis die '
                 'Antwort fertig ist, oder sie stoppen.'))
             return False
-        if app.server.is_running() and app.server.model:
+        if app.server.uses_gpu() and app.server.model:
             name = model_name(app.server.model)
             if app.cfg.get("image_unload") != "auto":
                 ok, remember = dialogs.ask_with_option(

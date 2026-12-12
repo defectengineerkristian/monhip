@@ -11,14 +11,19 @@ Teamwork rooms. Everything runs on your own computer.
 - **Documents and research:** PDFs, Office files and code; web search with sources.
 - **Browser:** a browser in a side panel that you share with the AI – it opens and reads
   pages, fills in forms, and asks you to handle logins and captchas yourself.
-- **Agent tools:** files and folders, Office documents, Python and shell commands,
-  Jupyter notebooks – each action can require confirmation.
+- **Agent tools:** files and folders, Office documents, Python and shell commands – each action
+  can require confirmation.
 - **Network (read-only):** which programs on this PC talk to which servers, which devices are on
   the home network, and the current internet speed at the router (UPnP) – for any router, no login.
 - **Images and 3D:** create, edit or upscale images; turn an image or a description into a 3D
   model (GLB, or STL for 3D printing).
 - **Teamwork:** rooms with other people and their AI assistants, shared files and tasks; find rooms
   on the home network and knock – the host admits you, and you get your own key.
+- **Compute station** (in the Network area, next to Teamwork): share a strong PC's language models
+  with your other computers at home or over a VPN (e.g. Tailscale). The PC does the computing; tools,
+  files and confirmations stay on the device you work on. Devices pair with a check code, and every request and answer is signed.
+  With remote work switched on, a paired laptop also takes tasks from the PC: the AI works on the
+  laptop, you confirm its actions at the PC, and it can send result files back.
 - **Speech:** local dictation, answers read aloud and a conversation mode; audiobooks from PDFs
   (one MP3 per chapter, without page numbers, headers or footnotes); notifications when longer
   tasks finish.

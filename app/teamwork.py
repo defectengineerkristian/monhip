@@ -34,6 +34,7 @@ import documents
 import icons
 import images
 import plattform
+import rechenstation_netz as station_net
 import teamwork_projekt as projekt
 import teamwork_netz as room
 import sdcpp
@@ -106,6 +107,23 @@ Aufgaben:
 Dein Arbeitsstand:
 {notes}
 [Ende des Stands]"""
+
+
+def _discover_all() -> tuple[list, list]:
+    """Räume und Rechenstationen im Heimnetz – beide Rundfragen gleichzeitig (je etwa 1,5 Sekunden)."""
+    box: dict = {}
+
+    def stations():
+        try:
+            box["stations"] = station_net.discover()
+        except OSError:
+            pass
+
+    t = threading.Thread(target=stations, daemon=True)
+    t.start()
+    rooms = room.discover()
+    t.join(room.DISCOVERY_WAIT + 5)
+    return rooms, box.get("stations", [])
 
 
 def _merge_roles(msgs: list) -> list:
@@ -509,8 +527,10 @@ class RoomMode:
         self._side.configure(background=ttk.Style().lookup("Sidebar.TFrame", "background") or "#f0f0f0")
         hosted, last = self.app.cfg.get("room_hosted"), self.app.cfg.get("room_last")
         others = [] if self.connected or self.connecting else self._saved_rooms()
+        station = getattr(self.app, "station", None)  # Abschnitt „RECHENSTATION“ (rechenstation.py)
         key = (self.connected, self.connecting, bool(self.info and self.info["is_host"]),
-               (hosted or {}).get("room"), (last or {}).get("room"), tuple(p.name for p in others))
+               (hosted or {}).get("room"), (last or {}).get("room"), tuple(p.name for p in others),
+               station.version if station else 0)
         if key == getattr(self, "_panel_key", None):
             self._update_panel()
             return
@@ -524,12 +544,14 @@ class RoomMode:
             if self.connecting:
                 ttk.Label(p, text=tr('Verbinde …'), style="SidebarText.TLabel").pack(anchor="w")
                 return
+            # Bereich „Netzwerk“: oben die Suche (findet Räume und Rechenstationen), darunter die Abschnitte
+            ttk.Button(p, text=tr('Im Heimnetz suchen'), style="Sidebar.TButton", command=self.dialog_find,
+                       **icons.opts("search", lower=1)).pack(fill=tk.X)
+            ttk.Label(p, text=tr('TEAMWORK'), style="Sidebar.TLabel").pack(anchor="w", pady=(14, 2))
             ttk.Button(p, text=tr('Raum erstellen'), style="Sidebar.TButton", command=self.dialog_create,
                        **icons.opts("add", lower=1)).pack(fill=tk.X)
             ttk.Button(p, text=tr('Raum beitreten'), style="Sidebar.TButton", command=self.dialog_join,
                        **icons.opts("join", lower=1)).pack(fill=tk.X)
-            ttk.Button(p, text=tr('Im Heimnetz suchen'), style="Sidebar.TButton", command=self.dialog_find,
-                       **icons.opts("search", lower=1)).pack(fill=tk.X)
             if hosted or last:  # Angebot, den letzten Raum wieder zu öffnen bzw. ihm wieder beizutreten
                 if hosted:
                     text, sub = tr('Letzten Raum wieder öffnen'), tr('„{0}“ – du warst Gastgeber', hosted['room'])
@@ -556,9 +578,12 @@ class RoomMode:
                     ttk.Button(p, text=tr('„{0}“ löschen', name), style="Sidebar.TButton",
                                command=lambda pth=path, n=name: self.delete_room(pth, n),
                                **icons.opts("delete", lower=1)).pack(fill=tk.X)
+            if station:
+                station.build_section(p, self._wrap())
             return
 
         info = self.info
+        ttk.Label(p, text=tr('TEAMWORK'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
         ttk.Label(p, text=info["room"], style="SidebarTitle.TLabel", wraplength=self._wrap()).pack(anchor="w")
         self._status = ttk.Label(p, wraplength=self._wrap())
         self._status.pack(anchor="w", pady=(2, 6))
@@ -581,6 +606,8 @@ class RoomMode:
         tree.bind("<<TreeviewSelect>>", self._on_member_click)
         self.member_tree = tree
         self._fill_members()
+        if station:  # auch im Raum erreichbar: Freigabe, gekoppelte Geräte und PCs
+            station.build_section(p, self._wrap())
         bottom = self._bottom
         self._stop_btn = ttk.Button(bottom, text=tr('Antwort meiner KI stoppen'), style="Sidebar.TButton",
                                     command=self.ai_stop.set, **icons.opts("stop", lower=1))
@@ -956,6 +983,10 @@ class RoomMode:
             tree.delete(*tree.get_children())
             for iid, text, tags, img in rows:
                 tree.insert("", tk.END, iid=iid, text=text, tags=tags, image=img or "")
+        # so hoch wie nötig (2–12 Zeilen): darunter folgt der Abschnitt „RECHENSTATION“ ohne Lücke
+        height = max(2, min(12, len(rows)))
+        if int(tree.cget("height")) != height:
+            tree.configure(height=height)
 
     def _ctx_percent(self, m: dict, me: str | None) -> int | None:
         """Füllstand des Kontexts einer KI in Prozent – die eigene aus der Kontextanzeige, die anderen so, wie ihr
@@ -1159,23 +1190,27 @@ class RoomMode:
             server.decide(k["id"], allow)
 
     def dialog_find(self):
-        """Räume im Heimnetz suchen und anklopfen: Der Gastgeber lässt zu, dann gibt es einen eigenen Schlüssel."""
+        """Im Heimnetz suchen: Räume (anklopfen – der Gastgeber lässt zu, dann gibt es einen eigenen Schlüssel) und
+        Rechenstationen (koppeln – am PC klickt jemand „Zulassen“, danach stehen seine Modelle in der Modellauswahl)."""
         if self.connected or self.connecting:
             return
         app = self.app
         name, ai = self._default_names()
-        win = dialogs.window(tr('Räume im Heimnetz'), app.root)
+        win = dialogs.window(tr('Im Heimnetz suchen'), app.root)
         body = ttk.Frame(win, padding=18)
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text=tr('Räume im Heimnetz'), style="Title.TLabel").grid(row=0, column=0, columnspan=2,
-                                                                                sticky="w", pady=(0, 10))
-        tree = ttk.Treeview(body, columns=("owner", "addr"), show="tree headings", height=5, selectmode="browse")
-        tree.heading("#0", text=tr('Raum'))
+        ttk.Label(body, text=tr('Im Heimnetz suchen'), style="Title.TLabel").grid(row=0, column=0, columnspan=2,
+                                                                                 sticky="w", pady=(0, 10))
+        tree = ttk.Treeview(body, columns=("kind", "owner", "addr"), show="tree headings", height=6,
+                            selectmode="browse")
+        tree.heading("#0", text=tr('Name'))
+        tree.heading("kind", text=tr('Art'))
         tree.heading("owner", text=tr('Gastgeber'))
         tree.heading("addr", text=tr('Adresse'))
-        tree.column("#0", width=round(170 * app.ui_scale))
-        tree.column("owner", width=round(120 * app.ui_scale))
-        tree.column("addr", width=round(150 * app.ui_scale))
+        tree.column("#0", width=round(160 * app.ui_scale))
+        tree.column("kind", width=round(150 * app.ui_scale))
+        tree.column("owner", width=round(110 * app.ui_scale))
+        tree.column("addr", width=round(140 * app.ui_scale))
         tree.grid(row=1, column=0, columnspan=2, sticky="nsew")
         vars_ = {}
         for r, (key, label, value) in enumerate((("name", tr('Dein Name'), name), ("ai", tr('Name deiner KI'), ai)), 2):
@@ -1184,12 +1219,14 @@ class RoomMode:
             ttk.Entry(body, textvariable=vars_[key], width=36).grid(row=r, column=1, sticky="ew",
                                                                      pady=(8 if r == 2 else 4, 0))
         status = tk.StringVar(value=tr('Suche …'))
-        ttk.Label(body, textvariable=status, style="Muted.TLabel", wraplength=round(460 * app.ui_scale)).grid(
+        ttk.Label(body, textvariable=status, style="Muted.TLabel", wraplength=round(520 * app.ui_scale)).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
         bf = ttk.Frame(body)
         bf.grid(row=5, column=0, columnspan=2, sticky="e", pady=(14, 0))
         knock_btn = ttk.Button(bf, text=tr('Anklopfen'), style="Accent.TButton", **icons.opts("join", "accent_fg"))
         knock_btn.pack(side=tk.LEFT)
+        addr_btn = ttk.Button(bf, text=tr('Per Adresse…'))
+        addr_btn.pack(side=tk.LEFT, padx=(6, 0))
         search_btn = ttk.Button(bf, text=tr('Neu suchen'), **icons.opts("refresh"))
         search_btn.pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(bf, text=tr('Abbrechen'), command=win.destroy).pack(side=tk.LEFT, padx=(6, 0))
@@ -1197,38 +1234,60 @@ class RoomMode:
         found: dict[str, dict] = {}
         state = {"open": True, "knock": None}
         win.bind("<Destroy>", lambda e: state.update(open=False) if e.widget is win else None)
+        pick = tr('Eintrag auswählen und „Anklopfen“ – am anderen PC muss jemand zulassen.')
+
+        def add(entry: dict) -> str:
+            """entry: Raum ({"kind": "room", "name", …}) oder Rechenstation ({"kind": "station", "sid", …})."""
+            if entry["kind"] == "room":
+                kind = tr('Raum')
+            else:
+                kind = tr('Rechenstation (gekoppelt)') if app.station.find(entry["sid"]) else tr('Rechenstation')
+            iid = tree.insert("", tk.END, text=entry["name"],
+                              values=(kind, entry.get("owner", ""), f"{entry['host']}:{entry['port']}"))
+            found[iid] = entry
+            return iid
 
         def search():
             tree.delete(*tree.get_children())
             found.clear()
             status.set(tr('Suche …'))
             search_btn.state(["disabled"])
-            app.background(room.discover, searched)
+            app.background(_discover_all, searched)
 
-        def searched(rooms, err):
+        def searched(result, err):
             if not state["open"]:
                 return
             search_btn.state(["!disabled"])
-            for r in rooms or []:
-                iid = tree.insert("", tk.END, text=r["room"], values=(r["owner"], f"{r['host']}:{r['port']}"))
-                found[iid] = r
-            if rooms:
+            rooms, stations = result or ([], [])
+            for r in rooms:
+                add({**r, "kind": "room", "name": r["room"]})
+            for s in stations:
+                add({**s, "kind": "station"})
+            if found:
                 tree.selection_set(tree.get_children()[0])
-                status.set(tr('Raum auswählen und „Anklopfen“ – der Gastgeber muss dich zulassen.'))
+                status.set(pick)
             else:
-                status.set(tr('Kein Raum gefunden. Läuft beim Gastgeber ein Raum für „alle Netzwerke“ bzw. das '
-                              'Heimnetz, und seid ihr im selben Netz? Sonst geht es weiter mit einem Einladungscode.'))
+                status.set(tr('Nichts gefunden. Läuft dort ein Raum bzw. die Freigabe einer Rechenstation, und seid ihr '
+                              'im selben Netz? Räumen trittst du sonst mit einem Einladungscode bei, eine '
+                              'Rechenstation erreichst du „Per Adresse…“.'))
 
         def knock():
             sel = tree.selection()
             if not sel or sel[0] not in found or state["knock"]:
                 return
+            r, cfg = found[sel[0]], app.cfg
+            if r["kind"] == "station":  # koppeln: Gerät = dieser Rechner, dazu dein Name (falls gültig)
+                owner = vars_["name"].get().strip()
+                owner = owner if room.valid_name(owner) else ""
+                knock_btn.state(["disabled"])
+                status.set(tr('Frage bei „{0}“ an …', r["name"]))
+                app.background(lambda: station_net.Pairing(r["host"], r["port"], station_net.this_device(), owner,
+                                                           cfg.get("client_id", "")), knocked)
+                return
             if not self._check_names(vars_["name"].get().strip(), vars_["ai"].get().strip()):
                 return
-            r = found[sel[0]]
             knock_btn.state(["disabled"])
             status.set(tr('Klopfe bei „{0}“ an …', r["room"]))
-            cfg = app.cfg
             app.background(lambda: room.Knock(r["host"], r["port"], cfg["room_name"], cfg["room_ai"],
                                               cfg.get("client_id", "")), knocked)
 
@@ -1240,8 +1299,12 @@ class RoomMode:
                 status.set(tr('Anklopfen ging nicht: {0}', err))
                 return
             state["knock"] = k
-            status.set(tr('Angeklopft bei „{0}“ – warte auf den Gastgeber …\nPrüfcode: {1}  (der Gastgeber sieht '
-                          'denselben Code)', k.room, k.code))
+            if isinstance(k, station_net.Pairing):
+                status.set(tr('Angefragt bei „{0}“ – warte, bis dort jemand „Zulassen“ klickt …\nPrüfcode: {1}  (dort '
+                              'steht derselbe Code)', k.name, k.code))
+            else:
+                status.set(tr('Angeklopft bei „{0}“ – warte auf den Gastgeber …\nPrüfcode: {1}  (der Gastgeber sieht '
+                              'denselben Code)', k.room, k.code))
             wait(k)
 
         def wait(k):
@@ -1260,12 +1323,41 @@ class RoomMode:
             knock_btn.state(["!disabled"])
             if result == "zugelassen":
                 win.destroy()
-                self.join(k.invite())
+                if isinstance(k, station_net.Pairing):
+                    app.station.paired(k)
+                else:
+                    self.join(k.invite())
                 return
             status.set(tr('Der Gastgeber hat abgelehnt.') if result == "abgelehnt" else
                        tr('Anklopfen ging nicht: {0}', err) if err else tr('Die Anfrage ist abgelaufen.'))
 
+        def by_address():
+            text = dialogs.askstring(tr('Rechenstation per Adresse'), tr(
+                'Adresse des PCs mit der Freigabe – z. B. 192.168.0.20, sein Rechnername oder seine Tailscale-Adresse:'),
+                parent=win)
+            if not text:
+                return
+            try:
+                host, port = station_net.parse_address(text)
+            except ValueError as e:
+                status.set(error_text(e))
+                return
+            status.set(tr('Frage bei {0} an …', host))
+            app.background(lambda: station_net.probe(host, port), probed)
+
+        def probed(info, err):
+            if not state["open"]:
+                return
+            if err:
+                status.set(tr('Unter dieser Adresse antwortet keine Rechenstation: {0}', err))
+                return
+            iid = add({**info, "kind": "station"})
+            tree.selection_set(iid)
+            tree.see(iid)
+            status.set(pick)
+
         knock_btn.configure(command=knock)
+        addr_btn.configure(command=by_address)
         search_btn.configure(command=search)
         tree.bind("<Double-Button-1>", lambda e: knock())
         dialogs.present(win, app.root)
@@ -1605,9 +1697,10 @@ class RoomMode:
     def show_placeholder(self):
         self.typing.clear()
         self.cards.clear()
-        self.view.placeholder("Teamwork", tr(
-            'Links einen Raum erstellen oder beitreten. Eine KI antwortet, wenn du sie mit @Name ansprichst – @alle'
-            ' fragt alle KIs.'))
+        self.view.placeholder(tr('Netzwerk'), tr(
+            'Teamwork: Links einen Raum erstellen oder beitreten – eine KI antwortet, wenn du sie mit @Name '
+            'ansprichst, @alle fragt alle KIs. Rechenstation: Sprachmodelle mit deinen anderen Rechnern teilen oder '
+            'einen Rechner aus der Ferne arbeiten lassen.'))
 
     def render_all(self, keep: int | None = None):
         """Ansicht neu aufbauen – bei langen Räumen nur die neuesten `_render_count` Nachrichten (1500 Nachrichten zu

@@ -289,9 +289,44 @@ class LlamaServer(ManagedServer):
         self.n_ctx: int | None = None  # tatsächlicher Kontext je Anfrage (laut /props)
         self.last: dict | None = None  # womit zuletzt gestartet wurde – restart() lädt genauso wieder
         self.slot_dir: Path | None = None  # --slot-save-path: Rechenstand langer Chats speichern (rechenstand.py)
+        # Statt eines eigenen llama-server das Modell einer Rechenstation (rechenstation_netz.Relay): sieht für Monhip
+        # aus wie ein lokaler Server (base_url, gleicher Schlüssel), belegt hier aber keinen Grafikspeicher
+        self.remote = None
 
     def _forget(self):
         self.model, self.vision, self.n_ctx = None, False, None
+
+    def is_running(self) -> bool:
+        relay = self.remote
+        if relay is not None:
+            return relay.running
+        return super().is_running()
+
+    def uses_gpu(self) -> bool:
+        """Läuft das Sprachmodell hier auf dem Rechner (belegt Grafikspeicher)? Nicht bei einer Rechenstation."""
+        return self.remote is None and super().is_running()
+
+    def connect_remote(self, relay, model, vision: bool, n_ctx: int | None):
+        """Das Modell einer Rechenstation nutzen: relay startet hier und reicht alles dorthin weiter. Ein eigener
+        llama-server wird dafür beendet. Kein Rechenstand und kein restart() (last = None) – das Modell liegt dort."""
+        with self._start_lock:
+            self.stop()
+            relay.start()
+            with self._lock:
+                self.remote, self.port = relay, relay.port
+                self.model, self.vision, self.n_ctx = model, vision, n_ctx
+                self.last = None
+
+    def stop(self, proc: subprocess.Popen | None = None):
+        relay = None
+        with self._lock:
+            if proc is None and self.remote is not None:
+                relay, self.remote = self.remote, None
+                self._forget()
+        if relay is not None:
+            relay.stop()
+            return
+        super().stop(proc)
 
     def start(self, server: dict, model: Path, ctx: int, ngl: str, extra: str,
               cancel: threading.Event, timeout: float = 900, mmproj: Path | None = None,
@@ -469,6 +504,18 @@ def _context_full(code: int, body: str) -> ContextFull | None:
     return ContextFull(n_prompt, n_ctx)
 
 
+def _error_message(body: str) -> str:
+    """Meldung aus einer Fehlerantwort ({"error": {"message": …}} wie llama.cpp, auch {"error": "…"}) – sonst der
+    Text selbst."""
+    try:
+        err = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        return body
+    if isinstance(err, dict):
+        err = err.get("message")
+    return str(err) if err else body
+
+
 STOP_POLL = 0.05  # so schnell trennt „Stopp“ eine laufende Anfrage (Sekunden)
 
 
@@ -532,7 +579,7 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
                 full = _context_full(resp.status, body)
                 if full:
                     raise full
-                raise RuntimeError(f"HTTP {resp.status}: {body[:500]}")
+                raise RuntimeError(f"HTTP {resp.status}: {_error_message(body)[:500]}")
             for raw in resp:
                 if stop.is_set():
                     break
@@ -543,6 +590,9 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
                 if data == "[DONE]":
                     break
                 chunk = json.loads(data)
+                if isinstance(chunk, dict) and chunk.get("error"):  # Fehler mitten im Strom (llama.cpp, Rechenstation)
+                    err = chunk["error"]
+                    raise RuntimeError(str((err.get("message") if isinstance(err, dict) else err) or err))
                 timings = chunk.get("timings") or {}
                 if timings.get("predicted_per_second"):
                     on_event("stats", timings["predicted_per_second"])

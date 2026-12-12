@@ -344,3 +344,110 @@ def font_file(name: str) -> Path | None:
         p = font_dirs()[0] / name
         return p if p.is_file() else None
     return _font_index().get(name.lower())
+
+
+# ---------------------------------------------------------------- Wach bleiben, Autostart, Downloads
+
+_awake: subprocess.Popen | bool | None = None
+
+
+def keep_awake(on: bool):
+    """Ruhezustand verhindern, solange on (der Bildschirm darf trotzdem ausgehen) – z. B. während die Rechenstation
+    freigegeben ist. Aus dem Tk-Thread aufrufen: Unter Windows gilt die Einstellung für den Thread, der sie setzt, und
+    der Tk-Thread lebt so lange wie Monhip. Linux: systemd-inhibit (fehlt es, bleibt es beim Verhalten des Systems)."""
+    global _awake
+    if bool(on) == bool(_awake):
+        return
+    if WINDOWS:
+        es_continuous, es_system_required = 0x80000000, 0x00000001
+        try:
+            ctypes.windll.kernel32.SetThreadExecutionState(es_continuous | (es_system_required if on else 0))
+            _awake = bool(on)
+        except (AttributeError, OSError):
+            _awake = None
+        return
+    if on:
+        tool = which("systemd-inhibit")
+        if tool:
+            try:
+                _awake = popen([tool, "--what=sleep", "--who=Monhip", "--why=Rechenstation", "--mode=block",
+                                "sleep", "infinity"], bound=True, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
+            except OSError:
+                _awake = None
+        return
+    if isinstance(_awake, subprocess.Popen):
+        kill_tree(_awake)
+    _awake = None
+
+
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _autostart_command() -> list[str]:
+    """So startet Monhip beim Anmelden: das Paket-Programm „monhip“ (Linux) oder pythonw mit Monhip.pyw."""
+    installed = None if WINDOWS else shutil.which("monhip")
+    if installed:
+        return [installed]
+    python = Path(sys.executable)
+    if WINDOWS and python.name.lower() == "python.exe" and python.with_name("pythonw.exe").is_file():
+        python = python.with_name("pythonw.exe")  # ohne Konsolenfenster
+    return [str(python), str(CODE_DIR / "Monhip.pyw")]
+
+
+def _autostart_file() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "monhip.desktop"
+
+
+def autostart_enabled() -> bool:
+    if WINDOWS:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
+                winreg.QueryValueEx(key, "Monhip")
+            return True
+        except OSError:
+            return False
+    return _autostart_file().is_file()
+
+
+def set_autostart(on: bool):
+    """Monhip beim Anmelden starten (nur für diesen Benutzer) – oder das wieder lassen."""
+    if WINDOWS:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if on:
+                winreg.SetValueEx(key, "Monhip", 0, winreg.REG_SZ, subprocess.list2cmdline(_autostart_command()))
+            else:
+                try:
+                    winreg.DeleteValue(key, "Monhip")
+                except OSError:
+                    pass
+        return
+    f = _autostart_file()
+    if on:
+        import shlex
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("[Desktop Entry]\nType=Application\nName=Monhip\nExec=" + shlex.join(_autostart_command())
+                     + "\nX-GNOME-Autostart-enabled=true\n", encoding="utf-8")
+    else:
+        f.unlink(missing_ok=True)
+
+
+def downloads_dir() -> Path:
+    """Downloads-Ordner des Benutzers (Windows: auch wenn er verschoben wurde; Linux: XDG), sonst ~/Downloads."""
+    if WINDOWS:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as key:
+                return Path(winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")[0])
+        except OSError:
+            pass
+    else:
+        try:
+            out = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=5).stdout.strip()
+            if out and Path(out).is_dir() and Path(out) != Path.home():
+                return Path(out)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return Path.home() / "Downloads"

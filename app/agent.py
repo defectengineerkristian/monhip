@@ -31,7 +31,6 @@ import gitwork
 import images
 import memory
 import netzwerk
-import notebook
 import office
 import ordnen
 import pdfsatz
@@ -360,6 +359,10 @@ IMAGE_TOOLS = [  # Teamwork: Bild mit dem Bildmodell des eigenen Rechners erzeug
                 "das zuletzt geteilte Bild"},
           anzahl={"type": "integer", "description": "Varianten, 1–4 (Standard 1)"}),
 ]
+REMOTE_TOOLS = [  # Fernarbeit (rechenstation.py): Ergebnis an den PC, der die Aufträge gibt
+    _tool("datei_senden", "Schickt eine Datei von diesem Rechner (aus einem freigegebenen Ordner) an den PC, von dem "
+          "aus du gerade Aufträge bekommst – dort kann dein Nutzer sie öffnen. Er bestätigt jede Datei.", path=PATH),
+]
 SHARE_TOOLS = [  # Teamwork: Datei in den Chat
     _tool("datei_teilen", "Schickt eine Datei von deinem Rechner (aus einem freigegebenen Ordner) in den "
           "Gruppenchat: Alle im Raum sehen sie unter deiner Antwort und können sie herunterladen, Bilder mit "
@@ -485,36 +488,6 @@ NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen, nur le
                    "description": "Standard: dieser_pc"}),
 ]
 
-NOTEBOOK_TOOLS = [  # mit Dateizugriff, Gruppe „notebooks“: Jupyter-Notebooks (notebook.py)
-    _tool("notebook_lesen", "Liest ein Jupyter-Notebook (.ipynb): jede Zelle mit Nummer, Typ und Inhalt, dazu ihre "
-          "Ausgaben (gekürzt) und Fehler. Abbildungen (Diagramme, Bilder) bekommst du als Bild angehängt, wenn du "
-          "Bilder verstehst – höchstens 4 je Aufruf, weitere über zellen.", optional=("zellen",), path=PATH,
-          zellen={"type": "string", "description": "Nur diese Zellen, z. B. '3', '2-5' oder '7-' (Standard: alle)"}),
-    _tool("notebook_zelle", "Ändert ein Jupyter-Notebook zellenweise. aktion ersetzen: neuer Inhalt für Zelle nr; "
-          "einfuegen: neue Zelle nach Zelle nr (0 = ganz oben); loeschen: Zelle nr entfernen. Nummern aus "
-          "notebook_lesen.", optional=("inhalt", "typ"), path=PATH,
-          aktion={"type": "string", "enum": ["ersetzen", "einfuegen", "loeschen"]},
-          nr={"type": "integer", "description": "Zellennummer"},
-          inhalt={"type": "string", "description": "Ganzer neuer Inhalt der Zelle (Code bzw. Markdown)"},
-          typ={"type": "string", "enum": ["code", "markdown"], "description": "Standard: code bzw. wie bisher"}),
-    _tool("notebook_anlegen", "Legt ein neues Jupyter-Notebook (Python) mit diesen Zellen an.", path=PATH,
-          zellen={"type": "array", "description": "Zellen in Reihenfolge",
-                  "items": {"type": "object", "properties": {"typ": {"type": "string", "enum": ["code", "markdown"]},
-                                                             "inhalt": STR},
-                            "required": ["typ", "inhalt"]}}),
-]
-NOTEBOOK_RUN_TOOLS = [  # dazu mit Befehlen (führt den Code im Notebook aus)
-    _tool("notebook_ausfuehren", "Führt ein Jupyter-Notebook von oben in einem frischen Kernel aus (wie „Restart "
-          "Kernel and Run All“), hält an der ersten Zelle mit Fehler und speichert die Ausgaben im Notebook. Zeigt dir "
-          "Ausgaben, Fehler und die neuen Abbildungen (als Bild, wenn du Bilder verstehst).",
-          optional=("bis_zelle", "timeout_seconds", "python"), path=PATH,
-          bis_zelle={"type": "integer", "description": "Nur bis zu dieser Zelle (Standard: alle)"},
-          timeout_seconds={"type": "integer", "description": "Zeitlimit je Zelle in Sekunden (Standard 300, "
-                                                             "höchstens 3600)"},
-          python={"type": "string", "description": "Python bzw. Umgebung mit Jupyter – nur wenn der Nutzer eine "
-                                                   "bestimmte will (Standard: wird gesucht)"}),
-]
-
 # Teamwork-Erlaubnis „Strikt“ (Agent(ask_every=True)): vor jedem Werkzeug fragen – außer bei reiner Koordination im
 # Raum und Rechnen (berühren weder den Rechner noch das Internet) und bei Werkzeugen, die selbst in jedem Fall fragen,
 # bevor sie etwas lesen, ändern, ausführen oder verschicken (dort bleibt ihre genauere Vorschau). In CONFIRMS_ITSELF nur
@@ -527,13 +500,12 @@ CONFIRMS_ITSELF = frozenset({
     "create_excel_workbook", "create_presentation", "create_pdf", "run_command", "run_python", "projekt_write",
     "projekt_edit", "projekt_delete", "projekt_upload", "datei_teilen", "dateien_ordnen", "bilder_bearbeiten",
     "checkpoint_zurueck", "prozess_starten", "download_file", "clipboard_read", "clipboard_write",
-    "fenster_bedienen", "notebook_anlegen", "notebook_ausfuehren", "bild_erzeugen", "bild_bearbeiten",
-    "hoerbuch_erstellen"})
+    "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "hoerbuch_erstellen", "datei_senden"})
 
 # Werkzeuggruppen, die man in den Einstellungen abschalten kann (jede kostet bei jeder Anfrage Kontext) – nur zusammen
 # mit ihrer Voraussetzung (Dateien, Befehle, Internet) aktiv; Agent(groups={name: False}) schaltet ab, Standard an
 TOOL_GROUPS = ("calc", "checkpoints", "plan", "office", "organize", "media", "processes", "download", "clipboard",
-               "notebooks", "network")
+               "network")
 
 LABELS = {
     "list_directory": tr('Ordner ansehen'), "read_file": tr('Datei lesen'), "write_file": tr('Datei schreiben'),
@@ -550,7 +522,7 @@ LABELS = {
     "projekt_list": tr('Projekt ansehen'), "projekt_read": tr('Projekt: Datei lesen'), "projekt_search": tr('Projekt durchsuchen'),
     "projekt_write": tr('Projekt: Datei schreiben'), "projekt_edit": tr('Projekt: Datei ändern'),
     "projekt_mkdir": tr('Projekt: Ordner anlegen'), "projekt_delete": tr('Projekt: Löschen'),
-    "projekt_upload": tr('Projekt: Hochladen'), "projekt_download": tr('Projekt: Herunterladen'), "datei_teilen": tr('Datei teilen'),
+    "projekt_upload": tr('Projekt: Hochladen'), "projekt_download": tr('Projekt: Herunterladen'), "datei_teilen": tr('Datei teilen'), "datei_senden": tr('Datei schicken'),
     "experte_suchen": tr('Dokumente durchsuchen'), "experte_lesen": tr('Dokument lesen'),
     "experte_zusammenfassung": tr('Zusammenfassung'), "experte_liste": tr('Dokumentliste'), "ordner_auswerten": tr('Ordner auswerten'),
     "arbeitsstand_speichern": tr('Arbeitsstand speichern'), "aufgabe_anlegen": tr('Aufgabe anlegen'),
@@ -566,9 +538,7 @@ LABELS = {
     "bilder_bearbeiten": tr('Bilder bearbeiten'), "rechnen": tr('Rechnen'), "create_pdf": tr('PDF-Dokument'),
     "download_file": tr('Datei herunterladen'), "clipboard_read": tr('Zwischenablage lesen'),
     "clipboard_write": tr('In die Zwischenablage'), "fenster_liste": tr('Fenster auflisten'),
-    "fenster_bedienen": tr('Fenster bedienen'), "notebook_lesen": tr('Notebook lesen'),
-    "notebook_zelle": tr('Notebook ändern'), "notebook_anlegen": tr('Notebook anlegen'),
-    "notebook_ausfuehren": tr('Notebook ausführen'), "bild_erzeugen": tr('Bild erzeugen'),
+    "fenster_bedienen": tr('Fenster bedienen'), "bild_erzeugen": tr('Bild erzeugen'),
     "bild_bearbeiten": tr('Bild bearbeiten'), "hoerbuch_erstellen": tr('Hörbuch erstellen'),
     "netzwerk_ansehen": tr('Netzwerk ansehen'),
 }
@@ -577,13 +547,12 @@ ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "
          "run_command": "❯", "run_python": "❯", "view_image": "▣", "take_screenshot": "▣", "remember": "✦",
          "forget": "✦", "set_reminder": "⏰", "cancel_reminder": "⏰", "projekt_list": "📁", "projekt_read": "📁",
          "projekt_search": "⌕", "projekt_write": "✎", "projekt_edit": "✎", "projekt_mkdir": "📁",
-         "projekt_delete": "📁", "projekt_upload": "⬆", "projekt_download": "⬇", "datei_teilen": "📎",
+         "projekt_delete": "📁", "projekt_upload": "⬆", "projekt_download": "⬇", "datei_teilen": "📎", "datei_senden": "⬆",
          "experte_suchen": "⌕", "git_branch": "⎇", "git_pull": "⬇", "git_push": "⬆", "git_clone": "⬇",
          "github_pull_request": "⬆", "plan_setzen": "☰", "checkpoint_zurueck": "↶", "prozess_starten": "❯",
          "prozess_ausgabe": "❯", "prozess_stoppen": "❯", "dateien_ordnen": "📁", "speicher_analysieren": "⌕",
          "pdf_bearbeiten": "✎", "bilder_bearbeiten": "▣", "rechnen": "=", "download_file": "⬇",
          "clipboard_read": "📋", "clipboard_write": "📋", "fenster_liste": "▣", "fenster_bedienen": "⌨",
-         "notebook_lesen": "📓", "notebook_zelle": "✎", "notebook_anlegen": "📓", "notebook_ausfuehren": "❯",
          "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐"}  # Experten-Modus sonst ohne
 # Bildzeichen
 
@@ -641,12 +610,6 @@ AUDIOBOOK_PROMPT = ("Hörbuch, Vorlesen oder Audio aus einer PDF: IMMER hoerbuch
                     "Pakete installieren, keine Online-Stimmen. Ruf es gleich ohne vorschau auf: Monhip zeigt dem Nutzer "
                     "vor dem Erzeugen selbst Kapitel, Dauer und Ordner zur Bestätigung. vorschau=true nur, wenn er "
                     "ausdrücklich erst eine Übersicht möchte.")
-
-NOTEBOOK_PROMPT = (
-    "Jupyter-Notebooks (.ipynb) liest du mit notebook_lesen und änderst sie mit notebook_zelle bzw. legst sie mit "
-    "notebook_anlegen an – nie mit write_file/edit_file. {run}Hat der Nutzer das Notebook in Jupyter offen, soll er es "
-    "vorher speichern und danach neu laden (File → Reload Notebook from Disk) – sag ihm das nach Änderungen kurz.")
-NOTEBOOK_RUN_PROMPT = "Prüfe deine Änderungen mit notebook_ausfuehren (Ausgaben, Fehler, Abbildungen). "
 
 PROCESS_PROMPT = (
     "Programme, die weiterlaufen sollen, startest du mit prozess_starten statt run_command und sagst dem Nutzer, "
@@ -885,19 +848,6 @@ def _strip_line_numbers(text: str) -> str:
     return "\n".join(LINE_NO.sub("", ln, count=1) for ln in text.split("\n"))
 
 
-def _check_notebook(p: Path, content: str):
-    """write_file/edit_file an einem Notebook: nur, wenn danach noch ein gültiges Notebook dasteht."""
-    if p.suffix.lower() != ".ipynb":
-        return
-    try:
-        notebook.check(json.loads(content), p.name)
-    except ValueError as e:
-        raise ToolError(f"Das wäre kein gültiges Notebook mehr ({e}) – Notebooks änderst du mit notebook_zelle "
-                        "bzw. legst sie mit notebook_anlegen an.") from None
-    except notebook.NotebookError as e:
-        raise ToolError(f"{e} Notebooks änderst du mit notebook_zelle bzw. legst sie mit notebook_anlegen an.") from None
-
-
 def _preview(text: str, limit: int = 1500) -> str:
     return text if len(text) <= limit else text[:limit] + "\n…"
 
@@ -909,7 +859,7 @@ class ToolError(Exception):
 # dasselbe aus den Hilfsmodulen (die agent nicht importieren können)
 MODEL_ERRORS = (ToolError, gitwork.GitError, arbeitsplan.PlanError, checkpoints.CheckpointError,
                 prozesse.ProzessError, ordnen.OrdnenError, pdfwerk.PdfError, bildwerk.BildError,
-                rechner.RechenError, steuerung.ControlError, notebook.NotebookError, browser.BrowserError)
+                rechner.RechenError, steuerung.ControlError, browser.BrowserError)
 
 
 def _flag(value) -> bool:
@@ -1057,7 +1007,7 @@ class Agent:
                  share_files: bool = False, expert=None, expert_start=None, notes=None, room=None,
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
-                 audiobook: bool = False, network: bool = False):
+                 audiobook: bool = False, network: bool = False, send_file=None):
         self.confirm = confirm              # confirm(titel, text) -> "yes" | "no" | "all", blockiert bis Antwort
         # Werkzeuggruppen (TOOL_GROUPS) – abgeschaltete stehen weder in den Werkzeugen noch im System-Prompt
         self.groups = {g: bool((groups or {}).get(g, True)) for g in TOOL_GROUPS}
@@ -1073,6 +1023,7 @@ class Agent:
         # Antwort im Raum angelegt ist (datei_teilen gibt es nur mit Dateizugriff)
         self.share = None
         self.shared = 0
+        self.send_file = send_file  # Fernarbeit: send_file(pfad) → Name beim PC (datei_senden)
         # Teamwork: images = Name des Bildmodells (dann gibt es bild_erzeugen/bild_bearbeiten); image_fn(art, text,
         # anzahl, format, bild) -> Meldung erzeugt bzw. bearbeitet und teilt – setzt RoomMode._ai_worker
         self.images = images
@@ -1127,8 +1078,6 @@ class Agent:
                       + (MEDIA_TOOLS if files and g["media"] else [])
                       + (AUDIOBOOK_TOOLS if audiobook and files and g["media"] else [])
                       + (NETWORK_TOOLS if network and g["network"] else [])
-                      + (NOTEBOOK_TOOLS if files and g["notebooks"] else [])
-                      + (NOTEBOOK_RUN_TOOLS if files and commands and g["notebooks"] else [])
                       + (CMD_TOOLS if commands else []) + (PROCESS_TOOLS if commands and g["processes"] else [])
                       + (PLAN_TOOLS if (files or commands) and g["plan"] else [])
                       + (GIT_TOOLS if self.git else [])
@@ -1143,6 +1092,7 @@ class Agent:
                       # Dateien vom/auf den eigenen Rechner: nur mit Dateizugriff (freigegebene Ordner)
                       + (TEAM_DOWNLOAD_TOOLS + (TEAM_UPLOAD_TOOLS if team_write else []) if team and files else [])
                       + (SHARE_TOOLS if share_files and files else [])
+                      + (REMOTE_TOOLS if send_file and files else [])
                       + (IMAGE_TOOLS if images else [])
                       + (EXPERT_TOOLS if expert else [])
                       + (EXPERT_START_TOOLS if expert_start and files and not expert else [])
@@ -1163,9 +1113,6 @@ class Agent:
                                         (CHECKPOINT_PROMPT, "checkpoint_zurueck"), (ORGANIZE_PROMPT, "dateien_ordnen"),
                                         (MEDIA_PROMPT, "pdf_bearbeiten"), (AUDIOBOOK_PROMPT, "hoerbuch_erstellen"))
                       if tool in on]
-            if "notebook_lesen" in on:
-                parts.append(NOTEBOOK_PROMPT.format(
-                    run=NOTEBOOK_RUN_PROMPT if "notebook_ausfuehren" in on else ""))
         if self.commands:
             parts.append(CMD_PROMPT.format(shell=SHELL, tools=installed_toolchains(), hints=shell_hints()))
             if "prozess_starten" in on:
@@ -1310,9 +1257,6 @@ class Agent:
 
     def tool_read_file(self, path, start_line=1, end_line=None):
         p = self._path(path)
-        if p.suffix.lower() == ".ipynb" and "notebook_lesen" in self._allowed and p.is_file():
-            return ("(Jupyter-Notebook – gezeigt wie mit notebook_lesen; ändern mit notebook_zelle)\n"
-                    + self.tool_notebook_lesen(path))
         if p.suffix.lower() in documents.CONVERTED:  # PDF, Office, OpenDocument, RTF → als Text
             text = documents.read(p).text
         else:
@@ -1326,8 +1270,7 @@ class Agent:
 
     def tool_write_file(self, path, content):
         p = self._path(path)
-        _check_notebook(p, content)
-        verb = tr('überschreiben') if p.exists() else tr('anlegen')
+        verb =tr('überschreiben') if p.exists() else tr('anlegen')
         if not self._ok(tr('Datei {0}?', verb), f"{p}\n\n{_preview(content)}"):
             return "Vom Nutzer abgelehnt."
         self._sichern(p)
@@ -1339,7 +1282,6 @@ class Agent:
         p = self._path(path)
         text = _read_text_file(p)
         old_text, new_text = match_edit(text, old_text, new_text)
-        _check_notebook(p, text.replace(old_text, new_text, 1))
         if not self._ok(tr('Datei ändern?'), tr('{0}\n\n– bisher –\n{1}\n\n– neu –\n{2}', p, _preview(old_text, 800), _preview(new_text, 800))):
             return "Vom Nutzer abgelehnt."
         self._sichern(p)
@@ -1809,6 +1751,16 @@ class Agent:
         self.shared += 1
         return f"„{item['name']}“ ({_size(size)}) ist geteilt – alle im Raum sehen die Datei unter deiner Antwort."
 
+    def tool_datei_senden(self, path):
+        src, size = self._local_file(path)
+        if not self.send_file:
+            raise ToolError("Dateien schicken geht nur bei Fernarbeit.")
+        if not self._ask_always("Datei an den PC schicken?", f"{src}  ({_size(size)})\n\nSie landet dort im Ordner "
+                                "„Monhip-Fernarbeit“ unter den Downloads."):
+            return "Vom Nutzer abgelehnt."
+        name = self.send_file(src)
+        return f"„{name}“ ({_size(size)}) ist beim PC angekommen."
+
     # ------------------------------------------------------------ Bilder (Teamwork)
 
     def tool_bild_erzeugen(self, beschreibung, format="quadrat", anzahl=1):
@@ -1905,98 +1857,6 @@ class Agent:
 
     def tool_ki_fragen(self, ki, frage):
         return self.room.ask(ki, frage)
-
-    # ------------------------------------------------------------ Jupyter-Notebooks (notebook.py)
-
-    def _notebook(self, path) -> Path:
-        p = self._path(path)
-        if p.suffix.lower() != ".ipynb":
-            raise notebook.NotebookError(f"{p.name} ist kein Jupyter-Notebook (.ipynb).")
-        if not p.is_file():
-            raise notebook.NotebookError(f"{p} gibt es nicht – neue Notebooks mit notebook_anlegen.")
-        return p
-
-    def _near(self, p: Path) -> list[Path]:
-        """Ordner des Notebooks und darüber bis zum freigegebenen Ordner, dazu der Arbeitsordner – dort sucht
-        notebook.find_python nach einer virtuellen Umgebung."""
-        root = next((r for r in self.roots if r in p.parents), None)
-        out, d = [], p.parent
-        while True:
-            out.append(d)
-            if root is None or d == root or d.parent == d:
-                break
-            d = d.parent
-        return out + ([self.ws] if self.ws and self.ws not in out else [])
-
-    def _show_figures(self, figures, newest: bool = False) -> str:
-        """Abbildungen wie bei view_image ans Ergebnis hängen (nur mit Bildverständnis) – Hinweis dazu fürs Modell."""
-        paths, note = notebook.pick_figures(figures, self.vision, newest)
-        self._images += paths
-        return f"\n\n{note}" if note else ""
-
-    def tool_notebook_lesen(self, path, zellen=""):
-        p = self._notebook(path)
-        text, figures = notebook.render(notebook.load(p), p.name, zellen)
-        return text + self._show_figures(figures)
-
-    def tool_notebook_zelle(self, path, aktion, nr, inhalt=None, typ=""):
-        p = self._notebook(path)
-        nb = notebook.load(p)
-        message, old, new = notebook.change(nb, aktion, nr, inhalt, typ)
-        parts = [str(p)] + ([tr('– bisher –') + "\n" + _preview(old, 800)] if old else []) + (
-            [tr('– neu –') + "\n" + _preview(new, 800)] if new else [])
-        if not self._ok(tr('Notebook ändern?'), "\n\n".join(parts)):
-            return "Vom Nutzer abgelehnt."
-        self._sichern(p)
-        notebook.save(p, nb)
-        return message
-
-    def tool_notebook_anlegen(self, path, zellen):
-        p = self._path(path)
-        if p.suffix.lower() != ".ipynb":
-            if p.suffix:
-                raise notebook.NotebookError(f"{p.name}: Notebooks enden auf .ipynb.")
-            p = p.with_name(p.name + ".ipynb")
-        if p.exists():
-            raise notebook.NotebookError(f"{p} gibt es schon – ändern mit notebook_zelle (vorher notebook_lesen).")
-        specs = notebook.cell_specs(zellen)
-        shown = "\n\n".join(f"[{kind}]\n{content}" for kind, content in specs)
-        if not self._ok(tr('Notebook anlegen?'), f"{p}\n\n{_preview(shown)}"):
-            return "Vom Nutzer abgelehnt."
-        self._sichern(p)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        notebook.save(p, notebook.new_notebook(specs))
-        return (f"Notebook {p} mit {len(specs)} Zellen angelegt (Kernel Python 3)."
-                + (" Ausführen mit notebook_ausfuehren." if "notebook_ausfuehren" in self._allowed else ""))
-
-    def tool_notebook_ausfuehren(self, path, bis_zelle=None, timeout_seconds=None, python=""):
-        p = self._notebook(path)
-        timeout = max(10, min(int(timeout_seconds or max(self.cmd_timeout, 300)), 3600))
-        until = max(0, int(bis_zelle or 0))
-        what = tr('Zellen 1 bis {0}', until) if until else tr('Alle Zellen')
-        if not self._ok(tr('Notebook ausführen?'), tr(
-                '{0}\n\n{1} von oben in einem frischen Kernel (wie „Restart Kernel and Run All“) – das führt den Code '
-                'im Notebook aus. Die Ausgaben werden im Notebook gespeichert.', p, what)):
-            return "Vom Nutzer abgelehnt."
-        count = len(notebook.load(p)["cells"])
-        if until > count:
-            raise notebook.NotebookError(f"bis_zelle {until}: Das Notebook hat nur {count} Zellen.")
-        exe = notebook.find_python(self._near(p), python)
-        before, started = p.stat().st_mtime_ns, time.monotonic()
-        try:
-            status, data = notebook.execute(exe, p, until, timeout, self._run)
-        except notebook.NotebookError:
-            if self.stop is not None and self.stop.is_set():
-                return "Abgebrochen – vom Nutzer gestoppt. Das Notebook ist unverändert."
-            raise
-        result = json.loads(data.decode("utf-8"))
-        notebook.check(result, p.name)
-        saved = p.stat().st_mtime_ns == before
-        if saved:
-            self._sichern(p)
-            notebook.write_bytes(p, data)
-        text, figures = notebook.render_run(result, p.name, status, time.monotonic() - started, saved)
-        return text + f"\n(Python: {' '.join(exe)})" + self._show_figures(figures, newest=True)
 
     def pop_images(self) -> list[Path]:
         """Bilder, die das letzte Werkzeug dem Modell zeigen will (und danach vergessen)."""
@@ -2444,16 +2304,6 @@ def describe_call(name: str, raw_args: str) -> tuple[str, str, str]:
         if name in ("datei_teilen", "projekt_upload"):  # nur der Dateiname – der Pfad verriete z. B. den Benutzernamen
             detail = Path(str(a.get("local_path") or a.get("path") or "")).name if name == "datei_teilen" else (
                 str(a.get("path") or "") or Path(str(a.get("local_path") or "")).name)
-        if name == "notebook_zelle":
-            act = notebook.ACTIONS.get(str(a.get("aktion") or "").strip().lower(), "")
-            nr = a.get("nr")
-            detail = tr('{0}  ·  Zelle {1} ersetzen', detail, nr) if act == "ersetzen" else tr(
-                '{0}  ·  Zelle nach {1} einfügen', detail, nr) if act == "einfuegen" else tr(
-                '{0}  ·  Zelle {1} löschen', detail, nr) if act == "loeschen" else detail
-        elif name == "notebook_lesen" and a.get("zellen"):
-            detail = tr('{0}  ·  Zellen {1}', detail, a['zellen'])
-        elif name == "notebook_ausfuehren" and a.get("bis_zelle"):
-            detail = tr('{0}  ·  bis Zelle {1}', detail, a['bis_zelle'])
         if name in ("read_file", "projekt_read") and (a.get("start_line") or a.get("end_line")):
             detail = tr('{0}  ·  Zeile {1}', detail, a.get('start_line') or 1) + (f"–{a['end_line']}" if a.get("end_line") else "")
         elif name == "fetch_url" and a.get("start"):

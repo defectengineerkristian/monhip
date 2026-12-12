@@ -2587,7 +2587,8 @@ class ImageMode:
                     ui(self.app._loaded, last["model"], threading.Event(), None)
                 except Exception as e:  # die Antwort scheitert dann beim nächsten Schritt mit dieser Meldung
                     result["reload_error"] = str(e)
-                    ui(self.app._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → Server-Log'))
+                    ui(self.app._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → '
+                                                'Erweitert (Server-Log)'))
             ui(self._ai_end, result["items"], video)
         return result
 

@@ -489,7 +489,7 @@ def _speak(exe: Path, model: Path, voice: str, language: str, src: Path, out: Pa
         reason = next((t for t in reversed(tail) if re.search(r"error|fail|out of memory|cannot", t, re.I)),
                       tail[-1] if tail else "")
         raise RuntimeError(tr('Die Stimme ist abgebrochen (Code {0}): {1}', proc.returncode,
-                              reason or tr('Details unter Einstellungen → Server-Log')))
+                              reason or tr('Details unter Einstellungen → Erweitert (Server-Log)')))
     return state["done"]
 
 

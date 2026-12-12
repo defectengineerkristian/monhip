@@ -186,7 +186,7 @@ def upscale(name: str, source: Path, out: Path, factor: int, stop: threading.Eve
         reason = next((t for t in reversed(tail) if re.search(r"error|fail|cannot|out of memory", t, re.I)),
                       tail[-1] if tail else "")
         raise RuntimeError(tr('Das Bild ließ sich nicht hochskalieren (Code {0}): {1}', code,
-                              reason or tr('Details unter Einstellungen → Server-Log')))
+                              reason or tr('Details unter Einstellungen → Erweitert (Server-Log)')))
     if four != out:  # 2×: das 4×-Ergebnis sauber auf die Hälfte verkleinern
         w, h = images.png_size(four)
         try:

@@ -265,5 +265,5 @@ def generate(key: str, image: Path, out: Path, resolution: int, seed: int, stop:
         reason = next((t for t in reversed(tail) if re.search(r"error|fail|require|cannot|out of memory", t, re.I)),
                       tail[-1] if tail else "")
         raise RuntimeError(tr('Das 3D-Modell ließ sich nicht erzeugen (Code {0}): {1}', proc.returncode,
-                              reason or tr('Details unter Einstellungen → Server-Log')))
+                              reason or tr('Details unter Einstellungen → Erweitert (Server-Log)')))
     return out

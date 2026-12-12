@@ -521,7 +521,7 @@ class ImageServer(ManagedServer):
                 raise Cancelled(tr('Laden abgebrochen.'))
             if proc.poll() is not None:
                 raise RuntimeError(tr('Die Bild-Engine hat sich beendet (Code {0}) – Details unter Einstellungen → '
-                                      'Server-Log.', proc.returncode))
+                                      'Erweitert (Server-Log).', proc.returncode))
             try:
                 status = _request(url, timeout=3)
             except (OSError, RuntimeError, ValueError):

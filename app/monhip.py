@@ -1929,7 +1929,7 @@ class App:
         if err:
             remote = isinstance(model, station_net.RemoteModel)
             self._set_status(tr('Rechenstation nicht verfügbar') if remote else
-                             tr('Laden fehlgeschlagen – Details unter Einstellungen → Server-Log'))
+                             tr('Laden fehlgeschlagen – Details unter Einstellungen → Erweitert (Server-Log)'))
             self.notify_done(tr('Modell konnte nicht geladen werden'), model_name(model), started)
             if waiter:  # Rechenstation: die Meldung geht an das Gerät – hier am PC sitzt evtl. niemand
                 waiter(err)
@@ -2624,7 +2624,8 @@ class App:
                         self.ui(self._loaded, last["model"], threading.Event(), None)
                     except Exception as e:  # die Antwort scheitert dann beim nächsten Schritt mit dieser Meldung
                         reload_error = str(e)
-                        self.ui(self._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → Server-Log'))
+                        self.ui(self._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → '
+                                                    'Erweitert (Server-Log)'))
             note = ""
             if swap:
                 note = (" Dein Sprachmodell war dafür entladen"

@@ -371,7 +371,8 @@ class LlamaServer(ManagedServer):
                 self.stop(proc)
                 raise RuntimeError("Laden abgebrochen.")
             if proc.poll() is not None:
-                raise RuntimeError(f"Server beendet (Code {proc.returncode}). Siehe Server-Log.")
+                raise RuntimeError(f"Server beendet (Code {proc.returncode}). Details unter Einstellungen → "
+                                   "Erweitert (Server-Log).")
             try:
                 with _local.open(url + "/health", timeout=2) as r:
                     ready = r.status == 200

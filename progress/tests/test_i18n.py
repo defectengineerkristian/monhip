@@ -114,6 +114,19 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(i18n.error_text(ValueError(original)), "Meine Dateien {de}.txt is not a file.")
         self.assertEqual(i18n.error_text("Die Datei ist zu groß (130 MB, höchstens 100 MB)."),
                          "The file is too large (130 MB, at most 100 MB).")
+        # abgestürzter llama-server: Verweis auf den Reiter „Erweitert“ (früher „Server-Log“), Code bleibt
+        self.assertEqual(i18n.error_text("Server beendet (Code 3221226505). Details unter Einstellungen → Erweitert "
+                                         "(Server-Log)."),
+                         "Server exited (code 3221226505). Details under Settings → Advanced (server log).")
+
+    def test_no_old_server_log_tab_in_messages(self):
+        """Den Reiter „Server-Log“ gibt es seit v0.0.3 nicht mehr – er heißt „Erweitert“."""
+        for path in APP.glob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(path=path.name):
+                self.assertNotIn("Einstellungen → Server-Log", text)
+                self.assertNotIn("Settings → Server log", text)
+                self.assertNotIn("Siehe Server-Log", text)
 
     def test_upload_progress_prefix_remains_recognizable(self):
         for language in ("de", "en"):

@@ -35,16 +35,11 @@ _SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.I)
 # "gb" = Download in GiB (wie die Modellliste), "need_gb" = empfohlener Arbeits- + Grafikspeicher.
 HF_URL = "https://huggingface.co/{repo}/resolve/main/{path}"
 CATALOG = {
-    "qwen3.8-27b": {
-        "name": "Qwen3.8-27B · Q4_K_M", "repo": "unsloth/Qwen3.8-27B-GGUF", "folder": "Qwen3.8-27B",
-        "files": ("Qwen3.8-27B-UD-Q4_K_M.gguf", "mmproj-F16.gguf"), "gb": 16.2, "need_gb": 20},
-    "qwen3.8-flash-next": {
-        "name": "Qwen3.8-Flash-Next · UD-IQ1_S", "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
-        "folder": "Qwen3.8-Flash-Next",
-        "files": ("UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
-                  "UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00002-of-00003.gguf",
-                  "UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00003-of-00003.gguf", "mmproj-F16.gguf"),
-        "gb": 62.7, "need_gb": 72},
+    "qwen4-35b-a3b": {
+        "name": "Qwen4-35B-A3B · Q8_0", "repo": "unsloth/Qwen4-35B-A3B-GGUF", "folder": "Qwen4-35B-A3B",
+        "files": ("Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+                  "mmproj-F16.gguf"),
+        "gb": 56.7, "need_gb": 64},
 }
 
 

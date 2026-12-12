@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ import plattform  # noqa: E402 – vor initialize: dort steht, wo config.json li
 plattform.DATA_DIR.mkdir(parents=True, exist_ok=True)
 initialize(plattform.DATA_DIR / "config.json")
 
+import aktualisieren
 import bilder
 import browser
 import browserpanel
@@ -576,7 +578,7 @@ class App:
         tabs = {}
         for key, title in [("models", tr('Modelle')), ("tools", tr('Werkzeuge')), ("memory", tr('Gedächtnis')),
                            ("images", tr('Bilder')), ("look", tr('Darstellung')), ("speech", tr('Sprache')),
-                           ("log", tr('Server-Log'))]:
+                           ("log", tr('Erweitert'))]:
             tabs[key] = ttk.Frame(nb, padding=14)
             nb.add(tabs[key], text=title)
         self.settings_tabs = tabs
@@ -920,12 +922,130 @@ class App:
             'wieder da.'), style="Muted.TLabel", wraplength=round(560 * self.ui_scale)).grid(
             row=10, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
-        # ---- Server-Log
+        # ---- Erweitert: Server-Log, darunter manuelle Updates (aktualisieren.py)
         t = tabs["log"]
+        updates = ttk.Frame(t)
+        updates.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))  # zuerst unten: bleibt sichtbar
+        ttk.Label(t, text=tr('Server-Log'), style="Title.TLabel").pack(side=tk.TOP, anchor="w", pady=(0, 6))
         log_frame, self.log = scrolled(t, wrap=tk.NONE, state=tk.DISABLED, font=(plattform.MONO_FONT, 9),
                                             padx=6, pady=4)
         log_frame.pack(fill=tk.BOTH, expand=True)
         self.theme.register_text(self.log)
+        self._build_updates(updates)
+
+    # ---------------------------------------------------------------- Manuelle Updates (aktualisieren.py)
+
+    def _build_updates(self, f: ttk.Frame):
+        """Einstellungen → Erweitert: neueste Fassung suchen und einspielen – vor allem für Linux und macOS (der
+        Windows-Installer meldet Updates schon beim Start)."""
+        ttk.Separator(f).pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(f, text=tr('Updates'), style="Title.TLabel").pack(anchor="w")
+        self.update_kind, self.update_info, self.update_cancel = aktualisieren.install_kind(), None, None
+        self.update_status = tk.StringVar(value=tr('Installiert: Monhip v{0}', VERSION))
+        ttk.Label(f, textvariable=self.update_status, wraplength=round(620 * self.ui_scale)).pack(anchor="w",
+                                                                                                 pady=(4, 6))
+        row = ttk.Frame(f)
+        row.pack(anchor="w")
+        self.update_check_btn = ttk.Button(row, text=tr('Nach Updates suchen'), command=self.check_updates,
+                                           **icons.opts("refresh"))
+        self.update_check_btn.pack(side=tk.LEFT)
+        self.update_btn = ttk.Button(row, text=tr('Jetzt aktualisieren'), style="Accent.TButton",
+                                     command=self.run_update, **icons.opts("download", "accent_fg"))
+        self.update_notes_btn = ttk.Button(row, text=tr('Was ist neu?'), command=lambda: webbrowser.open(
+            (self.update_info or {}).get("page") or aktualisieren.RELEASES_PAGE))
+        hint = {"setup": tr('Monhip wurde mit dem Windows-Installer eingerichtet: Das Update lädt den neuen Installer und '
+                            'startet ihn.'),
+                "deb": tr('Monhip ist als Linux-Paket installiert: Das Update lädt das neue Paket, installiert wird es '
+                          'nach Eingabe deines Passworts.'),
+                "git": tr('Monhip läuft aus einem Git-Klon: Das Update holt den neuesten Stand mit „git pull“.'),
+                "files": tr('Das Update ersetzt die Programmdateien (app und Monhip.pyw) durch die neue Fassung. Chats, '
+                            'Modelle und Einstellungen bleiben; die bisherigen Programmdateien liegen danach als '
+                            '„app.vorher“ daneben.')}[self.update_kind]
+        ttk.Label(f, text=hint, style="Muted.TLabel", wraplength=round(620 * self.ui_scale)).pack(anchor="w",
+                                                                                                 pady=(6, 0))
+
+    def check_updates(self):
+        self.update_check_btn.state(["disabled"])
+        self.update_status.set(tr('Suche auf GitHub …'))
+        self.background(aktualisieren.latest, self._update_checked)
+
+    def _update_checked(self, info: dict | None, err: str | None):
+        self.update_check_btn.state(["!disabled"])
+        self.update_info = info
+        self.update_btn.pack_forget()
+        self.update_notes_btn.pack_forget()
+        if err:
+            self.update_status.set(tr('Suche fehlgeschlagen: {0}', err))
+            return
+        remote, local = info["version"], VERSION
+        if aktualisieren.newer(remote, local):
+            self.update_status.set(tr('Neue Version v{0} ist da (installiert: v{1}).', remote, local))
+            self.update_btn.pack(side=tk.LEFT, padx=(6, 0))
+            self.update_notes_btn.pack(side=tk.LEFT, padx=(6, 0))
+        elif aktualisieren.newer(local, remote):
+            self.update_status.set(tr('Installiert ist v{0} – neuer als die neueste Veröffentlichung auf GitHub (v{1}).',
+                                      local, remote))
+        else:
+            self.update_status.set(tr('Monhip ist auf dem neuesten Stand (v{0}).', local))
+
+    def run_update(self):
+        info, kind = self.update_info, self.update_kind
+        if not info or self.update_cancel:
+            return
+        if not dialogs.askyesno(tr('Jetzt aktualisieren'), tr(
+                'Monhip v{0} wird geladen und eingespielt. Danach startet Monhip neu – laufende Antworten, Downloads und '
+                'Räume werden dabei beendet.\n\nJetzt aktualisieren?', info["version"]), parent=self.settings_win):
+            return
+        self.update_btn.state(["disabled"])
+        cancel = self.update_cancel = self._downloads["update"] = threading.Event()
+
+        def progress(done, total):
+            pct = f" {done * 100 // total} %" if total else ""
+            self.ui(self.update_status.set, tr('Lade Monhip v{0} …{1}', info["version"], pct))
+
+        def work():
+            if kind == "git":
+                return "git", aktualisieren.git_pull()
+            name, asset = aktualisieren.asset_for(info, kind)
+            folder = plattform.downloads_dir() if kind == "deb" else images.TEMP_DIR
+            path = aktualisieren.fetch(asset, folder / name, progress, cancel)
+            if kind == "files":
+                return "files", aktualisieren.apply_files(path)
+            if kind == "deb" and aktualisieren.deb_command(path):
+                self.ui(self.update_status.set, tr('Installiere das Paket – bitte im Fenster des Systems das Passwort '
+                                                   'eingeben …'))
+                return "deb", aktualisieren.install_deb(path)
+            return kind, path
+
+        self.background(work, self._update_done)
+
+    def _update_done(self, result, err: str | None):
+        self.update_cancel = None
+        self._downloads.pop("update", None)
+        self.update_btn.state(["!disabled"])
+        if err:
+            self.update_status.set(tr('Update fehlgeschlagen: {0}', err))
+            return
+        kind, detail = result
+        version = self.update_info["version"]
+        if kind == "setup":  # der neue Installer übernimmt – Monhip muss dafür zu sein
+            self.update_status.set(tr('Der Installer für v{0} startet …', version))
+            plattform.start_detached([str(detail)], str(Path(detail).parent))
+            self.root.after(800, self.on_close)
+            return
+        if kind == "deb" and isinstance(detail, Path):  # ohne pkexec: Befehl zeigen
+            command = f"sudo apt install {detail}"
+            self.root.clipboard_clear()
+            self.root.clipboard_append(command)
+            self.update_status.set(tr('Paket geladen: {0}', detail))
+            dialogs.showinfo(tr('Jetzt aktualisieren'), tr(
+                'Das Paket liegt bereit. Installieren braucht Administratorrechte – bitte im Terminal ausführen (der Befehl '
+                'ist schon in der Zwischenablage):\n\n{0}\n\nDanach Monhip neu starten.', command), parent=self.settings_win)
+            return
+        self.update_status.set(tr('Monhip v{0} ist eingespielt.', version))
+        if dialogs.askyesno(tr('Jetzt aktualisieren'), tr('Monhip v{0} ist eingespielt. Jetzt neu starten?', version)
+                            + ("\n\n" + tr(detail) if kind == "files" and detail else ""), parent=self.settings_win):
+            self.restart()
 
     def _change_ui_language(self, _event=None):
         """Neue Oberflächensprache speichern und Monhip damit neu starten (die Texte stehen beim Start fest). Der
@@ -3739,12 +3859,10 @@ class App:
         body.pack(fill=tk.BOTH, expand=True)
         # empfohlene Modelle (backend.CATALOG, dieselben wie im Windows-Installer) oder ein eigener Direktlink
         about = {
-            "qwen3.8-27b": tr('Dichtes Modell mit Bildverständnis. Läuft ab ca. {0} GB Arbeits- und Grafikspeicher '
-                              'zusammen, am schnellsten mit 16 GB Grafikspeicher.', CATALOG["qwen3.8-27b"]["need_gb"]),
-            "qwen3.8-flash-next": tr(
-                '125 Mrd. Parameter, davon je Schritt nur 6 Mrd. aktiv (Mixture-of-Experts), mit Bildverständnis – '
-                'experimentelle Vorschau der Qwen4-Architektur, in drei Teilen. Braucht ca. {0} GB Arbeits- und '
-                'Grafikspeicher zusammen.', CATALOG["qwen3.8-flash-next"]["need_gb"]),
+            "qwen4-35b-a3b": tr(
+                'Mixture-of-Experts mit Bildverständnis: Je Schritt sind nur 3 Mrd. Parameter aktiv, deshalb schnell – auch '
+                'wenn ein Teil im Arbeitsspeicher liegt. Q8_0 ist nahezu verlustfrei, in zwei Teilen. Braucht ca. {0} GB '
+                'Arbeits- und Grafikspeicher zusammen.', CATALOG["qwen4-35b-a3b"]["need_gb"]),
         }
         choices = {f"{e['name']}  ({e['gb']:.0f} GB)": key for key, e in CATALOG.items()}
         own = tr('Eigener Direktlink …')

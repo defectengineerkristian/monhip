@@ -34,7 +34,8 @@ Teamwork rooms. Everything runs on your own computer.
 - **Debian/Ubuntu:** `sudo apt install ./monhip_<version>_all.deb`
 
 Both are available under [Releases](https://github.com/defectengineerkristian/monhip/releases)
-and in [`installer/`](installer/).
+and in [`installer/`](installer/). Updates: *Settings → Advanced → Check for updates* (handy on Linux
+and macOS; the Windows installer also checks at start).
 
 ## Run from source
 

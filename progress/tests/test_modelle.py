@@ -56,12 +56,12 @@ class SplitModels(unittest.TestCase):
 
 class Catalog(unittest.TestCase):
     def test_files_flat_in_folder_model_first(self):
-        files = backend.catalog_files("qwen3.8-flash-next", Path("modelle"))
+        files = backend.catalog_files("qwen4-35b-a3b", Path("modelle"))
         self.assertEqual([d.as_posix() for _, d in files],
-                         [f"modelle/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-UD-IQ1_S-0000{i}-of-00003.gguf"
-                          for i in (1, 2, 3)] + ["modelle/Qwen3.8-Flash-Next/mmproj-F16.gguf"])
-        self.assertEqual(files[0][0], "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/"
-                                      "UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf")
+                         [f"modelle/Qwen4-35B-A3B/Qwen4-35B-A3B-Q8_0-0000{i}-of-00002.gguf"
+                          for i in (1, 2)] + ["modelle/Qwen4-35B-A3B/mmproj-F16.gguf"])
+        self.assertEqual(files[0][0], "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/"
+                                      "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf")
 
     @unittest.skipUnless(INSTALLER_SRC.is_dir(), "Quellen der Installer nur auf dem Entwicklungsrechner")
     def test_same_as_windows_installer(self):
@@ -75,7 +75,7 @@ class Catalog(unittest.TestCase):
             need = float(re.search(r"NeedGb = ([\d.]+)", block).group(1))
             installer[repo] = (folder, tuple(files), need)
         monhip = {e["repo"]: (e["folder"], tuple(e["files"]), float(e["need_gb"])) for e in backend.CATALOG.values()}
-        self.assertEqual(len(installer), 2)
+        self.assertEqual(len(installer), 1)
         self.assertEqual(installer, monhip)
 
     @unittest.skipUnless(INSTALLER_SRC.is_dir(), "Quellen der Installer nur auf dem Entwicklungsrechner")

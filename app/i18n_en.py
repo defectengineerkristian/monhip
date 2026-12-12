@@ -1337,4 +1337,9 @@ ENGLISH = {
     'Im Paket fehlen die Programmdateien.': 'The package lacks the program files.',
     'Git ist nicht installiert.': 'Git is not installed.',
     'git pull ist fehlgeschlagen.': 'git pull failed.',
+    'Update verfügbar': 'Update available',
+    'Bei „Nein danke“ fragt Monhip beim Start erst wieder, nachdem du aktualisiert hast – jederzeit unter Einstellungen → Erweitert.': 'With “No thanks”, Monhip only asks again at start after you have updated – any time under Settings → Advanced.',
+    'Nein danke': 'No thanks',
+    '  ·  Beim Start fragt Monhip erst nach dem nächsten Update wieder.': '  ·  Monhip asks again at start only after the next update.',
+    'Monhip v{0} ist da (installiert: v{1}).': 'Monhip v{0} is available (installed: v{1}).',
 }

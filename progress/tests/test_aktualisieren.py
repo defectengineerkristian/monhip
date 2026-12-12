@@ -44,6 +44,23 @@ class Versions(unittest.TestCase):
         self.assertFalse(upd.newer("v0.0.2", "0.0.3"))
         self.assertFalse(upd.newer("", "0.0.3"))
 
+    def test_ask_once_until_updated(self):
+        """Einmal fragen; nach „Nein danke“ still – bis eine andere Version läuft (egal wie aktualisiert)."""
+        cfg = {}
+        self.assertEqual(upd.startup_state(cfg, "0.0.3"), (True, True))    # erster Start: fragen
+        self.assertEqual(upd.startup_state(cfg, "0.0.3"), (True, False))
+        cfg["update_prompt"] = False                                        # „Nein danke“
+        self.assertEqual(upd.startup_state(cfg, "0.0.3"), (False, False))  # nächster Start: still
+        self.assertEqual(upd.startup_state(cfg, "0.0.3"), (False, False))
+        self.assertEqual(upd.startup_state(cfg, "0.0.4"), (True, True))     # aktualisiert: wieder fragen
+        self.assertTrue(cfg["update_prompt"])
+        self.assertEqual(cfg["update_seen_version"], "0.0.4")
+
+    def test_notes_as_plain_text(self):
+        text = upd.notes_text("## Neu\n- **Rechenstation**: Modelle teilen\n\n> Hinweis\n" + "- x\n" * 20)
+        self.assertTrue(text.startswith("Neu\n• Rechenstation: Modelle teilen\nHinweis"))
+        self.assertEqual(len(text.splitlines()), 8)
+
     def test_install_kind(self):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)

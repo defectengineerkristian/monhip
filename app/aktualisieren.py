@@ -183,3 +183,32 @@ def install_deb(deb: Path) -> str:
     if r.returncode:
         raise UpdateError((r.stderr or r.stdout).strip()[-600:] or f"Installation fehlgeschlagen (Code {r.returncode}).")
     return (r.stdout or "").strip()[-300:]
+
+
+def startup_state(cfg: dict, version: str) -> tuple[bool, bool]:
+    """Frage beim Start (config.json: update_prompt, update_seen_version) → (fragen?, cfg geändert?).
+    „Nein danke“ setzt update_prompt auf False – dann bleibt Monhip still, bis es aktualisiert wurde. Das zeigt die
+    Versionsnummer: Ist sie seit dem letzten Start eine andere (egal ob über Einstellungen → Erweitert, apt, git pull
+    oder den Installer), ist die Frage wieder an."""
+    changed = False
+    seen = str(cfg.get("update_seen_version") or "")
+    if seen != version:
+        if seen and not cfg.get("update_prompt", True):  # aktualisiert seit dem „Nein danke“
+            cfg["update_prompt"] = True
+        cfg["update_seen_version"] = version
+        changed = True
+    return bool(cfg.get("update_prompt", True)), changed
+
+
+def notes_text(notes: str, lines: int = 8, limit: int = 600) -> str:
+    """Die ersten Zeilen der Versionshinweise (Markdown) als schlichter Text für die Frage beim Start."""
+    out = []
+    for line in str(notes or "").splitlines():
+        line = re.sub(r"^[#>\s]+", "", line).strip()
+        line = re.sub(r"^[-*]\s+", "• ", line).replace("**", "")
+        if line:
+            out.append(line)
+        if len(out) >= lines:
+            break
+    text = "\n".join(out)
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"

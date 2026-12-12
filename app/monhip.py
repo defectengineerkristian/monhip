@@ -149,6 +149,10 @@ DEFAULTS = {
     "image_format": "square",      # bilder.FORMATS
     "image_count": 1,
     "image_unload": "ask",         # Sprachmodell für Bilder entladen: ask (nachfragen) | auto
+    # Updates (aktualisieren.py): beim Start fragen? „Nein danke“ → False, bis Monhip aktualisiert wurde (erkennbar an
+    # einer anderen Versionsnummer als beim letzten Start – update_seen_version)
+    "update_prompt": True,
+    "update_seen_version": "",
     "upscale_model": "photo",      # hochskalieren.UPSCALERS: photo | art
     "upscale_factor": 4,           # hochskalieren.FACTORS
 }
@@ -284,6 +288,7 @@ class App:
         self.root.after(50, self._poll_events)
         self.root.after(3000, self._check_reminders)  # auch verpasste vom letzten Mal
         self.root.after(2000, self._poll_processes)   # „N Hintergrund-Prozesse laufen“ unter der Eingabe
+        self.root.after(6000, self._startup_update_check)  # einmal je Update fragen (aktualisieren.startup_state)
         self.theme.present(root, fade_ms=220)
 
     # ================================================================ Threads
@@ -941,7 +946,9 @@ class App:
         ttk.Separator(f).pack(fill=tk.X, pady=(0, 10))
         ttk.Label(f, text=tr('Updates'), style="Title.TLabel").pack(anchor="w")
         self.update_kind, self.update_info, self.update_cancel = aktualisieren.install_kind(), None, None
-        self.update_status = tk.StringVar(value=tr('Installiert: Monhip v{0}', VERSION))
+        self.update_status = tk.StringVar(value=tr('Installiert: Monhip v{0}', VERSION) + (
+            "" if self.cfg.get("update_prompt", True) else
+            tr('  ·  Beim Start fragt Monhip erst nach dem nächsten Update wieder.')))
         ttk.Label(f, textvariable=self.update_status, wraplength=round(620 * self.ui_scale)).pack(anchor="w",
                                                                                                  pady=(4, 6))
         row = ttk.Frame(f)
@@ -988,11 +995,39 @@ class App:
         else:
             self.update_status.set(tr('Monhip ist auf dem neuesten Stand (v{0}).', local))
 
-    def run_update(self):
+    def _startup_update_check(self):
+        """Beim Start (außer unter Windows mit Installer – dort fragt schon der Starter): einmal je Update fragen.
+        „Nein danke“ → still, bis Monhip aktualisiert wurde (aktualisieren.startup_state)."""
+        ask, changed = aktualisieren.startup_state(self.cfg, VERSION)
+        if changed:
+            self.save_config()
+        if ask and self.update_kind != "setup":
+            self.background(aktualisieren.latest, self._startup_update_found)
+
+    def _startup_update_found(self, info: dict | None, err: str | None):
+        if err or not info or not aktualisieren.newer(info["version"], VERSION) or not self.cfg.get("update_prompt"):
+            return  # offline, nichts Neues oder inzwischen abgelehnt: still
+        self._update_checked(info, None)  # Einstellungen → Erweitert zeigt es dann auch
+        notes = aktualisieren.notes_text(info.get("notes", ""))
+        yes, _ = dialogs.ask_with_option(
+            tr('Update verfügbar'),
+            tr('Monhip v{0} ist da (installiert: v{1}).', info["version"], VERSION) + (f"\n\n{notes}" if notes else "")
+            + "\n\n" + tr('Bei „Nein danke“ fragt Monhip beim Start erst wieder, nachdem du aktualisiert hast – '
+                          'jederzeit unter Einstellungen → Erweitert.'),
+            "", yes=tr('Jetzt aktualisieren'), no=tr('Nein danke'), parent=self.root)
+        if yes:
+            self.run_update(confirm=False)
+            return
+        self.cfg["update_prompt"] = False
+        self.save_config()
+        self.update_status.set(tr('Neue Version v{0} ist da (installiert: v{1}).', info["version"], VERSION)
+                               + tr('  ·  Beim Start fragt Monhip erst nach dem nächsten Update wieder.'))
+
+    def run_update(self, confirm: bool = True):
         info, kind = self.update_info, self.update_kind
         if not info or self.update_cancel:
             return
-        if not dialogs.askyesno(tr('Jetzt aktualisieren'), tr(
+        if confirm and not dialogs.askyesno(tr('Jetzt aktualisieren'), tr(
                 'Monhip v{0} wird geladen und eingespielt. Danach startet Monhip neu – laufende Antworten, Downloads und '
                 'Räume werden dabei beendet.\n\nJetzt aktualisieren?', info["version"]), parent=self.settings_win):
             return
@@ -1028,6 +1063,8 @@ class App:
             return
         kind, detail = result
         version = self.update_info["version"]
+        self.cfg["update_prompt"] = True  # aktualisiert: beim nächsten Update wird beim Start wieder gefragt
+        self.save_config()
         if kind == "setup":  # der neue Installer übernimmt – Monhip muss dafür zu sein
             self.update_status.set(tr('Der Installer für v{0} startet …', version))
             plattform.start_detached([str(detail)], str(Path(detail).parent))

@@ -24,7 +24,7 @@ Sprachmodell geladen und zu wenig frei, fragt Monhip und entlädt es (auf Wunsch
 das Laden eines Sprachmodells den Speicher des Bildmodells frei (release).
 """
 
-from i18n import error_text, tr
+from i18n import error_text, get_language, tr
 
 import base64
 import itertools
@@ -180,6 +180,14 @@ def compatibility_labels() -> dict[str, str]:
     return {"auto": tr('Automatisch'), "normal": tr('Normal'), "compatible": tr('Kompatibel (langsamer)')}
 
 
+def length_text(seconds) -> str:
+    """Länge eines Videos ohne Einheit: „2,1“ bzw. „2.1“ (Englisch), ganze Sekunden ohne Nachkomma: „5“."""
+    if not isinstance(seconds, (int, float)):
+        return "?"
+    text = f"{seconds:.1f}".removesuffix(".0")
+    return text.replace(".", ",") if get_language() == "de" else text
+
+
 def clock(secs: float) -> str:
     """„45 s“ bzw. „3:07 min“."""
     secs = int(secs)
@@ -216,6 +224,8 @@ class ImageMode:
         self._clip_paused = False
         self._clip_stop: threading.Event | None = None  # bricht das Laden der Einzelbilder ab (anderes Video, Größe)
         self._clip_want: tuple | None = None       # Flächengröße, für die gerade Einzelbilder geladen werden
+        self.extend: dict | None = None            # Video (Galerie-Eintrag), das gerade verlängert wird – sein letztes
+                                                   # Bild ist dann das Startbild (source)
         self._source_img: tk.PhotoImage | None = None
         self.shown: dict | None = None             # Bild in der großen Vorschau (Galerie-Eintrag)
         self._full: tk.PhotoImage | None = None    # … in voller Größe (Galerie-Bild oder Vorlage)
@@ -311,8 +321,8 @@ class ImageMode:
         self.app.theme.register_menu(menu3d)
         self.menu3d = menu3d
         menu_video = PopupMenu(self.app.root, self.s)  # für Videos in der Galerie
-        for label, cmd in ((tr('Im Player öffnen'), self.open_file), (tr('Video speichern unter…'), self.save_as),
-                           (tr('Im Ordner zeigen'), self.show_in_folder),
+        for label, cmd in ((tr('Im Player öffnen'), self.open_file), (tr('Verlängern'), self.extend_video),
+                           (tr('Video speichern unter…'), self.save_as), (tr('Im Ordner zeigen'), self.show_in_folder),
                            (tr('Beschreibung übernehmen'), self.reuse_prompt), (tr('Löschen'), self.delete)):
             menu_video.add_command(label=label, command=lambda c=cmd: c(self._ctx_item))
         self.app.theme.register_menu(menu_video)
@@ -470,9 +480,9 @@ class ImageMode:
         self.pause_btn = ttk.Button(self.actions_video, text=tr('Pause'), command=self.toggle_clip,
                                     **icons.opts("stop"))
         self.pause_btn.pack(side=tk.LEFT, padx=(0, 6))
-        for label, icon, cmd in ((tr('Im Player öffnen'), "play", self.open_file),
+        for label, icon, cmd in ((tr('Verlängern'), "add", self.extend_video),
+                                 (tr('Im Player öffnen'), "play", self.open_file),
                                  (tr('Video speichern unter…'), "download", self.save_as),
-                                 (tr('Im Ordner zeigen'), "folder", self.show_in_folder),
                                  (tr('Beschreibung übernehmen'), "reply", self.reuse_prompt)):
             ttk.Button(self.actions_video, text=label, command=lambda c=cmd: c(self.shown), **icons.opts(icon)).pack(
                 side=tk.LEFT, padx=(0, 6))
@@ -617,6 +627,8 @@ class ImageMode:
     def _gen_text(self) -> str:
         if self.busy:
             return tr('Stopp')
+        if self.mode == "video" and self.extend:
+            return tr('Verlängern')
         return {"3d": tr('3D-Modell erzeugen'), "upscale": tr('Hochskalieren')}.get(self.mode, tr('Generieren'))
 
     def upscaler_key(self) -> str:
@@ -642,6 +654,8 @@ class ImageMode:
     def _video_size(self) -> tuple[int, int]:
         """Größe des Videos: mit Startbild das Format, das zu seinem Seitenverhältnis passt, sonst das gewählte."""
         sizes = sdcpp.VIDEO_MODELS[self.video_key()]["sizes"]
+        if self.extend and self.extend.get("width"):  # Verlängern: genau so groß wie das Video davor
+            return self.extend["width"], self.extend["height"]
         if self.source:
             fmt = "portrait" if self.source["h"] > self.source["w"] and "portrait" in sizes else "landscape"
         else:
@@ -700,7 +714,7 @@ class ImageMode:
             except (KeyError, ValueError):
                 pass
             size = (tr('3D-Modell') if item.get("model3d") else
-                    tr('Video, {0} s', item.get("duration") or "?") if item.get("video") else
+                    tr('Video, {0} s', length_text(item.get("duration"))) if item.get("video") else
                     f"{item['width']}×{item['height']}" if item.get("width") else "")
             text = (self._short(item.get("prompt") or tr('(ohne Beschreibung)'), width) + "\n"
                     + self._short(" · ".join(x for x in (when, size) if x), width))
@@ -854,7 +868,9 @@ class ImageMode:
         if is_video:
             parts = [f"{item['width']} × {item['height']}" if item.get("width") else ""]
             if item.get("duration"):
-                parts.append(tr('{0} s', item["duration"]))
+                parts.append(tr('{0} s', length_text(item["duration"])))
+            if len(item.get("parts") or []) > 1:
+                parts.append(tr('{0} Teile', len(item["parts"])))
             if item.get("seconds"):
                 parts.append(tr('erzeugt in {0}', clock(item["seconds"])))
             if item.get("seed") is not None:
@@ -1016,7 +1032,7 @@ class ImageMode:
             return
         vw = item.get("width") or (self._full.width() if self._full else box[0])
         vh = item.get("height") or (self._full.height() if self._full else box[1])
-        w, h = videos.fit(vw, vh, *box)
+        w, h = videos.fit(vw, vh, *box, frames=int(item.get("frames") or 0))
         index = self._clip["index"] if self._clip and self._clip["item"] is item else 0
         stop = self._clip_stop = threading.Event()
 
@@ -1158,7 +1174,36 @@ class ImageMode:
         if item:
             self.set_source(self.gallery.path(item), name=item.get("prompt"), mode="video")
 
-    def set_source(self, path: Path, name: str | None = None, mode: str | None = None):
+    def extend_video(self, item: dict | None):
+        """„Verlängern“: das letzte Bild des Videos wird das Startbild eines neuen Teils (gleiche Größe); „Verlängern“
+        unten rechnet ihn und hängt ihn an – als neues Video in der Galerie, das kürzere bleibt."""
+        clip = self.gallery.video_path(item) if item else None
+        if not item:
+            return
+        if not clip:
+            dialogs.showerror(tr('Videos'), tr('Die Videodatei fehlt.'))
+            return
+        if self.busy:
+            self._set_status(tr('Bitte warten, bis das Bild fertig ist – oder es mit „Stopp“ abbrechen.'))
+            return
+        images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+        target = images.TEMP_DIR / f"verlaengern-{os.getpid()}-{next(self._counter)}.png"
+        self._set_status(tr('Hole das letzte Bild des Videos …'))
+
+        def done(_r, err):
+            if err:
+                self._set_status("")
+                dialogs.showerror(tr('Videos'), str(err))
+                return
+            if not self.prompt.get("1.0", tk.END).strip() or self.mode != "video":
+                self._drafts["video"] = item.get("parts", [item.get("prompt") or ""])[-1]
+                if self.mode == "video":
+                    self.prompt.insert("1.0", self._drafts["video"])
+            self.set_source(target, name=item.get("prompt"), mode="video", extend=item)
+
+        self.app.background(lambda: videos.last_frame(clip, target), done)
+
+    def set_source(self, path: Path, name: str | None = None, mode: str | None = None, extend: dict | None = None):
         """Vorlage übernehmen: als PNG (höchstens SOURCE_MAX Pixel lang) und kleines Vorschaubild in den Temp-Ordner,
         dann in den Unterbereich mode wechseln – ohne Angabe bleiben „3D-Modell“ und „Bilder hochskalieren“, und „Bild
         erstellen“ wird zu „Bild bearbeiten“ – und sie groß zeigen."""
@@ -1188,6 +1233,7 @@ class ImageMode:
                 return
             self.source = {"path": path, "png": png, "thumb": thumb, "w": size[0], "h": size[1],
                            "name": short(name, self._font, round(260 * self.s)) if name and self._font else path.name}
+            self.extend = extend  # ein anderes Startbild beendet das Verlängern
             try:
                 self._source_img = tk.PhotoImage(master=self.page, file=str(thumb))
             except tk.TclError:
@@ -1210,7 +1256,7 @@ class ImageMode:
         self.app.background(work, done)
 
     def clear_source(self):
-        self.source, self._source_img = None, None
+        self.source, self._source_img, self.extend = None, None, None
         if self.mode == "video":
             self._apply_mode()  # ohne Startbild wieder mit Format
         self._update_source_row()
@@ -1230,6 +1276,9 @@ class ImageMode:
                 w, h = hochskalieren.result_size(src["w"], src["h"], self._factor())
                 self.source_var.set(tr('{0}  ·  {1} × {2} → {3} × {4}  ·  zum Vergrößern anklicken', src["name"],
                                        src["w"], src["h"], w, h))
+            elif self.mode == "video" and self.extend:
+                self.source_var.set(tr('Verlängert „{0}“ ({1} s) – geht vom letzten Bild aus weiter  ·  zum '
+                                       'Vergrößern anklicken', src["name"], length_text(self.extend.get("duration"))))
             elif self.mode == "video":
                 w, h = self._video_size()
                 self.source_var.set(tr('{0}  ·  Startbild des Videos ({1} × {2})  ·  zum Vergrößern anklicken',
@@ -1408,16 +1457,33 @@ class ImageMode:
             lambda d, t, img, stage: self.app.ui(self._on_video_progress, d, t, img, stage), start_image=start)
         images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
         tmp = images.TEMP_DIR / f"video-{os.getpid()}-{next(self._counter)}.webm"
+        fps, frames, seconds = int(meta["fps"]), int(meta["frames"]), round(time.time() - t0, 1)
+        info = {"prompt": job["prompt"], "width": job["width"], "height": job["height"], "model": key, "seed": job["seed"]}
         try:
             tmp.write_bytes(clip)
-            poster = videos.poster(tmp)
+            base = job.get("extend")
+            if base:  # Verlängern: das Video davor plus den neuen Teil, sein erstes Bild bleibt das der Galerie
+                before = self.gallery.video_path(base)
+                if not before:
+                    raise RuntimeError(tr('Die Videodatei fehlt.'))
+                joined = tmp.with_name(tmp.stem + "-ganz.webm")
+                try:
+                    videos.join([before, tmp], joined)
+                    clip = joined.read_bytes()
+                finally:
+                    joined.unlink(missing_ok=True)
+                poster = self.gallery.path(base).read_bytes()
+                frames += int(base.get("frames") or 0)
+                seconds += float(base.get("seconds") or 0)
+                info.update(prompt=base.get("prompt") or job["prompt"],
+                            parts=base.get("parts", [base.get("prompt") or ""]) + [job["prompt"]],
+                            extended=base["file"])
+            else:
+                poster = videos.poster(tmp)
         finally:
             tmp.unlink(missing_ok=True)
-        fps, frames = int(meta["fps"]), int(meta["frames"])
-        info = {"prompt": job["prompt"], "width": job["width"], "height": job["height"], "model": key,
-                "seconds": round(time.time() - t0, 1), "seed": job["seed"], "fps": fps, "frames": frames,
-                "duration": round(frames / max(1, fps), 1)}
-        if job.get("source"):
+        info.update(seconds=round(seconds, 1), fps=fps, frames=frames, duration=round(frames / max(1, fps), 1))
+        if job.get("source") and not job.get("extend"):
             info["source"] = job["source"]["path"].name
         return self.gallery.add_video(poster, clip, info)
 
@@ -1592,7 +1658,7 @@ class ImageMode:
             self.app.cfg["video_format"] = self._video_format()
         job = {"video": True, "prompt": prompt, "width": width, "height": height,
                "frames": sdcpp.video_frames(seconds, key), "seed": random.randint(0, 2 ** 31 - 1),
-               "source": dict(self.source) if self.source else None}
+               "source": dict(self.source) if self.source else None, "extend": self.extend}
         self._run(key, job)
 
     def _on_video_progress(self, done: int, total: int, preview: bytes | None, stage: str):
@@ -1758,10 +1824,16 @@ class ImageMode:
             return
         if video:
             self.app.notify_done(tr('Video fertig'), job["prompt"], started)
+            if job.get("extend"):  # das Startbild war das letzte Bild – für den nächsten Teil wieder „Verlängern“
+                self.clear_source()
             self.refresh_list(select=items[0]["file"])
             self.show_image(items[0])
-            self._set_status(tr('Fertig nach {0} – das Video steht in der Galerie. Ein Klick ins Video hält es an.',
-                                clock(items[0].get("seconds") or 0)))
+            if job.get("extend"):
+                self._set_status(tr('Verlängert auf {0} s – steht als neues Video in der Galerie (das kürzere bleibt). '
+                                    '„Verlängern“ hängt noch einen Teil an.', length_text(items[0].get("duration"))))
+            else:
+                self._set_status(tr('Fertig nach {0} – das Video steht in der Galerie. Ein Klick ins Video hält es '
+                                    'an.', clock(items[0].get("seconds") or 0)))
             return
         self.app.notify_done(tr('Bild fertig') if len(items) == 1 else tr('{0} Bilder fertig', len(items)),
                              job["prompt"], started)
@@ -2382,6 +2454,8 @@ class ImageMode:
             return
         if self.shown is item:
             self._end_clip()  # unter Windows ist eine Datei, die ffmpeg gerade liest, nicht verschiebbar
+        if self.extend and self.extend.get("file") == item["file"]:
+            self.clear_source()  # das Video, das verlängert werden sollte, ist weg
         try:
             self.gallery.remove(item)
         except OSError as e:

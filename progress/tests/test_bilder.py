@@ -602,6 +602,53 @@ class Videos(unittest.TestCase):
         self.assertEqual(videos.fit(1280, 704, 640, 640), (640, 352))
         self.assertEqual(videos.fit(704, 1280, 1000, 640), (352, 640))
         self.assertEqual(videos.fit(1280, 704, 4000, 4000), (1280, 704))  # nie größer als das Video
+        self.assertEqual(videos.fit(1280, 704, 1280, 704, frames=121), (1280, 704))  # kurz: volle Größe
+        w, h = videos.fit(1280, 704, 1280, 704, frames=1200)  # lang (50 s): kleiner, damit der Speicher reicht
+        self.assertLessEqual(3 * w * h * 1200, videos.PLAY_BYTES * 1.01)
+        self.assertAlmostEqual(w / h, 1280 / 704, delta=0.02)
+
+    def test_length_text(self):
+        with mock.patch.object(bilder, "get_language", return_value="de"):
+            self.assertEqual([bilder.length_text(x) for x in (2.08, 1.0, 5, None)], ["2,1", "1", "5", "?"])
+        with mock.patch.object(bilder, "get_language", return_value="en"):
+            self.assertEqual(bilder.length_text(2.1), "2.1")
+
+    def test_join_copies_and_falls_back_to_encoding(self):
+        import videos
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            parts, target = [d / "eins.webm", d / "Alex's zwei.webm"], d / "ganz.webm"
+            calls = []
+
+            def run(args, timeout, stop=None):
+                listing = Path(args[args.index("-i") + 1])
+                calls.append((args, listing.read_text(encoding="utf-8")))
+                if "copy" in args and len(calls) == 1 and fail_copy:
+                    raise RuntimeError("ffmpeg: Non-monotonic DTS")
+                target.write_bytes(b"video")
+                return b""
+
+            with mock.patch.object(videos, "_ffmpeg", return_value=Path("ffmpeg")), \
+                    mock.patch.object(videos, "_run", side_effect=run):
+                fail_copy = False
+                videos.join(parts, target)
+                self.assertEqual(len(calls), 1)
+                args, listing = calls[0]
+                self.assertEqual(args[args.index("-c") + 1], "copy")  # ohne neu zu kodieren
+                self.assertEqual(listing.splitlines(), [f"file '{parts[0].resolve().as_posix()}'",
+                                                        f"file '{(d / 'Alex').resolve().as_posix()}'\\''s zwei.webm'"])
+                self.assertFalse(target.with_suffix(".txt").exists())  # Liste aufgeräumt
+                calls.clear()
+                target.unlink()
+                fail_copy = True
+                videos.join(parts, target)
+                self.assertEqual(len(calls), 2)
+                self.assertIn("libvpx", calls[1][0])
+            with mock.patch.object(videos, "_ffmpeg", return_value=Path("ffmpeg")), \
+                    mock.patch.object(videos, "_run", return_value=b""):
+                target.unlink()
+                with self.assertRaises(RuntimeError):  # ffmpeg ohne Ergebnis
+                    videos.join(parts, target)
 
 
 # ---------------------------------------------------------------- Galerie

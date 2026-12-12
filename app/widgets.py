@@ -260,11 +260,21 @@ class ModeSwitch(tk.Canvas):
             inset = 3 * s
             rounded(self, self._cache, x, inset, pw, h - 2 * inset, round(7 * s), c["pill"], c["track"],
                     outline=c["border"])
+        y = self._text_y(h)
         for key, x, sw in self._segments():
             label = dict(self.items)[key]
             on = key == self.value
             color = c["fg"] if on or key == self.hover else mix_hex(c["muted"], c["fg"], 0.15)
-            self.create_text(x + sw / 2, h / 2, text=label, fill=color, font=self.font)
+            self.create_text(x + sw / 2, y, text=label, fill=color, font=self.font)
+
+    def _text_y(self, h: float) -> float:
+        """Senkrechte Mitte der Beschriftungen. Tk mittelt über die ganze Zeilenhöhe – samt Platz für Unterlängen
+        (g, p) und Akzente –, die Beschriftungen haben aber keine Unterlängen: sie standen gut einen Pixel zu tief.
+        Mittig steht jetzt die Höhe der Großbuchstaben (etwa 0,7 der Schriftgröße) über der Grundlinie."""
+        m = self.font.metrics()
+        size = self.font.actual("size")
+        em = -size if size < 0 else self.winfo_fpixels(f"{size}p")  # negativ = Pixel, sonst Punkte
+        return h / 2 - (m["ascent"] - m["descent"] - 0.7 * em) / 2
 
     # ------------------------------------------------------------ Maus
 

@@ -1398,4 +1398,11 @@ ENGLISH = {
     'ffmpeg fehlt – bitte unter Einstellungen → Medien die Engine herunterladen.': 'ffmpeg is missing – please download the engine under Settings → Media.',
     'ffmpeg: {0}': 'ffmpeg: {0}',
     'ffmpeg hat zu lange gebraucht.': 'ffmpeg took too long.',
+    'Verlängern': 'Extend',
+    'Hole das letzte Bild des Videos …': 'Getting the last frame of the video …',
+    '{0} Teile': '{0} parts',
+    'Verlängert auf {0} s – steht als neues Video in der Galerie (das kürzere bleibt). „Verlängern“ hängt noch einen Teil an.': 'Extended to {0} s – saved as a new video in the gallery (the shorter one stays). “Extend” adds another part.',
+    'Verlängert „{0}“ ({1} s) – geht vom letzten Bild aus weiter  ·  zum Vergrößern anklicken': 'Extends “{0}” ({1} s) – continues from the last frame  ·  click to enlarge',
+    'Das letzte Bild des Videos ließ sich nicht holen.': 'Could not get the last frame of the video.',
+    'Die Videos ließen sich nicht zusammenfügen.': 'The videos could not be joined.',
 }

@@ -18,3 +18,4 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 - 12.12.2026: Bereich „Bilder“ heißt jetzt „Medien“ – mit den Abschnitten Bilder, Videos und 3D.
 - 12.12.2026: Videos erstellen (Wan2.2 TI2V-5B) aus einer Beschreibung oder einem Startbild; sie laufen direkt
   in der Vorschau und stehen in der gemeinsamen Galerie.
+- 12.12.2026: Videos verlängern – der nächste Teil geht vom letzten Bild aus weiter und wird angehängt.

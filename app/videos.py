@@ -12,7 +12,8 @@ from pathlib import Path
 import hoerbuch
 import plattform
 
-MAX_FRAMES = 600        # so viele Bilder werden höchstens zum Abspielen geladen (25 s bei 24 Bildern je Sekunde)
+MAX_FRAMES = 1440       # so viele Bilder werden höchstens zum Abspielen geladen (60 s bei 24 Bildern je Sekunde)
+PLAY_BYTES = 600 * 2 ** 20  # … und zusammen höchstens so groß: lange Videos laufen in der Vorschau dafür kleiner
 
 
 def find_ffmpeg() -> Path | None:
@@ -59,6 +60,36 @@ def poster(video: Path) -> bytes:
                  "-f", "image2pipe", "-vcodec", "png", "-"], timeout=60)
 
 
+def last_frame(video: Path, target: Path) -> Path:
+    """Letztes Bild des Videos als PNG nach target – Startbild für „Verlängern“. ffmpeg springt dafür kurz vors Ende
+    und überschreibt target mit jedem Bild (-update 1): stehen bleibt das letzte."""
+    _run([str(_ffmpeg()), "-hide_banner", "-loglevel", "error", "-y", "-sseof", "-1", "-i", str(video), "-an",
+          "-update", "1", "-vcodec", "png", str(target)], timeout=120)
+    if not target.is_file():
+        raise RuntimeError(tr('Das letzte Bild des Videos ließ sich nicht holen.'))
+    return target
+
+
+def join(parts: list[Path], target: Path):
+    """Videos (gleiche Größe und Bildrate, z. B. ein Video und seine Verlängerung) zu einem: ohne neu zu kodieren –
+    kein Qualitätsverlust. Die Verlängerung beginnt mit dem letzten Bild davor; das steht an der Nahtstelle so ein
+    Bild lang (1/24 s) doppelt. Geht das nicht (andere Kodierung), wird einmal neu kodiert (VP8, hohe Qualität)."""
+    listing = target.with_suffix(".txt")
+    quote = lambda p: p.resolve().as_posix().replace("'", "'\\''")  # noqa: E731 – Apostroph im Pfad
+    listing.write_text("".join(f"file '{quote(p)}'\n" for p in parts), encoding="utf-8")
+    base = [str(_ffmpeg()), "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+            "-i", str(listing), "-an"]
+    try:
+        try:
+            _run(base + ["-c", "copy", str(target)], timeout=300)
+        except RuntimeError:
+            _run(base + ["-c:v", "libvpx", "-b:v", "40M", "-crf", "4", "-quality", "good", str(target)], timeout=1800)
+    finally:
+        listing.unlink(missing_ok=True)
+    if not target.is_file() or not target.stat().st_size:
+        raise RuntimeError(tr('Die Videos ließen sich nicht zusammenfügen.'))
+
+
 def parse_ppm(data: bytes, limit: int = MAX_FRAMES) -> list[bytes]:
     """Hintereinander stehende PPM-Bilder (P6, wie ffmpeg sie mit -f image2pipe -vcodec ppm schreibt) trennen – jedes
     bleibt ein vollständiges PPM, das Tk direkt annimmt."""
@@ -96,7 +127,10 @@ def frames(video: Path, width: int, height: int, stop: threading.Event | None = 
     return parse_ppm(out)
 
 
-def fit(width: int, height: int, box_w: int, box_h: int) -> tuple[int, int]:
-    """Größe des Videos in der Fläche box_w × box_h (Seitenverhältnis bleibt, nie größer als das Video)."""
+def fit(width: int, height: int, box_w: int, box_h: int, frames: int = 0) -> tuple[int, int]:
+    """Größe des Videos in der Fläche box_w × box_h (Seitenverhältnis bleibt, nie größer als das Video). Mit frames
+    (Bildzahl) so klein, dass alle Bilder zusammen höchstens PLAY_BYTES belegen."""
     f = min(box_w / max(1, width), box_h / max(1, height), 1.0)
+    if frames:
+        f = min(f, (PLAY_BYTES / (3 * min(frames, MAX_FRAMES) * max(1, width * height))) ** 0.5)
     return max(2, round(width * f)), max(2, round(height * f))

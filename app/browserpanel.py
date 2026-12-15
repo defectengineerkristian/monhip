@@ -1,6 +1,5 @@
-"""Seitenleiste „Browser“ rechts im Chat (siehe browser.py): Kopfzeile mit Zurück/Vor/Neu laden/Adresse, darunter
-der eingebettete Browser. Wartet das Modell auf den Nutzer (Anmeldung, Captcha), steht oben ein Hinweis mit „Fertig –
-weiter“. BrowserTools ist die Seite für das Modell (agent.Agent, im Hintergrund-Thread)."""
+"""Seitenleiste „Browser“ rechts im Chat: Kopfzeile mit Zurück/Vor/Neu laden/Adresse, darunter der Browser. Wartet
+das Modell auf den Nutzer (Anmeldung, Captcha), steht oben „Fertig – weiter“. BrowserTools: die Seite des Modells."""
 
 from i18n import tr
 
@@ -15,8 +14,8 @@ import icons
 import plattform
 from themes import FAMILY
 
-WIDTH_SHARE = 0.5    # höchstens dieser Anteil am Fenster, wenn der Browser aufgeht – der Chat behält dabei seine
-MIN_WIDTH, MAX_WIDTH = 420, 980  # Kopfzeile ganz (main_need); so schmal bzw. breit höchstens (Pixel bei 100 %)
+WIDTH_SHARE = 0.5  # höchstens dieser Anteil am Fenster; der Chat behält seine Kopfzeile ganz (main_need)
+MIN_WIDTH, MAX_WIDTH = 420, 980  # Breite höchstens bzw. mindestens (Pixel bei 100 %)
 
 
 class BrowserPanel:
@@ -217,8 +216,8 @@ class BrowserPanel:
 
 
 class BrowserTools:
-    """Der Browser für das Modell (agent.Agent – läuft im Hintergrund-Thread): öffnen, lesen, klicken, eingeben,
-    den Nutzer etwas im Browser erledigen lassen."""
+    """Der Browser für das Modell (Hintergrund-Thread): öffnen, lesen, klicken, eingeben, den Nutzer etwas erledigen
+    lassen."""
 
     def __init__(self, panel: BrowserPanel):
         self.panel = panel
@@ -281,8 +280,7 @@ class BrowserTools:
         return "Eingegeben." + ("\n\n" + self.read() if enter else "")
 
     def ask_user(self, message: str, stop: threading.Event | None = None) -> str:
-        """Zeigt den Hinweis im Browser und wartet, bis der Nutzer „Fertig – weiter“ oder „Abbrechen“ drückt
-        (oder die Antwort gestoppt wird)."""
+        """Hinweis zeigen und warten, bis der Nutzer „Fertig – weiter“ oder „Abbrechen“ drückt (oder gestoppt wird)."""
         self._ensure()
         answer = threading.Event()
         self.app.ui(self.panel.ask, str(message).strip() or tr('Bitte im Browser weitermachen.'), answer)

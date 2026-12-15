@@ -1,11 +1,7 @@
-"""PDF aus Markdown erzeugen (Werkzeug create_pdf) – in reinem Python, ohne Word.
-
-Schriften von Windows (Segoe UI, Consolas; fehlende Zeichen aus Segoe UI Symbol), unter Linux Noto Sans, Liberation
-oder DejaVu (fehlende Zeichen aus DejaVu Sans), werden eingebettet, aber nur mit
-den benutzten Zeichen (Teilmenge): volle Unicode-Unterstützung bei kleinen Dateien. Ablauf: TrueType lesen (_Font)
-→ Markdown in Blöcke (wie office.write_docx) → Zeilen nach echten Zeichenbreiten umbrechen (_Doc) → Seiten →
-PDF-Objekte (Type0/CIDFontType2 mit Identity-H, ToUnicode – Text lässt sich kopieren und durchsuchen).
-"""
+"""PDF aus Markdown erzeugen (Werkzeug create_pdf) – reines Python. Systemschriften (Windows Segoe UI/Consolas,
+Linux Noto/Liberation/DejaVu) werden als Teilmenge eingebettet. Ablauf: TrueType lesen (_Font) → Markdown in Blöcke
+→ Zeilen nach echten Zeichenbreiten (_Doc) → Seiten → PDF-Objekte (Type0/CIDFontType2, ToUnicode – Text bleibt
+kopierbar)."""
 
 import hashlib
 import math
@@ -19,7 +15,7 @@ from pathlib import Path
 import plattform
 from markdown_lite import ListLevels, alignment, classify, closes_fence, inline, is_separator_row, plain, split_row
 
-FACES = {  # Schnitt → Dateien (erste vorhandene gewinnt; plattform.font_file sucht sie)
+FACES = {  # Schnitt → Dateien (erste vorhandene gewinnt)
     "regular": ("segoeui.ttf", "arial.ttf"), "bold": ("segoeuib.ttf", "arialbd.ttf"),
     "italic": ("segoeuii.ttf", "ariali.ttf"), "bolditalic": ("segoeuiz.ttf", "arialbi.ttf"),
     "mono": ("consola.ttf", "cour.ttf"), "symbol": ("seguisym.ttf",),
@@ -136,8 +132,8 @@ class _Font:
         return round(self.advances[gid] * 1000 / self.upem) if gid < len(self.advances) else 0
 
     def subset(self) -> bytes:
-        """Schriftdatei nur mit den benutzten Glyphen (samt Bestandteilen zusammengesetzter): die übrigen bleiben als
-        leere Einträge stehen, so gelten die Glyph-Nummern unverändert (CIDToGIDMap /Identity)."""
+        """Schriftdatei nur mit den benutzten Glyphen; die übrigen bleiben als leere Einträge, damit die Nummern gelten
+        (CIDToGIDMap /Identity)."""
         loca_raw = self._t("loca")
         loca = (struct.unpack(f">{self.glyphs + 1}I", loca_raw[:4 * (self.glyphs + 1)]) if self.long_loca else
                 [2 * v for v in struct.unpack(f">{self.glyphs + 1}H", loca_raw[:2 * (self.glyphs + 1)])])
@@ -340,8 +336,9 @@ class _Doc:
 
     def paragraph(self, runs: list[dict], x: float, width: float, before=0.0, after=0.0, bar=None, keep=0.0,
                   align="left", first=None) -> None:
-        """Absatz setzen; bar: senkrechte Linie links (Zitat); keep: so viel Platz muss danach noch sein (Überschrift);
-        first: (Text, Schnitt, Größe, Farbe) vor der ersten Zeile – Aufzählungszeichen/Nummer links von x."""
+        """Absatz setzen; bar: Linie links (Zitat); keep: so viel Platz muss danach bleiben (Überschrift); first:
+        (Text,
+        Schnitt, Größe, Farbe) vor der ersten Zeile – Aufzählungszeichen links von x."""
         size = max((r["size"] for r in runs), default=BODY)
         lh = size * LEAD
         lines = self.wrap(runs, width)

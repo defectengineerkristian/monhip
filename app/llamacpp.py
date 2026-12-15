@@ -1,7 +1,6 @@
-"""Eigener llama.cpp (unabhängig von LM Studio): installierte Versionen in server/ finden, Grafikkarte
-erkennen, passende llama-server-Version von github.com/ggml-org/llama.cpp laden – unter Windows die Zip-Dateien
-„bin-win-…“, unter Linux die tar.gz-Dateien „bin-ubuntu-…“ (laufen auch auf anderen aktuellen Distributionen), unter
-macOS „bin-macos-…“ (rechnet auf Apple-Prozessoren über Metal auf der Grafik)."""
+"""Eigener llama.cpp: installierte Versionen in server/ finden, Grafikkarte erkennen und die passende
+llama-server-Version von GitHub laden (Windows: Zip „bin-win-…“, Linux: tar.gz „bin-ubuntu-…“, macOS: „bin-macos-…“
+mit Metal)."""
 
 from i18n import tr
 
@@ -16,7 +15,7 @@ import plattform
 
 SERVER_DIR = plattform.DATA_DIR / "server"
 RELEASES_URL = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
-# Ordnername = Name der Zip- bzw. tar.gz-Datei (Linux-CPU und macOS ohne Art im Namen: dort ergänzt, siehe _folder)
+# Ordnername = Name der Download-Datei (Linux-CPU und macOS: Art ergänzt, siehe _folder)
 _FOLDER_RE = re.compile(r"llama-b(\d+)-bin-(?:win|ubuntu|macos)-(.+)-(?:x64|arm64)$")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SERVER_EXE = plattform.exe("llama-server")
@@ -29,8 +28,8 @@ _kind_label = engines.kind_label  # „cuda-13.4“ → „CUDA 13.4“
 
 
 def find_llama_servers() -> list[dict]:
-    """Alle server/*/llama-server(.exe) – CUDA > ROCm > Vulkan > Sonstige > CPU, neueste zuerst. Unter Linux
-    zuletzt auch ein installierter llama-server aus dem PATH (Paketverwaltung, selbst gebaut)."""
+    """Alle server/*/llama-server(.exe): CUDA > ROCm > Vulkan > Sonstige > CPU, neueste zuerst; unter Linux zuletzt
+    einer aus dem PATH."""
     found = []
     for exe in SERVER_DIR.glob(f"*/{SERVER_EXE}") if SERVER_DIR.is_dir() else []:
         folder = exe.parent.name
@@ -107,8 +106,7 @@ def detect_gpu() -> tuple[str, str, tuple[int, int] | None]:
 
 def _pick_assets(release: dict, vendor: str, cuda: tuple[int, int] | None,
                  linux: bool = not plattform.WINDOWS, mac: bool = plattform.MAC) -> tuple[str, list[dict]]:
-    """CUDA (höchste vom Treiber unterstützte, dazu die cudart-Datei), sonst Vulkan, sonst CPU. macOS: die eine
-    Fassung für den Prozessor (Apple: Metal, Intel: Prozessor) – als tar.gz, ältere Releases als zip."""
+    """CUDA (höchste vom Treiber unterstützte, samt cudart), sonst Vulkan, sonst CPU; macOS: Metal bzw. CPU."""
     arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
     tag = release["tag_name"]
     assets = {a["name"]: a for a in release.get("assets", [])}
@@ -139,8 +137,7 @@ def _pick_assets(release: dict, vendor: str, cuda: tuple[int, int] | None,
 
 
 def plan() -> dict:
-    """Neuestes passendes Release (Netzwerk – im Thread aufrufen): tag, kind, gpu, assets, size, target,
-    installed. Die fertigen Builds heißen „b12345“ und sind auf GitHub als Vorabversion markiert."""
+    """Neuestes passendes Release (Netzwerk, im Thread aufrufen) → tag, kind, gpu, assets, size, target, installed."""
     vendor, gpu, cuda = detect_gpu()
     for rel in downloads.get_json(RELEASES_URL):
         if rel.get("draft") or not re.fullmatch(r"b\d+", rel.get("tag_name", "")):
@@ -161,9 +158,8 @@ def plan() -> dict:
 
 
 def _folder(asset_name: str) -> str:
-    """Ordner in server/ für eine Download-Datei: ihr Name ohne Endung; „llama-b1-bin-ubuntu-x64“ (Linux-CPU) wird zu
-    „llama-b1-bin-ubuntu-cpu-x64“, damit _FOLDER_RE die Art erkennt wie bei Windows („bin-win-cpu-x64“). macOS:
-    „bin-macos-arm64“ → „bin-macos-metal-arm64“, „bin-macos-x64“ → „bin-macos-cpu-x64“."""
+    """Ordner für eine Download-Datei: Name ohne Endung, bei Linux-CPU und macOS um die Art ergänzt (wie unter
+    Windows), damit _FOLDER_RE sie erkennt."""
     name = asset_name.removesuffix(".zip").removesuffix(".tar.gz")
     name = re.sub(r"-bin-macos-arm64$", "-bin-macos-metal-arm64", name)
     name = re.sub(r"-bin-macos-x64$", "-bin-macos-cpu-x64", name)

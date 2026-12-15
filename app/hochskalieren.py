@@ -1,10 +1,6 @@
-"""Bilder hochskalieren mit Real-ESRGAN (github.com/xinntao/Real-ESRGAN, BSD-3-Clause) über sd-cli von
-stable-diffusion.cpp (-M upscale) – dieselbe Bild-Engine wie beim Erzeugen, nur das Programm daneben statt sd-server.
-Die Modelle (.pth, je eines für Fotos und für Illustrationen) kommen von GitHub nach modelle/bild/Real-ESRGAN/.
-
-Real-ESRGAN vergrößert immer 4×; „2×“ ist 4× und danach sauber verkleinert (images.fit) – schärfer als nur 2× zu
-strecken. Gerechnet wird in Kacheln auf der Grafikkarte (etwa 1 GB Grafikspeicher, ein Bild mit 1024 Pixeln in
-etwa 20 s); reicht der Speicher nicht, geht es über den Prozessor (deutlich langsamer)."""
+"""Bilder hochskalieren mit Real-ESRGAN (BSD-3-Clause) über sd-cli von stable-diffusion.cpp (-M upscale); Modelle
+nach modelle/bild/Real-ESRGAN/. Immer 4×; „2×“ ist 4× und danach sauber verkleinert. Rechnet in Kacheln auf der
+Grafikkarte (~1 GB), sonst über den Prozessor."""
 
 from i18n import tr
 
@@ -26,7 +22,7 @@ from backend import _end_with_app, library_dirs
 
 MODEL_DIR = sdcpp.MODEL_DIR / "Real-ESRGAN"
 CLI_NAMES = ("sd-cli", "sd")   # neuere Releases: sd-cli, ältere: sd
-NEED_MIB = 1500                # Grafikspeicher fürs Rechnen in Kacheln (gemessen etwa 1 GB) samt Reserve
+NEED_MIB = 1500  # Grafikspeicher fürs Rechnen in Kacheln (~1 GB) samt Reserve
 TILE = 128
 FACTORS = (2, 4)
 UPSCALERS = {  # Schlüssel → Name (Auswahl oben), Datei, Download, Größe in MB, SHA-256
@@ -88,8 +84,7 @@ def result_size(width: int, height: int, factor: int) -> tuple[int, int]:
 
 
 def plan(name: str) -> dict:
-    """Was fehlt (Netzwerk – im Thread): ggf. die Bild-Engine (wie sdcpp.plan, aber ohne Bildmodell) und das
-    Hochskalier-Modell. Aufbau wie sdcpp.plan, damit sdcpp.install es laden kann."""
+    """Was fehlt (Netzwerk, im Thread): ggf. die Bild-Engine und das Hochskalier-Modell – aufgebaut wie sdcpp.plan."""
     up = UPSCALERS[key(name)]
     if find_cli():
         p = {"tag": "", "kind": "", "gpu": "", "target": None, "program": [], "runtime": None}
@@ -130,7 +125,7 @@ def _run(args: list[str], exe: Path, stop: threading.Event, on_progress, log) ->
     _end_with_app(proc)
     tail: list[str] = []
 
-    def pump():  # der Fortschrittsbalken kommt ohne Zeilenumbruch – daher in Stücken lesen
+    def pump():  # der Fortschrittsbalken kommt ohne Zeilenumbruch – in Stücken lesen
         rest, loaded = b"", False
         while chunk := proc.stdout.read1(4096):
             window = rest[-40:] + chunk  # ein Satz über die Grenze zweier Stücke
@@ -165,8 +160,8 @@ def _run(args: list[str], exe: Path, stop: threading.Event, on_progress, log) ->
 
 def upscale(name: str, source: Path, out: Path, factor: int, stop: threading.Event, on_progress=None, log=None,
             on_cpu=None) -> tuple[int, int]:
-    """source (PNG) → out (PNG), factor 2 oder 4. Blockiert (im Thread aufrufen). Klappt es auf der Grafikkarte
-    nicht (z. B. Speicher voll), noch einmal über den Prozessor – on_cpu() meldet das vorher. → (Breite, Höhe)."""
+    """source (PNG) → out (PNG), factor 2 oder 4. Blockiert. Scheitert die Grafikkarte, noch einmal über den Prozessor
+    (on_cpu() meldet das). → (Breite, Höhe)"""
     exe = find_cli()
     model = model_path(name)
     if not exe or not model.is_file():

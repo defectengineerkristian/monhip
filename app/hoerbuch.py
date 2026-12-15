@@ -1,18 +1,8 @@
-"""Hörbücher erzeugen: Qwen3-TTS (Apache-2.0) über audio.cpp (github.com/0xShug0/audio.cpp, Apache-2.0), MP3 mit
-ffmpeg – Werkzeug hoerbuch_erstellen. Den Text liefert hoerbuchtext.py.
-
-Einrichtung (plan/install, Einstellungen → Sprache): audio.cpp nach server/audiocpp-b<build>-<art>/ – unter Windows
-mit CUDA, unter Linux mit Vulkan (sonst Prozessor, für ganze Bücher zu langsam). Den CUDA-Fassungen fehlen Laufzeit-
-Bibliotheken: cudart und cuBLAS kommen von einem llama.cpp derselben CUDA-Hauptversion (liegt bei NVIDIA-Karten schon
-da), cuFFT lädt Monhip offiziell von NVIDIA (redistrib-JSON mit Prüfsumme). Das Sprachmodell (je Stimme „VoiceDesign“
-= Stimme nach Beschreibung oder „CustomVoice“ = feste Sprecher, je 2,8 GB) nach modelle/stimmen/Qwen3-TTS/, ffmpeg
-(LGPL, mit libmp3lame) nach server/ffmpeg-b<version>-lgpl/ bzw. aus dem PATH.
-
-Erzeugen (render): je Kapitel ein Aufruf von audiocpp_cli mit --batch-text-dir – das Modell lädt einmal je Kapitel,
-jeder Abschnitt (einige Absätze) wird eine WAV-Datei, danach baut ffmpeg daraus mit kurzen Pausen eine MP3 mit
-Titel, Album und Tracknummer. Fertige Kapitel bleiben liegen: Nach einem Abbruch geht es beim nächsten Mal mit dem
-ersten fehlenden Kapitel weiter. Gemessen (RTX 5060 Ti): etwa 5-mal schneller als gesprochen, rund 3,5 GB
-Grafikspeicher – ein 10-Stunden-Buch dauert gut 2 Stunden."""
+"""Hörbücher: Qwen3-TTS über audio.cpp (beide Apache-2.0), MP3 mit ffmpeg; den Text liefert hoerbuchtext.py.
+Einrichtung: audio.cpp nach server/audiocpp-b<build>-<art>/ (Windows CUDA, Linux Vulkan); fehlende CUDA-Bibliotheken
+kommen aus llama.cpp bzw. von NVIDIA (mit Prüfsumme), Stimmen nach modelle/stimmen/Qwen3-TTS/, ffmpeg (LGPL) nach
+server/ffmpeg-…/ bzw. aus dem PATH. Erzeugen: je Kapitel ein audiocpp_cli-Aufruf, die WAVs baut ffmpeg zur MP3;
+fertige Kapitel bleiben, nach Abbruch geht es beim nächsten weiter."""
 
 from i18n import tr
 
@@ -49,9 +39,9 @@ FFMPEG_EXE = plattform.exe("ffmpeg")
 _FOLDER_RE = re.compile(r"audiocpp-b(\d+)-(.+)$")     # server/audiocpp-b905-cuda13.3
 _FFMPEG_RE = re.compile(r"ffmpeg-b(\d+)-(.+)$")       # server/ffmpeg-b900-lgpl
 NEED_MIB = 4500              # Grafikspeicher fürs Sprachmodell (gemessen gut 3,5 GB) samt Reserve
-SEGMENT_CHARS = 1500         # so viel Text je Abschnitt (eine WAV-Datei, Fortschritt in diesen Schritten)
+SEGMENT_CHARS = 1500  # Text je Abschnitt (eine WAV-Datei, Fortschritt in diesen Schritten)
 PAUSE_SECONDS = 0.6          # Pause zwischen Abschnitten
-SEED = 42                    # gleicher Startwert für alle Abschnitte: die Stimme bleibt möglichst gleich
+SEED = 42  # gleicher Startwert für alle Abschnitte – die Stimme bleibt gleich
 LICENSE = tr('Qwen3-TTS und audio.cpp: Apache-2.0 – die Hörbücher dürfen auch kommerziell genutzt werden.')
 
 MODELS = {  # Variante → Datei im Repository audio-cpp/audio.cpp-gguf, Größe, SHA-256
@@ -161,8 +151,7 @@ def _version(tag: str) -> int:
 
 
 def _pick(assets: dict, vendor: str, cuda) -> tuple[str, dict | None]:
-    """Passende Fassung von audio.cpp: Windows – CUDA (höchstens die vom Treiber unterstützte), sonst Prozessor;
-    Linux – Vulkan (NVIDIA, AMD, Intel), sonst Prozessor; macOS – Metal (Apple-Prozessor) bzw. Prozessor (Intel)."""
+    """Passende Fassung von audio.cpp: Windows CUDA, Linux Vulkan, macOS Metal (Intel: Prozessor); sonst Prozessor."""
     if plattform.MAC:
         apple = platform.machine().lower() == "arm64"
         ending = "macos-arm64-metal.tar.gz" if apple else "macos-x64-cpu.tar.gz"
@@ -189,7 +178,7 @@ def _pick(assets: dict, vendor: str, cuda) -> tuple[str, dict | None]:
 
 
 def _cuda_sources(major: int) -> tuple[list[Path], list[str]]:
-    """cudart/cuBLAS derselben CUDA-Hauptversion aus einem installierten llama.cpp → (gefundene Dateien, fehlende)."""
+    """cudart/cuBLAS derselben CUDA-Hauptversion aus llama.cpp → (gefundene, fehlende)."""
     found, missing = [], []
     for pattern in CUDA_DLLS:
         name = pattern.format(major)
@@ -206,9 +195,7 @@ def _nvidia_archive(major: int, component: str) -> tuple[str, str, int, str]:
 
 
 def plan(voice: str) -> dict:
-    """Was fürs Hörbuch fehlt (Netzwerk – im Thread): program = [(name, url, größe, sha)] von audio.cpp, nvidia =
-    [(name, url, größe, sha)] (cuFFT, ggf. cudart/cuBLAS), copy = Bibliotheken aus llama.cpp, ffmpeg = Archiv oder
-    None, weights = [(name, url, größe, ziel, sha)] des Sprachmodells, size = alles zusammen."""
+    """Was fürs Hörbuch fehlt (Netzwerk, im Thread): program, nvidia, copy, ffmpeg, weights, size."""
     voice = voice_key(voice)
     exe = find_cli()
     p = {"program": [], "nvidia": [], "copy": [], "ffmpeg": None, "ffmpeg_target": None, "target": None, "tag": "",
@@ -243,8 +230,8 @@ def plan(voice: str) -> dict:
 
 
 def install(p: dict, progress, cancel):
-    """Lädt, was plan() aufzählt: audio.cpp (ältere Fassungen derselben Art fliegen raus), die CUDA-Bibliotheken
-    dazu, ffmpeg und das Sprachmodell (über .part, mit Prüfsumme)."""
+    """Lädt, was plan() aufzählt: audio.cpp, CUDA-Bibliotheken, ffmpeg und das Sprachmodell (über .part, mit
+    Prüfsumme)."""
     total, done = p["size"], 0
     SERVER_DIR.mkdir(parents=True, exist_ok=True)
     if p["program"]:
@@ -266,8 +253,9 @@ def install(p: dict, progress, cancel):
 
 
 def ffmpeg_download() -> tuple[tuple, Path]:
-    """Neuestes ffmpeg (LGPL) auf GitHub (Netzwerk – im Thread): ((name, url, größe, sha), Zielordner). Braucht auch der
-    Bereich „Medien“ für Videos (Vorschaubild, Abspielen). Für macOS gibt es dort keine fertigen Pakete."""
+    """Neuestes ffmpeg (LGPL) von GitHub (Netzwerk, im Thread) → ((name, url, größe, sha), Zielordner). Auch für
+    Videos;
+    für macOS gibt es dort keine Pakete."""
     if plattform.MAC:
         raise RuntimeError(tr('ffmpeg fehlt – unter macOS bitte mit Homebrew installieren: brew install ffmpeg'))
     rel = downloads.get_json(FFMPEG_URL)
@@ -311,7 +299,7 @@ def _install_nvidia(url: str, sha: str, target: Path, progress, cancel, done: in
 
 
 def _keep_only(folder: Path, names: set[str]):
-    """Aus dem ffmpeg-Paket nur das Programm (und die Lizenz) behalten – ffplay, ffprobe und die Doku nicht."""
+    """Aus dem ffmpeg-Paket nur Programm und Lizenz behalten."""
     for f in folder.iterdir():
         if f.name not in names:
             shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
@@ -320,8 +308,7 @@ def _keep_only(folder: Path, names: set[str]):
 # ---------------------------------------------------------------- Erzeugen
 
 def segments(chapter: dict, max_chars: int = SEGMENT_CHARS) -> list[str]:
-    """Kapitel → Abschnitte für die Stimme: der Titel für sich, dann Absätze zu höchstens max_chars gebündelt (ein
-    überlanger Absatz wird an Satzenden geteilt)."""
+    """Kapitel → Abschnitte: Titel für sich, dann Absätze bis max_chars gebündelt (überlange an Satzenden geteilt)."""
     out = [chapter["title"].rstrip(".") + "."] if chapter.get("title") else []
     current = ""
     for p in chapter["paragraphs"]:
@@ -383,7 +370,7 @@ def _environment(exe: Path) -> dict:
 
 
 def voice_args(voice: str, language: str) -> list[str]:
-    """Aufruf-Teil für die Stimme: feste Sprecher (CustomVoice) bzw. Stimme nach Beschreibung (VoiceDesign)."""
+    """Aufruf-Teil: feste Sprecher (CustomVoice) bzw. Stimme nach Beschreibung (VoiceDesign)."""
     v = VOICES[voice_key(voice)]
     if v["variant"] == "customvoice":
         return ["--task", "tts", "--speaker", v["speaker"], "--instruct",
@@ -395,9 +382,8 @@ def voice_args(voice: str, language: str) -> list[str]:
 
 def render(book: dict, chosen: list[int], folder: Path, voice: str, language: str, stop: threading.Event,
            progress=None, log=None) -> dict:
-    """Die gewählten Kapitel als MP3 nach folder (blockiert – im Thread). progress(erledigte Zeichen, alle Zeichen,
-    Kapitelnummer, Titel). Schon vorhandene MP3s werden übersprungen. → {"files", "seconds", "skipped"}.
-    Abbruch: Cancelled (fertige Kapitel bleiben)."""
+    """Gewählte Kapitel als MP3 nach folder (blockiert). progress(erledigt, alle, Kapitel, Titel); vorhandene MP3s
+    werden übersprungen. → {"files", "seconds", "skipped"}; Abbruch: Cancelled."""
     exe, ffmpeg, model = find_cli(), find_ffmpeg(), model_path(voice)
     if not exe or not ffmpeg or not model.is_file():
         raise RuntimeError(tr('Die Hörbuch-Stimme ist noch nicht eingerichtet (Einstellungen → Sprache).'))
@@ -457,7 +443,7 @@ def _speak(exe: Path, model: Path, voice: str, language: str, src: Path, out: Pa
     _end_with_app(proc)
     tail: list[str] = []
 
-    def errors():  # stderr: CUDA-Meldungen usw. – nur die letzten Zeilen für eine Fehlermeldung
+    def errors():  # stderr: nur die letzten Zeilen für eine Fehlermeldung
         for raw in proc.stderr:
             line = raw.decode("utf-8", "replace").strip()
             if line and "warmup complete" not in line:
@@ -502,8 +488,7 @@ def _speak(exe: Path, model: Path, voice: str, language: str, src: Path, out: Pa
 
 def _encode(ffmpeg: Path, wavs: list[Path], silence: Path, target: Path, title: str, album: str, track: int,
             tracks: int, stop):
-    """WAVs mit Pausen dazwischen → MP3 (mono, 96 kbit/s) mit Titel, Album und Tracknummer – erst als .part, damit
-    ein Abbruch keine halbe Datei hinterlässt, die beim nächsten Mal als fertig gälte."""
+    """WAVs mit Pausen → MP3 (mono, 96 kbit/s) mit Titel, Album, Tracknummer – über .part (keine halben Dateien)."""
     listing = wavs[0].parent / "liste.txt"
     entries = []
     for n, w in enumerate(wavs):

@@ -1,6 +1,5 @@
-"""Erinnerungen des Modells (Werkzeuge set_reminder/cancel_reminder), gespeichert in erinnerungen.json.
-Die App fragt regelmäßig due() ab und meldet fällige per notify() als Windows-Benachrichtigung (Linux: notify-send).
-"""
+"""Erinnerungen des Modells (set_reminder/cancel_reminder) in erinnerungen.json; fällige meldet notify() als
+Benachrichtigung des Systems."""
 
 import json
 import re
@@ -16,7 +15,7 @@ from images import powershell
 FILE = plattform.DATA_DIR / "erinnerungen.json"
 _lock = threading.Lock()
 _FORMATS = ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%d.%m. %H:%M", "%H:%M")
-# AppID von Windows PowerShell: damit dürfen Benachrichtigungen ohne eigene App-Registrierung erscheinen
+# AppID von Windows PowerShell: Benachrichtigungen ohne eigene App-Registrierung
 _APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
 
 
@@ -113,9 +112,8 @@ def prompt_block() -> str:
 
 
 def notify(title: str, text: str, reminder: bool = True) -> bool:
-    """Windows-Benachrichtigung (unten rechts). reminder: mit Erinnerungston, bleibt stehen, bis man sie wegklickt –
-    sonst eine gewöhnliche, die nach ein paar Sekunden ins Info-Center wandert (z. B. „Antwort fertig“). Blockiert
-    ~1 s – im Thread aufrufen."""
+    """Windows-Benachrichtigung. reminder: mit Ton, bleibt bis zum Wegklicken – sonst eine gewöhnliche (z. B. „Antwort
+    fertig“). Blockiert ~1 s – im Thread aufrufen."""
     if plattform.MAC:
         return _notify_mac(title, text, reminder)
     if not plattform.WINDOWS:
@@ -137,8 +135,8 @@ $xml.LoadXml({plattform.ps_quote(xml)})
 
 
 def _notify_mac(title: str, text: str, reminder: bool = True) -> bool:
-    """macOS: Mitteilung über osascript (eingebaut); eine Erinnerung mit Ton. Titel und Text kommen als Argumente –
-    nie in den Skripttext, sonst könnte ein Anführungszeichen darin eigenen Code ausführen."""
+    """macOS: Mitteilung über osascript. Titel und Text gehen als Argumente, nie in den Skripttext (Anführungszeichen
+    könnten sonst Code ausführen)."""
     script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)"
               + (' sound name "Glass"' if reminder else ""), "end run"]
     try:
@@ -150,8 +148,7 @@ def _notify_mac(title: str, text: str, reminder: bool = True) -> bool:
 
 
 def _notify_linux(title: str, text: str, reminder: bool = True) -> bool:
-    """Benachrichtigung des Desktops über notify-send (libnotify); eine Erinnerung bleibt stehen, bis man sie
-    wegklickt, andere verschwinden nach der Zeit, die der Desktop vorsieht."""
+    """Linux: notify-send; eine Erinnerung bleibt bis zum Wegklicken."""
     exe = plattform.which("notify-send")
     if not exe:
         return False

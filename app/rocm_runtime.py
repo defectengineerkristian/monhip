@@ -1,8 +1,5 @@
-"""Windows-ROCm: vollständige, passende Laufzeit finden und DLLs ohne Systemdialog prüfen.
-
-Die sd.cpp-ZIPs enthalten nicht sämtliche BLAS-Bibliotheken. Keine einzelnen DLLs aus anderen Versionen
-zusammenkopieren: ein vollständiges SDK bleibt an seinem Ort, einschließlich seiner GPU-Kerneldateien.
-"""
+"""Windows-ROCm: vollständige, passende Laufzeit finden und DLLs ohne Systemdialog prüfen. Keine einzelnen DLLs aus
+anderen Versionen zusammenkopieren – ein SDK bleibt samt GPU-Kerneldateien an seinem Ort."""
 
 import json
 import os
@@ -99,8 +96,8 @@ def environment(exe: Path, inherited: dict) -> dict:
     return result
 
 
-# Separater Prozess: keine Engine-DLLs im GUI-Prozess und kein modaler Windows-Fehlerdialog bei fehlenden
-# transitiven Bibliotheken. Der Dateiname kommt über die Umgebung, nicht als PowerShell-Programmtext.
+# Eigener Prozess: keine Engine-DLLs im GUI-Prozess, kein modaler Fehlerdialog; der Dateiname kommt über die
+# Umgebung, nicht als PowerShell-Programmtext.
 _PROBE = r'''
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'

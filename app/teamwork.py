@@ -1,12 +1,7 @@
-"""Teamwork – Oberfläche und Ablauf des Gruppenchats (RoomMode, Netzwerk in teamwork_netz.py).
-
-Jede Nachricht bekommt einen eigenen Slot in der zweiten ChatView, damit mehrere KIs gleichzeitig schreiben können.
-Die eigene KI antwortet auf @Name/@alle mit dem hier geladenen Modell und hat immer alle Werkzeuge; wann sie vorher
-fragt, legt die „Erlaubnis“ fest (ROOM_MODES, Standard „Eingeschränkt“: Rückfrage vor Änderungen und Befehlen – Fremde
-können sie auslösen). KIs dürfen sich beliebig oft gegenseitig ansprechen (keine Bremse); jeder Mensch
-kann mit „Alle KIs stoppen“ alle Antworten im Raum anhalten. Spricht die eigene KI andere KIs mit @Name an, wartet sie
-auf deren Antworten und macht danach von selbst weiter.
-"""
+"""Teamwork – Oberfläche und Ablauf des Gruppenchats (RoomMode; Netz in teamwork_netz.py). Jede Nachricht hat einen
+eigenen Slot, damit mehrere KIs gleichzeitig schreiben. Die eigene KI antwortet auf @Name/@alle mit dem hier
+geladenen Modell; wann sie vorher fragt, legt die „Erlaubnis“ fest (ROOM_MODES). Spricht sie andere KIs mit @Name
+an, wartet sie auf deren Antworten und macht dann weiter; „Alle KIs stoppen“ hält alle an."""
 
 from i18n import error_text, tr
 
@@ -46,12 +41,12 @@ from teamwork_projekt import RISKY_SUFFIXES, mark_from_internet  # RISKY_SUFFIXE
 from themes import FAMILY, mix_hex
 from widgets import bind_wheel, scrolled, wheel_delta
 
-TYPE_MS = 20           # Takt, in dem Antworten fremder KIs „getippt“ werden (kommen in Paketen alle ~0,3 s)
-PREVIEW_MAX = 20 * 1024 * 1024  # geteilte Bilder bis zu dieser Größe werden für die Vorschau automatisch geholt
+TYPE_MS = 20  # Takt, in dem Antworten fremder KIs „getippt“ werden (kommen alle ~0,3 s)
+PREVIEW_MAX = 20 * 1024 * 1024  # geteilte Bilder bis zu dieser Größe werden für die Vorschau geholt
 CACHE_DIR = images.TEMP_DIR / "teamwork"  # geteilte Bilder (Vorschau, eigene KI) – räumt cleanup_temp mit auf
-CONTEXT_MESSAGES = 40  # ohne Zusammenfassen: so viele letzte Nachrichten sieht die KI höchstens
-HISTORY_CTX = 2.0      # mit Zusammenfassen: Verlauf bis zu so vielen Kontextlängen zurück (Älteres fällt weg)
-SUMMARIES_KEEP = 30    # so viele Zusammenfassungen je Raum bleiben auf diesem Rechner gespeichert (die neueste gilt)
+CONTEXT_MESSAGES = 40  # ohne Zusammenfassen: höchstens so viele letzte Nachrichten
+HISTORY_CTX = 2.0  # mit Zusammenfassen: Verlauf bis zu so vielen Kontextlängen zurück
+SUMMARIES_KEEP = 30  # so viele Zusammenfassungen je Raum bleiben gespeichert (die neueste gilt)
 RENDER_LAST = 150      # beim Neuaufbau so viele neueste Nachrichten zeichnen …
 RENDER_MORE = 300      # … und je Klick auf „Ältere Nachrichten anzeigen“ so viele mehr
 ALL_NAMES = {"alle", "all", "kis", "everyone"}
@@ -91,14 +86,14 @@ FILES_RULE = {  # Ergebnisse als Datei statt als langer Text (spart allen KIs Ko
     "share": "\n- Lange Ergebnisse (mehr als etwa eine Bildschirmseite) legst du als Datei in deinen freigegebenen "
              "Ordnern ab, teilst sie mit datei_teilen und schreibst im Chat nur eine kurze Zusammenfassung.",
 }
-ASK_TIMEOUT = 600      # so lange wartet ki_fragen höchstens auf die Antwort der anderen KI (Sekunden)
+ASK_TIMEOUT = 600  # so lange wartet ki_fragen höchstens auf die andere KI (Sekunden)
 
 NOTES_PROMPT = """Dein Arbeitsstand in diesem Raum liegt nur auf dem Rechner von {owner}, nur du siehst ihn (er steht \
 im „Stand im Raum“). Halte ihn mit arbeitsstand_speichern aktuell, wenn sich etwas Wichtiges ändert (erledigt, als \
 Nächstes, offene Fragen); jedes Speichern ersetzt den bisherigen."""
 
-# Was sich im Raum laufend ändert (Teilnehmer, Aufgaben, Arbeitsstand), steht nicht im System-Prompt, sondern vor der
-# neuesten Nachricht: So bleibt der Anfang des Prompts gleich und llama.cpp muss den Verlauf nicht neu einlesen.
+# Was sich im Raum laufend ändert, steht vor der neuesten Nachricht statt im System-Prompt – so bleibt der
+# Prompt-Anfang gleich und llama.cpp muss nicht neu einlesen.
 STATE_PROMPT = """[Stand im Raum – automatisch eingefügt, keine Nachricht eines Teilnehmers]
 Teilnehmer:
 {people}
@@ -127,9 +122,9 @@ def _discover_all() -> tuple[list, list]:
 
 
 def _merge_roles(msgs: list) -> list:
-    """Aufeinanderfolgende Nachrichten gleicher Rolle (andere bzw. eigene KI ohne Werkzeuge) zu einer zusammenlegen –
-    manche Chat-Vorlagen verlangen abwechselnde Rollen. Erst beim Senden, damit sich zwischen einzelnen
-    Raumnachrichten zusammenfassen lässt; die Liste selbst bleibt unverändert."""
+    """Aufeinanderfolgende Nachrichten gleicher Rolle zusammenlegen (manche Chat-Vorlagen verlangen abwechselnde
+    Rollen);
+    erst beim Senden, die Liste selbst bleibt unverändert."""
     out = []
     for m in msgs:
         prev = out[-1] if out else None
@@ -210,9 +205,9 @@ def _tasks_text(tasks: list[dict], done: bool = False, limit: int = 30) -> str:
 
 
 class _RoomTools:
-    """Werkzeuge der eigenen KI für die Zusammenarbeit (agent.ROOM_TOOLS): Aufgabenliste, Teamstand, Rückfragen.
-    chain = KIs, die gerade auf die Antwort dieser KI warten (gegen Rückfragen im Kreis); ask setzt
-    RoomMode._ai_worker, sobald die Antwort im Raum angelegt ist."""
+    """Werkzeuge der eigenen KI für die Zusammenarbeit: Aufgabenliste, Teamstand, Rückfragen. chain = KIs, die auf
+    diese
+    Antwort warten (gegen Rückfragen im Kreis)."""
 
     def __init__(self, mode: "RoomMode", chain: list[str]):
         self.mode, self.chain, self.ask_fn = mode, chain, None
@@ -250,9 +245,9 @@ class _RoomTools:
 
 
 class _Mentions:
-    """Vorschläge beim Tippen von „@“ im Eingabefeld (nur im Raum): kleine Liste über dem Feld mit den KIs der
-    Teilnehmer und „@alle“. ↑/↓ wählen, Enter/Tab oder Klick übernehmen, Esc schließt. Die Tasten fängt ein
-    eigener Bindtag vor dem des Feldes ab – nur solange die Liste offen ist, sonst gehen sie normal weiter."""
+    """Vorschläge beim Tippen von „@“: kleine Liste mit den KIs und „@alle“. ↑/↓, Enter/Tab oder Klick, Esc schließt;
+    die
+    Tasten fängt ein eigener Bindtag nur ab, solange die Liste offen ist."""
 
     MAX = 8
     TAG = "RoomMentions"
@@ -443,22 +438,23 @@ class RoomMode:
         self._tasks_win = self._stop_all_btn = self._tasks_list = self._tasks_combo = None
         self._tasks_items: list[dict] = []        # Zeilen im Aufgabenfenster → Aufgabe
         self._waiters: dict[str, dict] = {}       # Rückfrage (Nachrichten-ID) → {"event", "text", "target"}
-        # Antwort der eigenen KI, die mit @KI endete (Nachrichten-ID) → {"targets", "answers" (KI → Antwort-ID),
-        # "chain", "reply_to"}: sind alle Antworten da, macht die eigene KI weiter (_check_pending)
+        # Antwort der eigenen KI, die mit @KI endete → {"targets", "answers", "chain", "reply_to"}: sind alle Antworten
+        # da,
+        # macht sie weiter (_check_pending)
         self._pending: dict[str, dict] = {}
         self._render_count = RENDER_LAST          # so viele neueste Nachrichten zeichnet render_all
-        # Seitenleiste scrollbar: bei kleinem Fenster oder hoher Windows-Skalierung würde sonst unten etwas abgeschnitten
-        # (Scrollbalken nur bei Bedarf, Mausrad überall in der Leiste über den Bindtag RoomSideWheel)
+        # Seitenleiste scrollbar (kleines Fenster, hohe Skalierung); Scrollbalken nur bei Bedarf
         self._side = tk.Canvas(side_parent, highlightthickness=0, borderwidth=0, yscrollincrement=20)
         self._side_bar = ttk.Scrollbar(side_parent, orient=tk.VERTICAL, command=self._side.yview)
         self._side.configure(yscrollcommand=self._side_bar.set)
-        # Stopp-Knöpfe und „Raum schließen“ fest am unteren Rand (direkt über „Einstellungen“), nicht mitscrollend
+        # Stopp-Knöpfe und „Raum schließen“ fest am unteren Rand
         self._bottom = ttk.Frame(side_parent, style="Sidebar.TFrame", padding=(10, 2, 10, 0))
         self._bottom.pack(side=tk.BOTTOM, fill=tk.X)
         self._side.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        # gleicher Rand wie Chatliste und Galerie: die Einträge stehen in allen drei Bereichen gleich groß an gleicher Stelle
+        # gleicher Rand wie Chatliste und Galerie
         self.panel = ttk.Frame(self._side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         self._side_item = self._side.create_window(0, 0, window=self.panel, anchor="nw")
+        self._side_size = None
         self._side.bind("<Configure>", lambda e: self._side_layout())
         self.panel.bind("<Configure>", lambda e: self._side_layout())
         bind_wheel(app.root, self._side_wheel, cls="RoomSideWheel")
@@ -500,8 +496,9 @@ class RoomMode:
         return mode if mode in ROOM_MODES else "limited"
 
     def _mine(self, m: dict) -> bool:
-        """Nachricht von diesem Rechner (bzw. seiner KI)? Nach einem Wiederbeitritt vergibt der Gastgeber eine neue
-        Teilnehmer-ID – deshalb zählen auch Name und KI-Name (beide sind im Raum eindeutig)."""
+        """Nachricht von diesem Rechner? Nach einem Wiederbeitritt gibt es eine neue Teilnehmer-ID – daher zählen auch
+        Name
+        und KI-Name."""
         if not self.client:
             return False
         if m.get("author") == self.client.member:
@@ -511,7 +508,7 @@ class RoomMode:
 
     @staticmethod
     def _bg(fn):
-        """Netzwerkaufruf im Hintergrund. Fehler werden ignoriert – Verbindungsprobleme meldet der Abruf-Thread."""
+        """Netzwerkaufruf im Hintergrund; Fehler meldet der Abruf-Thread."""
         def run():
             try:
                 fn()
@@ -522,8 +519,7 @@ class RoomMode:
     # ================================================================ Seitenleiste
 
     def refresh_panel(self):
-        """Seitenleiste aktualisieren. Neu aufgebaut wird nur, wenn sich der Aufbau ändert (verbunden/getrennt,
-        Gastgeber, Wiederöffnen-Angebot) – Status und Stopp-Knopf werden an Ort und Stelle angepasst."""
+        """Seitenleiste aktualisieren – neu aufgebaut nur, wenn sich der Aufbau ändert; sonst an Ort und Stelle."""
         self._side.configure(background=ttk.Style().lookup("Sidebar.TFrame", "background") or "#f0f0f0")
         hosted, last = self.app.cfg.get("room_hosted"), self.app.cfg.get("room_last")
         others = [] if self.connected or self.connecting else self._saved_rooms()
@@ -544,7 +540,7 @@ class RoomMode:
             if self.connecting:
                 ttk.Label(p, text=tr('Verbinde …'), style="SidebarText.TLabel").pack(anchor="w")
                 return
-            # Bereich „Netzwerk“: oben die Suche (findet Räume und Rechenstationen), darunter die Abschnitte
+            # Bereich „Netzwerk“: oben die Suche, darunter die Abschnitte
             ttk.Button(p, text=tr('Im Heimnetz suchen'), style="Sidebar.TButton", command=self.dialog_find,
                        **icons.opts("search", lower=1)).pack(fill=tk.X)
             ttk.Label(p, text=tr('TEAMWORK'), style="Sidebar.TLabel").pack(anchor="w", pady=(14, 2))
@@ -571,7 +567,7 @@ class RoomMode:
                 else:
                     ttk.Button(p, text=tr('Aus der Liste entfernen'), style="Sidebar.TButton",
                                command=self.forget_last, **icons.opts("close", lower=1)).pack(fill=tk.X, pady=(2, 0))
-            if others:  # Verläufe eigener Räume, die nicht mehr gemerkt sind (z. B. nach dem Beitritt woanders)
+            if others:  # Verläufe eigener Räume, die nicht mehr gemerkt sind
                 ttk.Label(p, text=tr('WEITERE GESPEICHERTE RÄUME'), style="Sidebar.TLabel").pack(anchor="w", pady=(14, 2))
                 for path in others:
                     name = self._room_title(path)
@@ -587,7 +583,7 @@ class RoomMode:
         ttk.Label(p, text=info["room"], style="SidebarTitle.TLabel", wraplength=self._wrap()).pack(anchor="w")
         self._status = ttk.Label(p, wraplength=self._wrap())
         self._status.pack(anchor="w", pady=(2, 6))
-        # Nur die Funktionen selbst – Einzelheiten beim Anklicken (keine Kurztexte in der Seitenleiste)
+        # Nur die Funktionen – Einzelheiten beim Anklicken
         ttk.Button(p, text=tr('Einladung kopieren'), style="Sidebar.TButton", command=self.copy_invite,
                    **icons.opts("copy", lower=1)).pack(fill=tk.X)
         ttk.Button(p, text=tr('Hauptauftrag'), style="Sidebar.TButton", command=self.edit_main,
@@ -646,8 +642,8 @@ class RoomMode:
         return round(225 * self.app.ui_scale)
 
     def _side_layout(self):
-        """Inhalt der Seitenleiste an die Breite anpassen; Scrollbalken nur, wenn er nicht ganz hineinpasst. Die Höhe
-        bleibt die natürliche – nur so meldet der Inhalt jede Größenänderung (<Configure>), z. B. neue Aufgaben."""
+        """Inhalt der Seitenleiste an die Breite anpassen, Scrollbalken nur bei Bedarf. Die Höhe bleibt natürlich –
+        nur so meldet der Inhalt jede Größenänderung."""
         c = self._side
         need, have = self.panel.winfo_reqheight(), c.winfo_height()
         scroll = need > have > 1
@@ -657,8 +653,11 @@ class RoomMode:
             else:
                 self._side_bar.pack_forget()
                 c.yview_moveto(0)
-        c.itemconfigure(self._side_item, width=c.winfo_width())
-        c.configure(scrollregion=(0, 0, c.winfo_width(), max(need, have)))
+        size = (c.winfo_width(), max(need, have))
+        if size != self._side_size:  # beim Zeigen meldet sich die Leiste mehrfach – nur Änderungen neu setzen
+            self._side_size = size
+            c.itemconfigure(self._side_item, width=size[0])
+            c.configure(scrollregion=(0, 0, *size))
 
     def _side_wheel(self, e):
         if self._side_bar.winfo_ismapped() and wheel_delta(e):
@@ -850,8 +849,7 @@ class RoomMode:
     # ---------------------------------------------------------------- Gemeinsamer Projektordner
 
     def open_project_folder(self):
-        """Knopf „Projektordner“: Gastgeber gibt frei (noch keiner) bzw. öffnet/beendet die Freigabe, Gäste sehen Name
-        und Rechte."""
+        """Knopf „Projektordner“: Gastgeber gibt frei bzw. öffnet/beendet die Freigabe, Gäste sehen Name und Rechte."""
         if not self.info:
             return
         if not self.info["is_host"]:
@@ -989,8 +987,8 @@ class RoomMode:
             tree.configure(height=height)
 
     def _ctx_percent(self, m: dict, me: str | None) -> int | None:
-        """Füllstand des Kontexts einer KI in Prozent – die eigene aus der Kontextanzeige, die anderen so, wie ihr
-        Rechner ihn nach der letzten Antwort gemeldet hat."""
+        """Füllstand des Kontexts einer KI in Prozent – die eigene aus der Kontextanzeige, andere nach ihrer letzten
+        Meldung."""
         if m["id"] == me:
             used, total = self.ctx[0], self.app.server.n_ctx
         else:
@@ -1009,7 +1007,7 @@ class RoomMode:
             self.app.input.focus_set()
 
     def open_permission(self):
-        """Erlaubnis der eigenen KI im Raum: wann sie vorher fragt (ROOM_MODES). Gilt ab ihrer nächsten Antwort."""
+        """Erlaubnis der eigenen KI im Raum (ROOM_MODES); gilt ab ihrer nächsten Antwort."""
         app = self.app
         wrap = round(440 * app.ui_scale)
         win = dialogs.window(tr('Erlaubnis'), app.root)
@@ -1156,7 +1154,7 @@ class RoomMode:
             self.info['port']), style="Muted.TLabel",
                   wraplength=round(470 * app.ui_scale)).pack(anchor="w", pady=(6, 0))
         guests = dict(self.server.guests) if self.server else {}
-        if guests:  # wer per Anklopfen einen eigenen Schlüssel bekommen hat – einzeln wieder entziehen
+        if guests:  # per Anklopfen vergebene Schlüssel – einzeln wieder entziehen
             ttk.Separator(body).pack(fill=tk.X, pady=(12, 8))
             ttk.Label(body, text=tr('Zugelassen per Anklopfen (eigener Schlüssel):')).pack(anchor="w")
             for kid, g in sorted(guests.items(), key=lambda kv: kv[1].get("time", "")):
@@ -1190,8 +1188,7 @@ class RoomMode:
             server.decide(k["id"], allow)
 
     def dialog_find(self):
-        """Im Heimnetz suchen: Räume (anklopfen – der Gastgeber lässt zu, dann gibt es einen eigenen Schlüssel) und
-        Rechenstationen (koppeln – am PC klickt jemand „Zulassen“, danach stehen seine Modelle in der Modellauswahl)."""
+        """Im Heimnetz suchen: Räume (anklopfen) und Rechenstationen (koppeln)."""
         if self.connected or self.connecting:
             return
         app = self.app
@@ -1537,8 +1534,7 @@ class RoomMode:
             for f in (path, path.with_suffix(".tmp")):
                 f.unlink(missing_ok=True)
             shutil.rmtree(path.with_name(path.stem + "_dateien"), ignore_errors=True)  # geteilte Dateien
-            # alte Fassungen aus dem Projektordner (der freigegebene Ordner selbst bleibt unangetastet); auch
-            # schreibgeschützte – die übernehmen den Schreibschutz der Originale
+            # alte Fassungen aus dem Projektordner (der Ordner selbst bleibt); auch schreibgeschützte
             versions = path.with_name(path.stem + "_projekt_alt")
             if versions.exists():
                 projekt.remove_tree(versions)
@@ -1555,7 +1551,7 @@ class RoomMode:
     def forget_last(self):
         """Fremden Raum aus „Letztem Raum wieder beitreten“ entfernen (der Raum selbst gehört dem Gastgeber)."""
         last = self.app.cfg.get("room_last") or {}
-        try:  # die Zusammenfassungen der eigenen KI für diesen Raum gehören zu diesem Rechner
+        try:  # die Zusammenfassungen der eigenen KI gehören zu diesem Rechner
             inv = room.parse_invite(last.get("invite", ""))
             self._summary_path(inv["room"], inv["key"]).unlink(missing_ok=True)
         except (ValueError, OSError):
@@ -1635,7 +1631,7 @@ class RoomMode:
             if ev.get("by") != self.me.get("name"):
                 self.view.note(tr('{0} hat alle KIs gestoppt.', ev.get('by', '?')))
             return
-        if kind == "project":  # Gastgeber hat einen Projektordner freigegeben bzw. die Freigabe beendet
+        if kind == "project":  # Gastgeber hat einen Projektordner freigegeben bzw. beendet
             self.project = ev.get("project")
             self.refresh_panel()
             return
@@ -1684,9 +1680,9 @@ class RoomMode:
                 self._answered(m)
 
     def _answered(self, m: dict):
-        """Fertige Antwort auf eine Rückfrage der eigenen KI? Dann bekommt ki_fragen sie (wartet im Werkzeug-Thread).
-        Endet die Antwort selbst mit einer Frage an eine weitere KI (ask), ist sie nur ein Zwischenstand – die
-        Fortsetzung mit demselben reply_to bringt die eigentliche Antwort."""
+        """Fertige Antwort auf eine Rückfrage der eigenen KI? Dann bekommt ki_fragen sie. Endet die Antwort selbst mit
+        einer
+        Frage an eine weitere KI, ist sie nur ein Zwischenstand."""
         w = self._waiters.get(m.get("reply_to") or "")
         if w and m.get("done") and not m.get("ask") and m["kind"] == "ai" and m.get("name") == w["target"]:
             w["text"] = m.get("content") or m["text"]
@@ -1703,13 +1699,13 @@ class RoomMode:
             'einen Rechner aus der Ferne arbeiten lassen.'))
 
     def render_all(self, keep: int | None = None):
-        """Ansicht neu aufbauen – bei langen Räumen nur die neuesten `_render_count` Nachrichten (1500 Nachrichten zu
-        zeichnen dauerte ~2 s), darüber „Ältere Nachrichten anzeigen“. keep: so viele Nachrichten sind neu dazugekommen
-        – die bisher oberste bleibt dann oben im Fenster stehen."""
+        """Ansicht neu aufbauen – bei langen Räumen nur die neuesten `_render_count` Nachrichten, darüber „Ältere
+        Nachrichten
+        anzeigen“. keep: so viele sind neu – die bisher oberste bleibt oben stehen."""
         v = self.view
         v.clear()
         self.slots, self.tools_shown, self.files_shown = {}, {}, {}
-        self.typing.clear()  # alles bisher Empfangene steht in m["text"] und wird gleich ganz gezeichnet
+        self.typing.clear()  # alles bisher Empfangene wird gleich ganz gezeichnet
         self.cards.clear()   # die Kärtchen entstehen gleich neu
         if not self.client:
             self.show_placeholder()
@@ -1760,7 +1756,7 @@ class RoomMode:
         sub = (tr('deine KI') if mine else tr('KI von {0}', m.get('owner', '?'))) + (f"  ·  {m['model']}" if m.get("model") else "")
         with v.slot(sid):
             v.sender(m['name'], f"{sub}  ·  {self._time(m)}", self._color(m.get("owner") or m["name"]), ai=True)
-            for s in self.summaries:  # vor dieser Antwort hat die eigene KI Älteres zusammengefasst (nur hier sichtbar)
+            for s in self.summaries:  # vor dieser Antwort hat die eigene KI zusammengefasst (nur hier sichtbar)
                 if s.get("at") == m["id"]:
                     v.think_static(s["text"], self.app._summary_title(s["count"]), icon="≡")
             for t in m.get("tools") or []:
@@ -1784,8 +1780,7 @@ class RoomMode:
             v.footer(text.strip())
 
     def _render_patch(self, m: dict, ev: dict):
-        """Fortsetzung einer fremden Antwort. Nicht sofort zeichnen, sondern in die Warteschlange: _type_step
-        gibt den Text gleichmäßig aus, statt alle 0,3 s einen Sprung zu machen."""
+        """Fortsetzung einer fremden Antwort in die Warteschlange – _type_step gibt sie gleichmäßig aus."""
         if not self.slots.get(m["id"]):
             return
         tools = m.get("tools") or []
@@ -1869,8 +1864,9 @@ class RoomMode:
             return  # eigene Antwort
         replied = self.messages.get(m.get("reply_to") or "")
         if m["kind"] == "ai" and replied and replied.get("ask") and self._mine(replied):
-            # Antwort auf eine Frage der eigenen KI: ki_fragen bekommt sie direkt (_answered); endete eine Antwort mit
-            # @KI, macht die eigene KI weiter, sobald alle Gefragten geantwortet haben
+            # Antwort auf eine Frage der eigenen KI: ki_fragen bekommt sie direkt; endete eine Antwort mit @KI, geht es
+            # weiter,
+            # sobald alle geantwortet haben
             self._got_answer(replied["id"], m)
             return
         names = room.mentions(m["text"])
@@ -1879,8 +1875,7 @@ class RoomMode:
         self._enqueue(m["id"])
 
     def _enqueue(self, mid: str, cont: dict | None = None):
-        """Antwort der eigenen KI auf eine Nachricht einreihen; cont = Fortsetzung nach @KI ({"chain", "reply_to"}
-        der ursprünglichen Antwort). Ohne Modell gleich „nicht verfügbar“ – eine fragende KI wartet auf reply_to."""
+        """Antwort der eigenen KI einreihen; cont = Fortsetzung nach @KI. Ohne Modell gleich „nicht verfügbar“."""
         if not (self.app.server.model and self.app.server.is_running()):
             text = (f"(Ich bin gerade nicht verfügbar – auf dem Rechner von {self.me['name']} ist kein Modell "
                     "geladen.)")
@@ -1891,9 +1886,9 @@ class RoomMode:
         self._next_ai()
 
     def _wait_targets(self, text: str, chain: list[str]) -> set[str]:
-        """KIs, die eine Antwort der eigenen KI mit @Name bzw. @alle anspricht – auf deren Antworten wartet sie danach.
-        Nicht: sie selbst, KIs offline und KIs, die gerade auf diese Antwort warten (chain – sonst warteten beide).
-        Läuft im Thread der Antwort."""
+        """KIs, die eine Antwort der eigenen KI mit @Name bzw. @alle anspricht – ohne sie selbst, Offline-KIs und KIs
+        in
+        chain (sonst warteten beide)."""
         names = room.mentions(text)
         skip = {n.lower() for n in chain} | {self.me.get("ai", "").lower()}
         return {m["ai"] for m in list(self.members.values())
@@ -1905,8 +1900,8 @@ class RoomMode:
         return sorted({t for p in list(self._pending.values()) for t in p["targets"] if t not in p["answers"]})
 
     def _got_answer(self, qid: str, m: dict):
-        """Antwort auf eine Nachricht der eigenen KI, die mit @KI endete. Zwischenstände, die selbst mit einer Frage
-        an eine weitere KI enden (ask), zählen nicht – deren Fortsetzung bringt die eigentliche Antwort."""
+        """Antwort auf eine Nachricht der eigenen KI, die mit @KI endete (Zwischenstände mit Rückfrage zählen
+        nicht)."""
         p = self._pending.get(qid)
         if p and m.get("done") and not m.get("ask") and m.get("name") in p["targets"]:
             p["answers"][m["name"]] = m["id"]
@@ -1914,9 +1909,8 @@ class RoomMode:
             self._fill_members()
 
     def _check_pending(self):
-        """Haben alle gefragten KIs geantwortet (bzw. sind die übrigen offline)? Dann macht die eigene KI weiter –
-        ausgelöst von der spätesten Antwort im Verlauf, damit sie alle Antworten sieht. Ohne jede Antwort wird
-        weiter gewartet (eine KI kann wieder online kommen)."""
+        """Haben alle gefragten KIs geantwortet (bzw. sind offline)? Dann macht die eigene KI weiter, ausgelöst von der
+        spätesten Antwort; ohne jede Antwort wird weiter gewartet."""
         online = {m["ai"] for m in self.members.values() if m.get("online")}
         for qid, p in list(self._pending.items()):
             if not p["answers"] or online & p["targets"].difference(p["answers"]):
@@ -1955,8 +1949,9 @@ class RoomMode:
         self.local[nonce] = {"slot": self._new_ai_slot(), "id": None, "think": None, "tool": None,
                              "finished": False, "parts": [""],  # parts: Antworttext je Schritt (für „Kopieren“)
                              "t0": time.monotonic()}            # Beginn (Benachrichtigung, App.notify_done)
-        # chain: wer gerade auf diese Antwort wartet (Rückfrage-Kette); reply_to: worauf sie antwortet – bei einer
-        # Fortsetzung nach @KI beides von der ursprünglichen Antwort, damit eine dort wartende KI das Ergebnis bekommt
+        # chain: wer auf diese Antwort wartet; reply_to: worauf sie antwortet – bei einer Fortsetzung nach @KI beides
+        # von
+        # der ursprünglichen Antwort
         chain = list(cont["chain"] if cont else (trigger.get("ask") or {}).get("chain") or [])
         reply_to = cont["reply_to"] if cont else trigger["id"]
         agent = self._agent(trigger, chain)
@@ -1984,7 +1979,7 @@ class RoomMode:
             except OSError:
                 tools = {**tools, "files": False, "commands": False}
         team = team_info = None
-        if project:  # gemeinsamer Projektordner: jede Aktion geht an den Gastgeber (auch beim Gastgeber selbst)
+        if project:  # Projektordner: jede Aktion geht an den Gastgeber (auch beim Gastgeber selbst)
             client, host = self.client, self.info["is_host"]
 
             def team(op, **args):
@@ -2006,14 +2001,13 @@ class RoomMode:
             team_info = {"name": project["name"], "local": local,
                          "host": next((m["name"] for m in self.members.values() if m.get("host")), tr('dem Gastgeber'))}
         confirm_actions, always_ask, ask_every = ROOM_MODES[self._mode()]
-        # Bilder erzeugen/bearbeiten: nur, wenn Bild-Engine und gewähltes Bildmodell eingerichtet sind
+        # Bilder nur, wenn Bild-Engine und Bildmodell eingerichtet sind
         image_key = app.images.model_key()
         image_model = sdcpp.MODELS[image_key]["name"] if sdcpp.ready(image_key) else ""
         # … ebenso Videos: nur mit eingerichtetem Videomodell (samt ffmpeg)
         video_key = app.images.video_key()
         video_model = sdcpp.VIDEO_MODELS[video_key]["name"] if sdcpp.ready(video_key) else ""
-        # Werkzeuggruppen: im Raum immer alle (Erlaubnis regelt die Rückfragen) – außer der Zwischenablage des eigenen
-        # Rechners, die andere im Raum sonst auslesen lassen könnten
+        # im Raum immer alle Werkzeuggruppen – außer der Zwischenablage des eigenen Rechners
         return Agent(confirm, files=tools["files"], commands=tools["commands"], workspace=app.ws_var.get(),
                      folders=app.extra_folders, confirm_actions=confirm_actions, always_ask=always_ask,
                      ask_every=ask_every, web_access=tools["web"], groups={"clipboard": False},
@@ -2021,14 +2015,13 @@ class RoomMode:
                      team_write=bool(project and (project["write"] or self.info["is_host"])), team_info=team_info,
                      share_files=True,  # datei_teilen (nur mit „Dateien“); share setzt _ai_worker
                      notes=self._notes_from_worker,
-                     # Aufgaben, Teamstand, Rückfragen; chain: wer gerade auf diese Antwort wartet (Rückfrage-Kette)
+                     # Aufgaben, Teamstand, Rückfragen; chain: Rückfrage-Kette
                      room=_RoomTools(self, list(chain)),
                      images=image_model,  # bild_erzeugen/bild_bearbeiten; image_fn setzt _ai_worker
                      videos=video_model)  # video_erzeugen; video_fn setzt _ai_worker
 
     def _system_prompt(self, agent) -> str:
-        """Nur, was sich selten ändert – Teilnehmer, Aufgaben und Arbeitsstand setzt _with_state vor die neueste
-        Nachricht (Prompt-Zwischenspeicher von llama.cpp)."""
+        """Nur, was sich selten ändert – Laufendes setzt _with_state vor die neueste Nachricht."""
         me, info = self.me, self.info
         text = ROOM_PROMPT.format(ai=me["ai"], owner=me["name"], room=info["room"])
         if (self.main.get("text") or "").strip():  # steht im System-Prompt, wird also nie mit zusammengefasst
@@ -2044,7 +2037,7 @@ class RoomMode:
         return text + "\n\n" + ROOM_SCREEN_PROMPT
 
     def _state_text(self) -> str:
-        """Was sich im Raum laufend ändert: Teilnehmer (Modell, online, Teamstand), Aufgaben, eigener Arbeitsstand."""
+        """Was sich im Raum laufend ändert: Teilnehmer, Aufgaben, eigener Arbeitsstand."""
         people = []
         for m in self.members.values():
             state = m.get("model") if m.get("ai_ready") else "kein Modell geladen"
@@ -2058,21 +2051,19 @@ class RoomMode:
                                    notes=(self.notes or "").strip() or "(noch leer)")
 
     def _with_state(self, history: list[dict]) -> list[dict]:
-        """Stand im Raum vor die neueste Nachricht setzen (nur für diese Anfrage – gespeichert wird er nie). Steht er
-        dort statt im System-Prompt, liest llama.cpp nach einer Änderung nur das Ende neu statt des ganzen Verlaufs.
-        Die Zahl der Nachrichten bleibt gleich (context.Window rechnet mit der letzten als Auslöser)."""
+        """Stand im Raum vor die neueste Nachricht setzen (nur für diese Anfrage) – so liest llama.cpp nach einer
+        Änderung
+        nur das Ende neu. Die Zahl der Nachrichten bleibt gleich."""
         if history and history[-1].get("role") == "user" and isinstance(history[-1].get("content"), str):
             last = history[-1]
             history = history[:-1] + [dict(last, content=self._state_text() + "\n\n" + last["content"])]
         return history
 
     def _context(self, trigger_id: str | None, auto: bool) -> list[dict]:
-        """Gruppenchat → Nachrichten für das eigene Modell: eigene KI = assistant, alle anderen = user; „_ids“ =
-        Nachricht im Raum. Mit Zusammenfassen (auto) beginnt der Verlauf hinter der neuesten Zusammenfassung – sie
-        steht dann als „_summary_before“ an der ersten Nachricht (context.Window) – und reicht bis zu HISTORY_CTX
-        Kontextlängen zurück; ohne die letzten CONTEXT_MESSAGES bis ~55 % des Kontexts. trigger_id None = alles.
-        Eine Nachricht je Raumnachricht (damit sich zwischen ihnen zusammenfassen lässt) – gleiche Rollen legt erst
-        _merge_roles beim Senden zusammen."""
+        """Gruppenchat → Nachrichten für das eigene Modell: eigene KI = assistant, andere = user; „_ids“ = Nachricht im
+        Raum.
+        Mit Zusammenfassen ab der neuesten Zusammenfassung (bis HISTORY_CTX Kontextlängen), sonst die letzten
+        CONTEXT_MESSAGES bis ~55 % des Kontexts. trigger_id None = alles."""
         summary = self.summaries[-1] if auto and self.summaries else None
         if summary and summary["upto"] not in self.messages:  # Verlauf beim Gastgeber neu – passt nicht mehr
             summary = None
@@ -2093,7 +2084,7 @@ class RoomMode:
                 item = {"role": "assistant", "content": content, "_ids": [m["id"]]}
             else:
                 label = m["name"] + (f" (KI von {m.get('owner')})" if m["kind"] == "ai" else "")
-                try:  # feste Uhrzeit je Nachricht statt der Uhrzeit im System-Prompt (siehe agent.date_line)
+                try:  # feste Uhrzeit je Nachricht (siehe agent.date_line)
                     label += ", " + time_label(datetime.fromisoformat(m.get("time", "")))
                 except ValueError:
                     pass
@@ -2118,7 +2109,7 @@ class RoomMode:
             self._put("room_ai", (nonce, kind, data))
 
         client = self.client
-        for msg in history:  # geteilte Bilder holen und anhängen (backend._api_messages macht image_url daraus)
+        for msg in history:  # geteilte Bilder holen und anhängen
             pics = msg.pop("_room_images", None)
             if pics:
                 paths = []
@@ -2128,15 +2119,14 @@ class RoomMode:
                     except (room.RoomError, OSError, ValueError):
                         pass
                 msg["_image_files"] = [str(p) for p in paths if p]
-        try:  # reply_to: wartet die auslösende KI per ki_fragen, erkennt sie daran die Antwort
+        try:  # reply_to: daran erkennt eine per ki_fragen wartende KI die Antwort
             mid = client.post("ai", "", done=False, nonce=nonce, reply_to=reply_to)
         except (room.RoomError, OSError, ValueError) as e:
             emit("error", tr('Antwort konnte nicht an den Raum geschickt werden: {0}', e))
             emit("done")
             return
         emit("id", mid)
-        # Die gerade entstehende Nachricht im Raum – ki_fragen schließt sie mit der Frage ab und legt für die
-        # Fortsetzung eine neue an (sie steht dann unter der Antwort der gefragten KI); text = ihr Antworttext (@KI am Ende?)
+        # Die entstehende Nachricht – ki_fragen schließt sie mit der Frage ab und legt für die Fortsetzung eine neue an
         cur = {"patcher": _Patcher(client, mid), "mid": mid, "text": ""}
         tools, state, shared = [], {"sent": False, "sep": False}, []
 
@@ -2151,8 +2141,8 @@ class RoomMode:
             return item
 
         def ask(target: str, question: str, chain: list[str]) -> str:
-            """ki_fragen: Frage als Abschluss der bisherigen Nachricht (@Name löst die andere KI aus), auf ihre Antwort
-            warten (reply_to = diese Nachricht), dann in einer neuen Nachricht weiter."""
+            """ki_fragen: Frage als Abschluss der bisherigen Nachricht, auf die Antwort warten, dann in neuer Nachricht
+            weiter."""
             me_ai = self.me.get("ai", "")
             name, question = str(target or "").strip().lstrip("@"), str(question or "").strip()
             other = next((m for m in self.members.values() if m["ai"].lower() == name.lower()), None)
@@ -2184,8 +2174,7 @@ class RoomMode:
             self._waiters.pop(q_id, None)
             if self.ai_stop.is_set() or not self.client:
                 raise ToolError("Abgebrochen.")
-            # reply_to wie die ursprüngliche Antwort: wer auf sie wartet, bekommt so die Fortsetzung statt des
-            # Zwischenstands mit der Frage
+            # reply_to wie die ursprüngliche Antwort – Wartende bekommen die Fortsetzung statt des Zwischenstands
             new_mid = client.post("ai", "", done=False, nonce=nonce, reply_to=reply_to)
             cur.update(patcher=_Patcher(client, new_mid), mid=new_mid, text="")
             tools.clear()
@@ -2195,12 +2184,13 @@ class RoomMode:
                 raise ToolError(f"{other['ai']} hat nicht innerhalb von {ASK_TIMEOUT // 60} Minuten geantwortet.")
             return f"Antwort von {other['ai']}:\n{waiter['text']}"
 
-        url = {"base": base_url}  # Sprachmodell nach einem Bild neu geladen → anderer Port (run_conversation fragt nach)
-        image_jobs = []           # laufende Bild-Aufträge: nach „Stopp“ erst fertig werden lassen (lädt das Modell neu)
+        url = {"base": base_url}  # Sprachmodell nach einem Bild neu geladen → anderer Port
+        image_jobs = []  # laufende Bild-Aufträge nach „Stopp“ fertig werden lassen (lädt das Modell neu)
 
         def make_image(kind: str, text: str, count: int, fmt: str | None, name: str | None) -> str:
-            """bild_erzeugen/bild_bearbeiten: ggf. Verlauf zusammenfassen und Sprachmodell entladen (ImageMode.ai_image),
-            Bild rechnen, Sprachmodell wieder laden, Ergebnis im Raum teilen."""
+            """bild_erzeugen/bild_bearbeiten: ggf. zusammenfassen und Sprachmodell entladen, Bild rechnen, Modell neu
+            laden,
+            Ergebnis teilen."""
             done = threading.Event()
             image_jobs.append(done)
             try:
@@ -2244,8 +2234,7 @@ class RoomMode:
                 done.set()
 
         def make_video(text: str, seconds: int, fmt: str | None, name: str) -> str:
-            """video_erzeugen: wie make_image (ImageMode.ai_video) – auf Wunsch mit einem geteilten Bild als Start –,
-            dann die WebM-Datei im Raum teilen."""
+            """video_erzeugen: wie make_image (ImageMode.ai_video), dann die WebM-Datei teilen."""
             done = threading.Event()
             image_jobs.append(done)
             try:
@@ -2320,9 +2309,8 @@ class RoomMode:
                 emit("files", list(shared))
                 shared.clear()
 
-        # Wie im normalen Chat (context.Window): vor dem Antworten Älteres zusammenfassen, wenn der Verlauf zu voll ist;
-        # meldet der Server mitten in der Antwort „Kontext voll“, wird komprimiert und der Schritt wiederholt. Die
-        # Zusammenfassung bleibt auf diesem Rechner (Ereignis „compressed“ mit der ersten vollständigen Nachricht).
+        # Wie im normalen Chat (context.Window): vorher Älteres zusammenfassen bzw. bei „Kontext voll“ komprimieren und
+        # wiederholen; die Zusammenfassung bleibt auf diesem Rechner.
         start = context.latest_summary(history)[0]
         summed = {"start": start, "count": history[start].get("_summary_count", 0) if history else 0}
 
@@ -2352,25 +2340,25 @@ class RoomMode:
             emit("error", error_text(e))
             cur["patcher"].add(tr('\n\n*(Fehler auf dem Rechner von {0}: {1})*', self.me.get('name', '?'), e))
             cur["text"] = ""  # nach einem Fehler auf niemanden warten
-        for job in image_jobs:  # nach „Stopp“ läuft ein Bild-Auftrag noch zu Ende (lädt das Sprachmodell wieder)
+        for job in image_jobs:  # nach „Stopp“ läuft ein Bild-Auftrag zu Ende
             job.wait(900)
         if self.ai_stop.is_set():
             cur["patcher"].add(tr('\n\n*[gestoppt]*'))
             cur["text"] = ""
-        # Spricht die Antwort andere KIs mit @Name an, wartet die eigene KI auf deren Antworten (_got_answer) und
-        # macht danach weiter (_check_pending). Vor dem Abschluss eintragen – die Antworten können schnell kommen;
-        # ask kennzeichnet die Nachricht als Frage (Kette gegen gegenseitiges Warten)
+        # Spricht die Antwort andere KIs mit @Name an, wartet die eigene KI auf sie und macht dann weiter – vor dem
+        # Abschluss
+        # eintragen, die Antworten können schnell kommen
         targets = self._wait_targets(cur["text"], list(chain)) if cur["text"] else set()
         if targets:
             self._pending[cur["mid"]] = {"targets": targets, "answers": {}, "chain": list(chain), "reply_to": reply_to}
             cur["patcher"].finish(ask={"chain": list(chain) + [self.me.get("ai", "")]})
-        else:  # nach einer abgebrochenen Rückfrage schon abgeschlossen – dann geschieht nichts
+        else:  # nach abgebrochener Rückfrage schon abgeschlossen
             cur["patcher"].finish()
         emit("done")
 
     def on_ai_event(self, data):
-        """Ereignisse der eigenen KI sammeln und gebündelt zeichnen (after_idle): ein Modell liefert Text in
-        einzelnen Tokens – so wird pro Durchlauf der Ereignisschleife nur einmal neu gezeichnet."""
+        """Ereignisse der eigenen KI sammeln und gebündelt zeichnen (after_idle) – einmal je Durchlauf statt je
+        Token."""
         nonce, kind, payload = data
         loc = self.local.get(nonce)
         if not loc:
@@ -2394,7 +2382,7 @@ class RoomMode:
 
     def _ai_event(self, nonce: str, loc: dict, kind: str, payload):
         v = self.view
-        if kind == "continue":  # Fortsetzung nach ki_fragen: neue Nachricht, neuer Platz unter der fremden Antwort
+        if kind == "continue":  # Fortsetzung nach ki_fragen: neue Nachricht unter der fremden Antwort
             loc.update(slot=self._new_ai_slot(), id=payload, think=None, tool=None, parts=[""], closed=False)
             self.local_ids.add(payload)
             self.slots[payload] = loc["slot"]
@@ -2457,7 +2445,7 @@ class RoomMode:
                     v.md_finish()
                     v.show_pending(tr('denkt nach …'))
                     loc["parts"].append("")
-                elif kind == "asked":  # ki_fragen: diese Nachricht endet mit der Frage, die Fortsetzung kommt neu
+                elif kind == "asked":  # ki_fragen: diese Nachricht endet mit der Frage
                     if loc["tool"] is not None:
                         v.tool_end(loc["tool"], tr('Frage gestellt – die Antwort steht darunter im Chat.'), True)
                         loc["tool"] = None
@@ -2487,8 +2475,7 @@ class RoomMode:
     # ================================================================ Kontext der eigenen KI
 
     def estimate(self, delay: int = 400):
-        """Kontextanzeige neu schätzen: so viel würde die nächste Antwort der eigenen KI senden. Gebündelt (im Raum
-        kommen Nachrichten oft dicht hintereinander); genaue Werte liefert jede Antwort („usage“)."""
+        """Kontextanzeige neu schätzen (gebündelt); genaue Werte liefert jede Antwort („usage“)."""
         root = self.app.root
         if self._est_job:
             root.after_cancel(self._est_job)
@@ -2523,8 +2510,7 @@ class RoomMode:
         app.background(lambda: context.measure(base_url, msgs, tools, image_tokens)[0], done)
 
     def _summary_path(self, room_name: str, key: str) -> Path:
-        """Zusammenfassungen der eigenen KI für einen Raum – je Rechner (eigenes Modell, eigener Kontext); sie gehen
-        nie in den Raum."""
+        """Zusammenfassungen der eigenen KI für einen Raum – je Rechner, nie im Raum."""
         safe = "".join(ch if ch.isalnum() else "_" for ch in room_name)[:40]  # wie _store_path
         return self.app.app_dir / "raeume" / "kontext" / f"{safe}-{hashlib.sha1(key.encode()).hexdigest()[:10]}.json"
 
@@ -2622,7 +2608,7 @@ class RoomMode:
 
     @staticmethod
     def _cached_id(f: dict) -> str:
-        """Datei-ID als Teil eines Dateinamens im Zwischenspeicher – nur in der Form, die der Gastgeber vergibt."""
+        """Datei-ID als Teil eines Dateinamens – nur in der Form, die der Gastgeber vergibt."""
         if not room.valid_file_id(f.get("id")):
             raise ValueError("Ungültige Datei-ID vom Gastgeber.")
         return f["id"]
@@ -2663,7 +2649,7 @@ class RoomMode:
         return out
 
     def _room_image(self, name: str | None) -> dict | None:
-        """Geteiltes Bild nach Dateiname (genau, sonst enthalten, ohne Groß/klein) – ohne Namen das zuletzt geteilte."""
+        """Geteiltes Bild nach Dateiname (genau, sonst enthalten) – ohne Namen das zuletzt geteilte."""
         pics = self._room_images()
         low = str(name or "").strip().casefold()
         if not low:

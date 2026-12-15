@@ -1,8 +1,5 @@
-"""Vorlagen für neue Programmierprojekte (create_project im Agenten-Modus).
-
-Neue Sprache: Eintrag in TEMPLATES (Dateien mit Platzhaltern __NAME__, __IDENT__, __PKG__, __CLASS__)
-und ggf. Kurznamen in ALIASES ergänzen.
-"""
+"""Vorlagen für neue Programmierprojekte (create_project). Neue Sprache: Eintrag in TEMPLATES (Platzhalter
+__NAME__, __IDENT__, __PKG__, __CLASS__), ggf. Kurzname in ALIASES."""
 
 import re
 import sys

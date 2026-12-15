@@ -15,6 +15,13 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.0.3
+- 16.12.2026: Fenster vergrößern und verkleinern läuft deutlich flüssiger: verdeckte Bereiche werden ausgeblendet,
+  der Chatverlauf wird erst nach dem Ziehen neu gesetzt; Monhip startet schneller.
+- 16.12.2026: Große Galerien im Bereich Medien erscheinen sofort, ihre Vorschaubilder entstehen gebündelt und viel
+  schneller.
+- 16.12.2026: Auch Reiter, Scrollbalken und Fortschrittsbalken haben jetzt runde Ecken; der Umschalter
+  Chat/Netzwerk/Medien gleitet ohne Ruckler.
+- 16.12.2026: Kommentare im Code auf das Wesentliche gekürzt.
 - 15.12.2026: Läuft kein Tor, bietet Monhip im Tor-Modus an, das offizielle Tor selbst zu laden und im Hintergrund zu
   starten (nur im Programm, nicht im Installer); es endet mit Monhip.
 - 15.12.2026: Einstellung „Suchen über“: DuckDuckGo direkt oder über Tor (Tor Browser bzw. Tor-Dienst) – ohne

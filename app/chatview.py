@@ -1,10 +1,7 @@
-"""Chatverlauf in einem tk.Text (bleibt markier- und kopierbar): Nutzer-Sprechblasen rechts, Markdown-Antworten
-links, aufklappbare Denkprozess-/Werkzeug-Blöcke.
-
-Tags mit Nummer N (Infos in self.blocks[N]): hdr:N Kopfzeile, body:N Inhalt, cpy:N „Kopieren“, ccp:N „Code
-kopieren“, code:N, lnk:N, tbl:N, act:N anklickbare Zeile (action). Geschrieben wird nur in `with self._edit():` (für den Nutzer schreibgeschützt).
-Das Textfeld selbst nie per configure ändern (state, cursor …): Tk vermisst danach den ganzen Verlauf neu.
-"""
+"""Chatverlauf in einem tk.Text (markier- und kopierbar): Nutzer-Sprechblasen rechts, Markdown-Antworten links,
+aufklappbare Denkprozess-/Werkzeug-Blöcke. Tags mit Nummer N (Infos in self.blocks[N]): hdr:N, body:N, cpy:N,
+ccp:N, code:N, lnk:N, tbl:N, act:N. Geschrieben wird nur in `with self._edit():`; das Textfeld nie per configure
+ändern (Tk vermisst sonst den ganzen Verlauf neu)."""
 
 from i18n import error_text, tr
 
@@ -28,9 +25,9 @@ from widgets import PopupMenu, bind_right_click, bind_wheel, precise_timer, roun
 
 MONO = plattform.MONO_FONT
 MAX_COLUMN = 820          # maximale Breite der Chatspalte (Pixel bei 100 %)
-COLUMN_SETTLE_MS = 120    # Fenster schmaler als die Spalte: neue Breite erst, wenn das Ziehen so lange innehält
+COLUMN_SETTLE_MS = 120  # beim Ziehen: neue Größe der Spalte erst, wenn es so lange innehält
 PULSE_MS = 40
-SCROLL_MS = 8             # weiches Scrollen: Abstand der Schritte (mit genauem Zeitgeber, ~120 Bilder/s)
+SCROLL_MS = 8  # weiches Scrollen: Abstand der Schritte (~120 Bilder/s)
 SCROLL_TAU = 0.045        # Abklingzeit in s: ein Raststück Mausrad ist nach ~0,15 s am Ziel
 THUMB_KEEP = 80           # so viele Vorschaubilder bleiben beim Leeren der Ansicht im Speicher
 BULLETS = ["•", "◦", "▪", "‣"]
@@ -90,11 +87,11 @@ class ChatView:
         self.blocks: dict[int, dict] = {}
         self.bubbles: list[tuple[tk.Canvas, str, object]] = []  # (Canvas, "bubble"/"files", Text bzw. Dateien)
         self._thumbs: dict = {}      # Vorschaubilder angehängter Bilder: Pfad bzw. (Pfad, Verkleinerung) → PhotoImage
-        self.gen = 0                 # erhöht sich bei clear(); spätere Rückmeldungen erkennen so alte Ansichten
+        self.gen = 0  # erhöht sich bei clear() – spätere Rückmeldungen erkennen alte Ansichten
         self.md: dict | None = None  # Zustand der gerade gestreamten Markdown-Antwort
-        # Angefangene Zeile beim Streamen: _md_line schreibt ihre Stücke in _rec statt ins Textfeld, _show_partial
-        # ändert dann nur ab dem ersten anderen Stück (vorher: ganze Zeile je Aufruf neu – bei langen Absätzen
-        # quadratisch langsam). incremental=False: wie früher (Vergleich in den Tests)
+        # Angefangene Zeile beim Streamen: _md_line schreibt in _rec, _show_partial ändert nur ab dem ersten anderen
+        # Stück.
+        # incremental=False: ganze Zeile neu (Vergleich in den Tests)
         self._rec: list | None = None
         self.incremental = True
         self.is_placeholder = False
@@ -102,20 +99,22 @@ class ChatView:
         self._depth = 0
         self._batch = 0
         self._follow = False
-        self._stick = True           # unten „kleben“ – wird nur durch eigenes Scrollen des Nutzers aufgehoben
+        self._stick = True  # unten „kleben“ – nur eigenes Scrollen des Nutzers hebt es auf
         self._padx = None
         self._sb = None              # Scrollbalken (attach_scrollbar) – fixed_column lässt ihm seinen Platz
         self.active = True           # vorn sichtbar (set_active)
         self._bubble_w = None
         self._layout_job = None
-        self._col_w = None           # Breite, die die Spalte gerade hat (_place_column)
-        self._col_job = None         # verzögertes Übernehmen einer neuen Breite beim Ziehen
+        self._col_w = self._col_h = None  # Größe, die die Spalte gerade hat (_place_column)
+        self._col_job = None         # verzögertes Übernehmen einer neuen Größe beim Ziehen
+        self._t_size = None          # zuletzt gemeldete Größe des Textfelds (_on_configure)
         self._col_t = 0.0            # Zeitpunkt der letzten Größenänderung des Rahmens (time.monotonic)
         self._anim_job = None
         self._live: set[int] = set()
         self._pending = False
-        # Einfügeposition: normalerweise das Ende; in einem Slot (eigener Platz einer Nachricht, z. B. im
-        # Gruppenchat, wo mehrere KIs gleichzeitig schreiben) dessen Marke. Siehe slot_new()/slot().
+        # Einfügeposition: das Ende, in einem Slot (eigener Platz einer Nachricht, z. B. mehrere KIs im Gruppenchat)
+        # dessen
+        # Marke
         self._at = "end-1c"
         self._pend_tag = "pending"
         self._pendings: set[str] = set()
@@ -178,7 +177,7 @@ class ChatView:
         self.f_h1, self.f_h2, self.f_h3 = f(17, "bold"), f(14, "bold"), f(12, "bold")
         self.f_mono, self.f_mono_s = f(10, family=MONO), f(9, family=MONO)
         self.f_gap, self.f_hair = f(4), f(1)
-        # Icons (icons.glyph) in der Größe des Texts daneben – ohne Icon-Schrift die Ersatzzeichen in FAMILY
+        # Icons in der Größe des Texts daneben – ohne Icon-Schrift die Ersatzzeichen
         ico = icons.FAMILY or FAMILY
         self.f_icons = {k: f(k, family=ico) for k in (9, 10, 11, 13)}
 
@@ -241,8 +240,7 @@ class ChatView:
         T("clickable")
         T("hover")
         T("live")
-        # Zuletzt (höchste Priorität): Schrift der Icons, etwas tiefer gesetzt – die Icon-Schrift sitzt sonst über
-        # der Mitte der Kleinbuchstaben. Farbe kommt von den übrigen Tags.
+        # Zuletzt (höchste Priorität): Schrift der Icons, etwas tiefer gesetzt; die Farbe kommt von den übrigen Tags.
         for k, fnt in self.f_icons.items():
             T(f"ico{k}", font=fnt, offset=-max(1, s(1)) if icons.FAMILY else 0)
 
@@ -266,7 +264,7 @@ class ChatView:
         self.bg = "#%02x%02x%02x" % (r // 257, g // 257, b // 257)
         if isinstance(self.t.master, tk.Frame):  # Rand neben der Spalte (fixed_column) wie der Verlauf
             self.t.master.configure(background=self.bg)
-        # Markierung auch ohne Tastaturfokus zeigen (Tk-Standard: dann unsichtbar) – wichtig für „Antworten“
+        # Markierung auch ohne Fokus zeigen – wichtig für „Antworten“
         self.t.configure(inactiveselectbackground=self.t.cget("selectbackground"))
         T = self.t.tag_configure
 
@@ -311,10 +309,9 @@ class ChatView:
         self._redraw_bubbles()
 
     def _readonly(self):
-        """Verlauf für den Nutzer schreibgeschützt, ohne state=disabled: Jedes configure eines tk.Text (auch
-        state oder cursor) lässt Tk den ganzen Verlauf neu vermessen – im langen Chat ~10 ms je Schreibschritt.
-        Ein eigener Bindtag vor „Text“ verwirft daher alles, was den Inhalt ändern würde; Markieren, Kopieren und
-        Blättern bleiben."""
+        """Verlauf schreibgeschützt ohne state=disabled (jedes configure ließe Tk den ganzen Verlauf neu vermessen):
+        ein
+        eigener Bindtag vor „Text“ verwirft alles, was den Inhalt ändert."""
         tag = "ChatReadOnly"
         self.t.bindtags((tag,) + self.t.bindtags())
         if self.t.bind_class(tag):
@@ -334,7 +331,7 @@ class ChatView:
 
     @contextmanager
     def batch(self):
-        """Viele Blöcke auf einmal schreiben (gespeicherten Chat anzeigen): erst am Ende einmal ans Ende scrollen."""
+        """Viele Blöcke auf einmal schreiben (gespeicherter Chat): erst am Ende einmal ans Ende scrollen."""
         self._batch += 1
         try:
             yield
@@ -372,10 +369,9 @@ class ChatView:
         sb.configure(command=command, cursor="arrow")  # sonst erbte er den Zeiger des Rahmens (_set_cursor)
 
     def fixed_column(self):
-        """Textfeld mit fester Breite (Spalte + Rand) mittig in seinen Rahmen (tk.Frame) setzen statt über die ganze
-        Breite: Beim Ziehen am Fensterrand wird es dann nur verschoben. Vorher änderte sich bei jedem Schritt seine
-        Breite, und Tk brach Chat und Teamwork-Verlauf komplett neu um (langer Chat: ~190 ms je Schritt, beide Ebenen
-        liegen in derselben Zelle). Nur in einem schmaleren Fenster ändert sich die Breite noch."""
+        """Textfeld mit fester Breite mittig in seinen Rahmen setzen statt über die ganze Breite – beim Ziehen am
+        Fensterrand
+        wird es nur verschoben, statt alles neu umzubrechen."""
         self._padx = self._s(24)
         self.t.configure(padx=self._padx)  # einmal beim Aufbau – danach nie wieder configure (vermisst alles neu)
         frame = self.t.master
@@ -383,20 +379,18 @@ class ChatView:
         bind_wheel(frame, self._on_wheel)  # auch neben der Spalte scrollen
 
     def set_active(self, active: bool):
-        """Vorn (sichtbar) oder verdeckt hinter der anderen Ebene (Chat | Teamwork, set_mode): Verdeckt folgt die
-        Ansicht Größenänderungen nicht – sonst bräche Tk im schmalen Fenster auch sie bei jedem Schritt neu um –,
-        beim Vorholen holt sie das einmal nach."""
+        """Vorn oder verdeckt (set_mode): verdeckt folgt die Ansicht keinen Größenänderungen und holt das beim Vorholen
+        nach."""
         self.active = active
         if active:
             self._place_column()
 
     def _place_column(self, e=None):
-        """Spalte mittig setzen. Ist das Fenster schmaler als die Spalte, ändert sich beim Ziehen ihre Breite – dann
-        bricht Tk den ganzen Verlauf neu um (Windows, langer Chat: ~40 ms je Schritt, das Ziehen ruckelt). Deshalb
-        bleibt die Breite beim Ziehen, wie sie ist (die Spalte wird nur verschoben bzw. rechts abgeschnitten), und
-        die neue kommt einmal, sobald die Größe COLUMN_SETTLE_MS lang gleich bleibt. Ein einzelner Sprung
-        (Maximieren, Andocken an den Bildschirmrand, Seitenleiste) gilt sofort – verzögert wird nur, wenn die
-        vorige Änderung weniger als COLUMN_SETTLE_MS zurückliegt."""
+        """Spalte mittig setzen. Jede Größenänderung lässt Tk den sichtbaren Verlauf neu setzen – beim Ziehen bleibt
+        die
+        Größe deshalb (verschoben, unten bündig solange _stick, vom Rahmen abgeschnitten); die neue kommt, sobald
+        das
+        Ziehen COLUMN_SETTLE_MS innehält. Ein einzelner Sprung (Maximieren) gilt sofort."""
         if not self.active:
             return
         frame = self.t.master
@@ -407,18 +401,22 @@ class ChatView:
         if self._col_job:
             self.t.after_cancel(self._col_job)
             self._col_job = None
+        y = 0
         if e is not None:
             now = time.monotonic()
             dragging, self._col_t = now - self._col_t < COLUMN_SETTLE_MS / 1000, now
-            if dragging and self._col_w and width != self._col_w:
+            if dragging and self._col_w and self._col_h and (width, height) != (self._col_w, self._col_h):
                 self._col_job = self.t.after(COLUMN_SETTLE_MS, self._settle_column)
-                width = self._col_w
-        self._col_w = width
-        self.t.place(x=max(0, (avail - width) // 2), y=0, width=width, height=height)
+                y = height - self._col_h if self._stick else 0
+                width, height = self._col_w, self._col_h
+        self._col_w, self._col_h = width, height
+        self.t.place(x=max(0, (avail - width) // 2), y=y, width=width, height=height)
 
     def _settle_column(self):
         self._col_job = None
         self._place_column()
+        if self._stick:  # vor dem Neuzeichnen ans Ende (die neue Größe gilt erst im Leerlauf)
+            self.t.after_idle(lambda: self._stick and self.t.see("end"))
 
     def _new(self, kind: str, **info) -> int:
         self._n += 1
@@ -466,8 +464,7 @@ class ChatView:
             except tk.TclError:
                 pass
         self.bubbles.clear()
-        # Vorschaubilder: nur die zuletzt benutzten behalten (ein Neuaufbau derselben Ansicht lädt sie dann nicht
-        # neu, über viele Chats sammeln sie sich nicht an) – jetzt zeigt sie keine Zeichenfläche mehr
+        # Vorschaubilder: nur die zuletzt benutzten behalten – jetzt zeigt sie keine Zeichenfläche mehr
         for key in list(self._thumbs)[:-THUMB_KEEP]:
             del self._thumbs[key]
         for tag in self.t.tag_names():
@@ -490,9 +487,8 @@ class ChatView:
 
     def user(self, text: str, files: list[dict] | None = None, quote: str | None = None,
              actions: dict | None = None):
-        """Nutzernachricht rechts: optional ein Zitat (Antwort auf eine markierte Stelle) und Datei-Kärtchen (name,
-        info, path), darunter die Sprechblase. actions zeigt beim Darüberfahren „Kopieren“ unter der Blase,
-        mit {"on_edit": f(neuer_text) -> bool} auch „Bearbeiten“ (actions={} = nur Kopieren)."""
+        """Nutzernachricht rechts: optional Zitat und Datei-Kärtchen, darunter die Blase. actions: beim Darüberfahren
+        „Kopieren“, mit {"on_edit": f(neuer_text) → bool} auch „Bearbeiten“."""
         self._ensure()
         self.md_finish()
         self.hide_pending()
@@ -533,8 +529,9 @@ class ChatView:
     # ---------------------------------------------------------------- Kopieren / Bearbeiten eigener Nachrichten
 
     def _user_actions(self, bubble: tk.Canvas, text: str, actions: dict, hover: list, base: str = "uact"):
-        """Zeile „Kopieren   Bearbeiten“ (mit Icons) unter der Blase – unsichtbar (Hintergrundfarbe), bis die Maus über
-        der Nachricht ist. base "oact": linksbündig unter der Blase eines anderen (Gruppenchat)."""
+        """Zeile „Kopieren   Bearbeiten“ unter der Blase – unsichtbar, bis die Maus über der Nachricht ist. base
+        "oact":
+        linksbündig (Gruppenchat)."""
         cur, count = actions.get("versions") or (0, 1)
         n = self._new("umsg", text=text, canvas=bubble, on_edit=actions.get("on_edit"), shown=False, cur=cur,
                       on_version=actions.get("on_version"), base=base)
@@ -590,8 +587,7 @@ class ChatView:
                 self.t.tag_configure(f"uact:{n}", foreground=self.col["muted"] if b["shown"] else self.bg)
 
     def _begin_edit(self, n: int):
-        """Blase durch ein Eingabefeld ersetzen. Die Blase wird nur versteckt (elide) – aus dem Text gelöschte
-        eingebettete Fenster zerstört Tk, beim Abbrechen kommt sie so unverändert zurück."""
+        """Blase durch ein Eingabefeld ersetzen; die Blase wird nur versteckt (elide), damit Tk sie nicht zerstört."""
         b = self.blocks.get(n)
         if not b or b.get("editing") or not b.get("on_edit"):
             return
@@ -629,7 +625,7 @@ class ChatView:
             self.t.tag_configure(f"uline:{n}", elide=False)
 
     def _editor(self, n: int, text: str) -> tuple[tk.Frame, tk.Text]:
-        """Bearbeitungsfeld in Blasenbreite mit „Abbrechen“/„Senden“ (Enter sendet, Umschalt+Enter = neue Zeile)."""
+        """Bearbeitungsfeld mit „Abbrechen“/„Senden“ (Enter sendet, Umschalt+Enter = neue Zeile)."""
         col, s = self.col, self._s
         frame = tk.Frame(self.t, background=self.bg, highlightthickness=0)
         width = max(20, (self._bubble_max() - 2 * s(12)) // max(1, self.f_base.measure("0")))
@@ -684,8 +680,7 @@ class ChatView:
     # ---------------------------------------------------------------- Gruppenchat: andere Teilnehmer (links)
 
     def sender(self, name: str, sub: str = "", color: str | None = None, ai: bool = False):
-        """Absenderzeile über einer Nachricht anderer (Mensch oder KI), z. B. „Max-KI  ·  Qwen3.8-27B“ – bei einer
-        KI mit Icon davor."""
+        """Absenderzeile über einer Nachricht anderer, z. B. „Max-KI  ·  Qwen3.8-27B“ – bei einer KI mit Icon."""
         self._ensure()
         self.md_finish()
         tags = ("who",)
@@ -702,8 +697,7 @@ class ChatView:
             self.t.insert(self._at, "\n", "who")
 
     def other(self, text: str, files: list[dict] | None = None):
-        """Nachricht eines anderen Menschen: links, neutrale Blase (Kärtchen darüber), beim Darüberfahren
-        „Kopieren“ darunter."""
+        """Nachricht eines anderen Menschen: links, neutrale Blase, beim Darüberfahren „Kopieren“."""
         self._ensure()
         self.md_finish()
         hover: list[tk.Canvas] = []
@@ -810,8 +804,8 @@ class ChatView:
         return small
 
     def _draw_files(self, c: tk.Canvas, files: list[dict]):
-        """Datei-Kärtchen: farbiges Typ-Abzeichen, Dateiname und Infozeile – bei Bildern stattdessen das
-        Vorschaubild über Name und Infozeile; mehrere Kärtchen umbrechen."""
+        """Datei-Kärtchen: Typ-Abzeichen, Name und Infozeile – bei Bildern das Vorschaubild darüber; mehrere
+        umbrechen."""
         if not self.col:
             return
         c.delete("all")
@@ -879,8 +873,7 @@ class ChatView:
         return None
 
     def _bind_cards(self, c: tk.Canvas):
-        """Kärtchen mit "action" (Teamwork: Herunterladen) reagieren auf einen Klick; die übrigen öffnet ein
-        Doppelklick (angehängte Datei)."""
+        """Kärtchen mit "action" reagieren auf einen Klick, die übrigen auf einen Doppelklick."""
         def click(_e):
             card = self._card_at(c)
             if card and card.get("action"):
@@ -904,7 +897,7 @@ class ChatView:
         return ""
 
     def redraw_cards(self, cards: list[dict]):
-        """Nur die Kärtchen-Zeilen neu zeichnen, die eines dieser Kärtchen enthalten (z. B. Vorschau nachgeladen)."""
+        """Nur die Kärtchen-Zeilen neu zeichnen, die eines dieser Kärtchen enthalten."""
         wanted = {id(card) for card in cards}
         for c, kind, data in self.bubbles:
             if kind == "files" and c.winfo_exists() and any(id(f) in wanted for f in data):
@@ -921,8 +914,12 @@ class ChatView:
                 else:
                     self._draw_bubble(c, data, other=kind == "obubble")
 
-    def _on_configure(self, _e=None):
+    def _on_configure(self, e=None):
         self._hide_quote_pop()
+        size = (e.width, e.height) if e else None
+        if size and size == self._t_size:  # nur verschoben (Ziehen am Fensterrand): nichts neu zu setzen
+            return
+        self._t_size = size
         if self._layout_job:
             self.t.after_cancel(self._layout_job)
         self._layout_job = self.t.after(40, self._relayout)
@@ -957,8 +954,8 @@ class ChatView:
         self.t.mark_gravity(self.md["mark"], "left")
 
     def md_append(self, text: str):
-        """Hängt gestreamten Text an. Fertige Zeilen werden endgültig gesetzt, die angefangene letzte Zeile
-        wird bei jedem Aufruf neu gezeichnet (so wird z. B. **fett** fett, sobald es geschlossen ist)."""
+        """Hängt gestreamten Text an: fertige Zeilen werden endgültig gesetzt, die angefangene letzte wird
+        nachgeführt."""
         if not text:
             return
         self._ensure()
@@ -1000,11 +997,10 @@ class ChatView:
         return len(text) + (sum(1 for ch in text if ord(ch) > 0xFFFF) * self._wide if self._wide else 0)
 
     def _show_partial(self, pieces: list[tuple[str, tuple]]):
-        """Angefangene Zeile zeigen: gleiche Stücke am Anfang und am Ende bleiben stehen, nur dazwischen wird ersetzt;
-        wächst bloß ein Textstück, kommt nur der neue Text dazu. Der Zeilenumbruch am Ende bleibt so stehen – würde er
-        mit gelöscht, verschmölze Tk die (lange) Zeile kurz mit der nächsten und vermäße sie danach ganz neu (~35 ms bei
-        2000 Zeichen, bei jedem Schritt). Stimmt die Länge im Textfeld nicht mit der Buchführung überein (sollte nie
-        passieren), wird die Zeile wie früher ganz neu gesetzt."""
+        """Angefangene Zeile zeigen: gleiche Stücke am Anfang und Ende bleiben, nur dazwischen wird ersetzt. Der
+        Zeilenumbruch bleibt stehen – sonst vermäße Tk die lange Zeile jedes Mal neu. Passt die Buchführung nicht,
+        wird die
+        Zeile ganz neu gesetzt."""
         md = self.md
         old = md.get("shown") or []
         lengths = [self._tk_len(text) for text, _ in old]
@@ -1050,8 +1046,8 @@ class ChatView:
         self.md = None
 
     def _md_line(self, line: str, partial: bool, following: str | None = None):
-        """following: die nächste schon fertige Zeile (falls bekannt) – folgen weitere Tabellenzeilen, wird die
-        Tabelle erst nach der letzten gesetzt statt nach jeder Zeile neu (gespeicherte Chats öffnen)."""
+        """following: die nächste fertige Zeile – folgen weitere Tabellenzeilen, wird die Tabelle erst nach der letzten
+        gesetzt."""
         md = self.md
         ins = self._ins
         if md["code"] is not None:
@@ -1293,9 +1289,9 @@ class ChatView:
     # ================================================================ Slots (Plätze für gleichzeitiges Schreiben)
 
     def slot_new(self) -> str:
-        """Reserviert am Ende des Verlaufs einen Platz für eine Nachricht. Mit `with view.slot(id):` schreiben
-        alle Methoden (md_append, think_*, tool_*, footer …) dorthin – auch wenn danach schon weitere
-        Nachrichten folgen. So können mehrere KIs gleichzeitig antworten."""
+        """Reserviert am Ende einen Platz für eine Nachricht; mit `with view.slot(id):` schreiben alle Methoden dorthin
+        –
+        so können mehrere KIs gleichzeitig antworten."""
         self._ensure()
         self.md_finish()
         self._n += 1
@@ -1415,8 +1411,7 @@ class ChatView:
         return b["secs"]
 
     def think_static(self, text: str, title: str | None = None, secs: int | None = None, icon: str = "✻") -> int:
-        """Fertiger, zugeklappter Block (Denkprozess eines gespeicherten Chats – oder mit icon „≡“ die
-        Zusammenfassung älterer Nachrichten)."""
+        """Fertiger, zugeklappter Block (Denkprozess eines gespeicherten Chats, mit icon „≡“ die Zusammenfassung)."""
         self._ensure()
         self.md_finish()
         n = self._new("think", open=False, live=False, t0=0, title=title, secs=secs, started=True, held="",
@@ -1484,9 +1479,8 @@ class ChatView:
     # ---------------------------------------------------------------- Sonstiges
 
     def footer(self, raw: str, tps: float | None = None, undo=None, speak=None):
-        """Zeile unter einer fertigen Antwort: „Kopieren“ (Markdown-Text), ggf. „Vorlesen“ (speak(raw) – startet bzw.
-        beendet das Vorlesen), ggf. „Rückgängig“ (undo() macht die Datei-Änderungen dieser Antwort rückgängig) und ggf.
-        Tokens pro Sekunde."""
+        """Zeile unter einer fertigen Antwort: „Kopieren“, ggf. „Vorlesen“ (speak), „Rückgängig“ (undo) und Tokens je
+        Sekunde."""
         self.md_finish()
         n = self._new("copy", text=raw)
         with self._edit():
@@ -1502,8 +1496,7 @@ class ChatView:
             self.t.insert(self._at, "\n", "footer")
 
     def undo_link(self, undo, inline: bool = False):
-        """„Rückgängig“ mit Icon: in der Fußzeile (inline) oder als eigene Zeile, wenn eine Antwort Dateien geändert
-        hat, aber ohne Text endete (z. B. gestoppt)."""
+        """„Rückgängig“: in der Fußzeile oder als eigene Zeile, wenn eine Antwort ohne Text endete."""
         if not inline:
             self._ensure()
             self.md_finish()
@@ -1516,9 +1509,9 @@ class ChatView:
                 self.t.insert(self._at, "\n", "footer")
 
     def link_matches(self, pattern, start: str, on_click, where: set) -> int:
-        """Treffer von pattern (re.Pattern) im Antworttext ab start klickbar machen – nur in Text mit einem der Tags
-        where (z. B. Absätze, Listen, Tabellen; nicht in Werkzeug-Kästen). on_click(match) nach dem Klick. Für
-        Quellenangaben wie „Vertrag.pdf, Seite 4“ (quellen.py)."""
+        """Treffer von pattern im Antworttext ab start klickbar machen (nur in Text mit einem der Tags where);
+        on_click(match)
+        – z. B. „Vertrag.pdf, Seite 4“."""
         try:
             start = self.t.index(start)
         except tk.TclError:
@@ -1588,9 +1581,8 @@ class ChatView:
         return "break"
 
     def _scroll_step(self):
-        """Weiches Scrollen nach der vergangenen Zeit: in dt rückt die Ansicht um 1 − e^(−dt/τ) der Reststrecke vor
-        (nach ~0,15 s am Ziel). Hängt ein Schritt (Zeichnen dauert länger), holt der nächste auf, statt langsamer zu
-        werden; Pixelreste werden mitgezählt."""
+        """Weiches Scrollen nach der vergangenen Zeit: je Schritt 1 − e^(−dt/τ) der Reststrecke (nach ~0,15 s am Ziel);
+        ein hängender Schritt wird aufgeholt."""
         self._scroll_job = None
         now = time.perf_counter()
         dt, self._scroll_t = min(now - self._scroll_t, 0.05), now
@@ -1623,8 +1615,7 @@ class ChatView:
         self._scroll_left = 0.0
 
     def _set_cursor(self, name: str):
-        """Mauszeiger über dem Verlauf – gesetzt am Rahmen um das Textfeld, das ihn erbt (kostet ~0,1 ms statt
-        ~10 ms im langen Chat). Unter Windows zusätzlich sofort, sonst erst bei der nächsten Mausbewegung."""
+        """Mauszeiger über dem Verlauf – am Rahmen gesetzt, den das Textfeld erbt (viel billiger als am Textfeld)."""
         if name == self._cursor:
             return
         self._cursor = name

@@ -1,11 +1,6 @@
-"""Teamwork: gemeinsamer Projektordner beim Gastgeber.
-
-ProjectFolder führt die Dateiaktionen aller KIs im Raum aus (RoomServer → /api/project, Werkzeuge projekt_* in
-agent.py): nur innerhalb des Ordners, mit Grenzen, der alten Fassung jeder geänderten oder gelöschten Datei im
-Versionsordner und Konflikterkennung (eine vorhandene Datei überschreibt nur, wer ihren aktuellen Stand gelesen hat).
-Befehle gibt es hier bewusst nicht – Gäste führen auf dem Rechner des Gastgebers nichts aus. Fehlermeldungen nennen
-nur Pfade relativ zum Projektordner (der volle Pfad verriete z. B. den Benutzernamen des Gastgebers).
-"""
+"""Teamwork: gemeinsamer Projektordner beim Gastgeber. ProjectFolder führt die Dateiaktionen aller KIs aus (nur im
+Ordner, mit Grenzen, alter Fassung im Versionsordner und Konflikterkennung). Befehle gibt es bewusst nicht;
+Fehlermeldungen nennen nur relative Pfade (der volle verriete den Benutzernamen)."""
 
 import hashlib
 import os
@@ -23,7 +18,7 @@ from agent import EXEC_SUFFIXES, SKIP_DIRS, ToolError, _numbered, _read_text_fil
     search_files
 
 READ_MAX = 20 * 1024 * 1024         # größere Dateien liest projekt_read nicht
-WRITE_MAX = 2 * 1024 * 1024         # Zeichen je projekt_write/edit (eine Anfrage an den Gastgeber hat höchstens 4 MB)
+WRITE_MAX = 2 * 1024 * 1024  # Zeichen je projekt_write/edit (eine Anfrage hat höchstens 4 MB)
 FILE_MAX = 100 * 1024 * 1024        # je hoch- bzw. heruntergeladener Datei (wie room.MAX_FILE)
 ADDED_MAX = 500 * 1024 * 1024       # so viel dürfen die KIs seit der Freigabe insgesamt hinzufügen
 TREE_MAX = 2000                     # so viele Dateien listet „tree“ (ganzen Ordner herunterladen) höchstens
@@ -32,9 +27,8 @@ WRITE_OPS = {"write", "edit", "mkdir", "delete", "put"}
 ARCHIVES = {".zip", ".7z", ".rar", ".tar", ".gz"}
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)), *(f"LPT{i}" for i in range(10))}
 MONHIP_DIR = plattform.CODE_DIR  # dazu der Datenordner (roomui: app_dir)
-# Programme/Skripte (und Office mit Makros): beim Herunterladen warnen, von Gästen geschrieben markieren
-# Abbilder (.iso, .vhd …): Windows bindet sie beim Öffnen ein – die Dateien darin tragen dann keine Markierung
-# „aus dem Internet“ mehr
+# Programme/Skripte (und Office mit Makros): beim Herunterladen warnen, von Gästen geschrieben markieren. Abbilder
+# (.iso, .vhd …) bindet Windows beim Öffnen ein – ihr Inhalt trüge keine Internet-Markierung mehr
 RISKY_SUFFIXES = EXEC_SUFFIXES | {".msi", ".dll", ".sys", ".psm1", ".appx", ".msix", ".docm", ".xlsm", ".pptm",
                                   ".iso", ".img", ".vhd", ".vhdx"}
 
@@ -68,22 +62,20 @@ def file_kind(path: Path) -> str:
 
 
 def remove_tree(path: Path):
-    """Ordner samt Inhalt löschen – auch schreibgeschützte Dateien (shutil.rmtree scheitert unter Windows daran;
-    alte Fassungen übernehmen den Schreibschutz der Originale)."""
+    """Ordner samt Inhalt löschen, auch schreibgeschützte Dateien (shutil.rmtree scheitert unter Windows daran)."""
     def unlock(func, p, _exc):
         os.chmod(p, stat.S_IWRITE)
         func(p)
     shutil.rmtree(path, onexc=unlock)
 
 
-# nicht /var und /run: dort liegen bei manchen Systemen Benutzerordner (/var/home) und USB-Laufwerke (/run/media)
+# nicht /var und /run: dort liegen manchmal Benutzerordner und USB-Laufwerke
 LINUX_SYSTEM_DIRS = ("bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "opt", "proc", "sbin", "snap", "sys", "usr")
 
 
 def unsafe_root(root: Path, *also: Path) -> str | None:
-    """Warum dieser Ordner nicht freigegeben werden darf – sonst None. Gesperrt sind Laufwerke, der Benutzerordner
-    und alles darüber, Windows-, Programm- und AppData-Ordner (dort ließe sich Code ablegen, der von selbst startet)
-    und Monhip selbst (Programmcode und Daten; also: weitere solche Ordner, z. B. der Datenordner in Tests)."""
+    """Warum dieser Ordner nicht freigegeben werden darf, sonst None: Laufwerke, Benutzerordner und darüber, System-,
+    Programm- und AppData-Ordner (Autostart-Code) sowie Monhip selbst."""
     root = Path(root).resolve()
 
     def within(a: Path, b: Path) -> bool:  # a liegt in b (oder ist b)
@@ -97,7 +89,7 @@ def unsafe_root(root: Path, *also: Path) -> str | None:
         value = os.environ.get(name)
         if value and within(root, Path(value).resolve()):
             return "ein Windows-, Programm- oder AppData-Ordner"
-    if os.name != "nt":  # Linux: Systemordner und versteckte Einstellungen im Benutzerordner (Autostart, Shell …)
+    if os.name != "nt":  # Linux: Systemordner und versteckte Einstellungen im Benutzerordner
         home = Path.home()
         for system in (*(Path("/" + d) for d in LINUX_SYSTEM_DIRS),
                        *(home / d for d in (".config", ".local", ".cache", ".ssh", ".gnupg", ".mozilla"))):
@@ -123,9 +115,9 @@ class ProjectFolder:
         return {"name": self.root.name, "write": self.write}
 
     def run(self, op: str, args: dict, member: str, who: str, host: bool) -> dict:
-        """Eine Aktion eines Teilnehmers (who = Name seiner KI) → {"text": …}; Fehler als ProjectError.
-        Dazu „put“ (Datei hochladen: args data = Bytes, overwrite), „file“ (Herunterladen → {"path"}, nur beim
-        Gastgeber) und „tree“ (Dateien eines Ordners mit Größe, zum Herunterladen)."""
+        """Aktion eines Teilnehmers (who = Name seiner KI) → {"text": …}; Fehler als ProjectError. Dazu „put“
+        (hochladen),
+        „file“ (herunterladen, nur beim Gastgeber) und „tree“ (Dateien eines Ordners)."""
         fn = {"list": self._list, "read": self._read, "search": self._search, "write": self._write,
               "edit": self._edit, "mkdir": self._mkdir, "delete": self._delete, "put": self._put,
               "file": self._file, "tree": self._tree}.get(op)
@@ -177,8 +169,7 @@ class ProjectFolder:
         return hashlib.sha1(data).hexdigest()[:16]
 
     def _keep_old(self, full: Path, rel: str, who: str, move: bool = False):
-        """Alte Fassung (bzw. Gelöschtes) in den Versionsordner: <Zeit bis auf Mikrosekunden>-<KI>/<Pfad> – so sortiert
-        der Name genau nach Alter (die ältesten fallen weg)."""
+        """Alte Fassung bzw. Gelöschtes in den Versionsordner: <Zeit µs>-<KI>/<Pfad> – sortiert nach Alter."""
         if not self.versions:
             if move:
                 remove_tree(full) if full.is_dir() else full.unlink()
@@ -313,8 +304,8 @@ class ProjectFolder:
     # ------------------------------------------------------------ Dateien von/zu den Rechnern der KIs
 
     def _put(self, a, member, who, host):
-        """Eine Datei vom Rechner einer KI ablegen (beliebige Art, auch Bilder/Programme). Eine vorhandene wird nur
-        mit overwrite ersetzt – die alte Fassung kommt in den Versionsordner."""
+        """Datei vom Rechner einer KI ablegen; eine vorhandene nur mit overwrite (die alte kommt in den
+        Versionsordner)."""
         data = a.get("data")
         if not isinstance(data, bytes):
             raise ProjectError("Keine Daten.")
@@ -352,8 +343,7 @@ class ProjectFolder:
         return {"path": full}
 
     def _tree(self, a, member, who, host):
-        """Dateien unter einem Ordner (bzw. die eine Datei): [[Pfad relativ zum Projektordner, Größe], …] – ohne
-        Ordner wie .git oder node_modules (lassen sich beim Bauen neu erzeugen)."""
+        """Dateien unter einem Ordner: [[Pfad, Größe], …] – ohne .git, node_modules und Ähnliches."""
         full, rel = self._path(a.get("path"))
         if full.is_file():
             return {"kind": "file", "base": rel, "files": [[rel, full.stat().st_size]]}

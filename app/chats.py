@@ -1,5 +1,4 @@
-"""Speichert Chats als JSON-Dateien im Ordner chats/ des Datenordners (plattform.DATA_DIR, meist neben
-Monhip.pyw)."""
+"""Chats als JSON-Dateien in chats/ des Datenordners (plattform.DATA_DIR)."""
 
 from i18n import tr
 
@@ -36,7 +35,7 @@ def save(chat: dict, touch: bool = True):
     CHAT_DIR.mkdir(exist_ok=True)
     if touch:
         chat["updated"] = datetime.now().isoformat(timespec="seconds")
-    # Nachrichten immer zuletzt: die Chatliste liest nur den Dateianfang (_meta) – dort muss z. B. „experte“ stehen
+    # Nachrichten zuletzt: die Chatliste liest nur den Dateianfang (_meta)
     data = {k: v for k, v in chat.items() if k != "messages"}
     data["messages"] = chat.get("messages", [])
     tmp = _file(chat["id"]).with_suffix(".tmp")
@@ -57,8 +56,8 @@ def delete(chat_id: str):
 
 
 def store_image(chat_id: str, src: Path, thumb: Path | None = None) -> str:
-    """Kopiert ein angehängtes Bild (und sein Vorschaubild) zum Chat, damit es auch dann noch ans Modell
-    geht, wenn das Original gelöscht wird. Gibt den Pfad relativ zu IMAGE_DIR zurück."""
+    """Kopiert ein angehängtes Bild (samt Vorschau) zum Chat, damit es auch ohne Original ans Modell geht. → Pfad
+    relativ zu IMAGE_DIR."""
     folder = IMAGE_DIR / chat_id
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{secrets.token_hex(3)}-{src.name}"

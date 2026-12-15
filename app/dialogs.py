@@ -1,8 +1,5 @@
-"""Dialoge im Design des Programms – Ersatz für tkinter.messagebox (dessen Fenster sich nicht einfärben lassen)
-und gemeinsames Grundgerüst für alle eigenen Fenster: window() anlegen, present() mittig einblenden.
-
-setup(root, theme, ui_scale) einmal in App.__init__; ohne setup fallen die Meldungen auf messagebox zurück.
-"""
+"""Dialoge im Design des Programms (statt tkinter.messagebox, dessen Fenster sich nicht einfärben lassen) und
+Grundgerüst für eigene Fenster: window() anlegen, present() mittig einblenden. setup() einmal in App.__init__."""
 
 from i18n import error_text, tr
 
@@ -21,7 +18,7 @@ _root: tk.Tk | None = None
 _theme = None
 _scale = 1.0
 
-# Art → Symbol, Farbschlüssel der Palette, Farbe für „Windows-Standard“, Hinweiston (MessageBeep)
+# Art → Symbol, Farbschlüssel, Farbe für „Windows-Standard“, Hinweiston
 _KINDS = {
     "info": ("i", "accent", "#0067c0", 0x40),
     "error": ("!", "error", "#c42b1c", 0x10),
@@ -63,8 +60,7 @@ def window(title: str, parent: tk.Misc | None = None, resizable: bool = False) -
 
 def present(win: tk.Toplevel, parent: tk.Misc | None = None, size: tuple[int, int] | None = None,
             modal: bool = False, focus: tk.Misc | None = None):
-    """Mittig über parent einblenden (Titelleiste gefärbt, weich). modal: Eingaben sperren und warten, bis das
-    Fenster zu ist."""
+    """Mittig über parent einblenden. modal: Eingaben sperren und warten, bis das Fenster zu ist."""
     parent = _parent(parent)
     parent.update_idletasks()
     win.update_idletasks()
@@ -98,8 +94,8 @@ def askyesno(title: str, message: str, parent: tk.Misc | None = None) -> bool:
 
 def ask_with_option(title: str, message: str, option: str, yes: str, no: str,
                     parent: tk.Misc | None = None) -> tuple[bool, bool]:
-    """Frage mit eigenen Knopftexten und einem Häkchen darunter (z. B. „Nicht mehr fragen“) → (Ja?, Häkchen?).
-    Das Häkchen zählt nur zusammen mit Ja – wer abbricht, will wieder gefragt werden."""
+    """Frage mit eigenen Knopftexten und Häkchen (z. B. „Nicht mehr fragen“) → (Ja?, Häkchen?); das Häkchen zählt nur
+    mit Ja."""
     box = {"option": option, "yes": yes, "no": no}
     answer = _show("question", title, message, parent, box)
     return answer, answer and box.get("checked", False)

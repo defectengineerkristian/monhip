@@ -1,5 +1,4 @@
-"""Projekt-Anweisungen: MONHIP.md, AGENTS.md oder CLAUDE.md in einem freigegebenen Ordner kommen in den
-System-Prompt – so kennt das Modell die Regeln eines Projekts, ohne danach suchen zu müssen."""
+"""Projekt-Anweisungen: MONHIP.md, AGENTS.md oder CLAUDE.md eines freigegebenen Ordners kommen in den System-Prompt."""
 
 from pathlib import Path
 

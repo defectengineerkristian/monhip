@@ -1,9 +1,6 @@
-"""Checkpoints: Bevor der Agent eine Datei oder einen Ordner ändert, wird der alte Stand gesichert – ein Checkpoint
-je Antwort. checkpoint_zurueck stellt alles wieder her, was in einer Antwort geändert wurde.
-
-Gespeichert in checkpoints/<nr>/ neben der App: stand.json und Kopien (0000, 0001 …); Verschiebungen werden nur
-vermerkt (save_move), nicht kopiert – zurück geht es mit derselben Bewegung rückwärts. Nicht erfasst: Befehle
-(run_command, run_python, Hintergrund-Prozesse), Git (hat seine eigene Geschichte) und der Teamwork-Projektordner."""
+"""Checkpoints: Bevor der Agent etwas ändert, wird der alte Stand gesichert – einer je Antwort; checkpoint_zurueck
+stellt ihn wieder her. Ablage in checkpoints/<nr>/ (stand.json und Kopien); Verschiebungen nur vermerkt
+(save_move). Nicht erfasst: Befehle, Hintergrund-Prozesse, Git und der Teamwork-Projektordner."""
 
 import json
 import os
@@ -17,7 +14,7 @@ from i18n import tr
 
 DIR = plattform.DATA_DIR / "checkpoints"  # erst beim Aufruf gelesen – Tests biegen ihn um
 KEEP = 30                       # so viele Checkpoints bleiben, ältere werden gelöscht
-MAX_SIZE = 50 * 1024 * 1024     # größere Dateien bzw. Ordner werden nicht gesichert (steht im Checkpoint)
+MAX_SIZE = 50 * 1024 * 1024  # größere Dateien bzw. Ordner werden nicht gesichert
 _lock = threading.Lock()
 _restoring: set[int] = set()    # wird gerade wiederhergestellt – nicht als alt löschen
 
@@ -109,8 +106,7 @@ class Checkpoint:
         self.time = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
 
     def _covered(self, path: Path) -> bool:
-        """Schon gesichert – der Pfad selbst oder ein Ordner darüber, dessen ganzer Inhalt gesichert ist. Was erst in
-        dieser Antwort hineinverschoben wurde, deckt der Ordner nicht ab: dessen Inhalt kommt von woanders."""
+        """Schon gesichert – der Pfad oder ein ganz gesicherter Ordner darüber (ohne erst Hineinverschobenes)."""
         key = str(path).casefold()  # Windows: Groß-/Kleinschreibung egal
 
         def inside(p: str) -> bool:
@@ -167,10 +163,9 @@ class Checkpoint:
 
 
 def restore(nr: int, recycle, before: "Checkpoint | None" = None, base: Path | None = None) -> list[str]:
-    """Stellt den Stand vor Checkpoint nr wieder her – in umgekehrter Reihenfolge, damit bei mehreren Änderungen am
-    selben Ort der Anfangsstand gewinnt. recycle(pfad) räumt den jetzigen Stand weg (Papierkorb), before sichert
-    ihn vorher (der Checkpoint der laufenden Antwort – so lässt sich auch das Zurücksetzen zurücknehmen).
-    → Zeilen fürs Ergebnis."""
+    """Stand vor Checkpoint nr wiederherstellen, rückwärts (bei mehreren Änderungen am selben Ort gewinnt der Anfang).
+    recycle(pfad) räumt den jetzigen Stand in den Papierkorb, before sichert ihn vorher (auch das Zurücksetzen lässt
+    sich so zurücknehmen). → Zeilen fürs Ergebnis."""
     base = base or DIR
     data = load(nr, base)
     folder = base / str(int(nr))

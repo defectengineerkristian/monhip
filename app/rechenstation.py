@@ -1,11 +1,6 @@
 """Rechenstation – Oberfläche und Ablauf (Netz: rechenstation_netz.py). Ein PC gibt sein Sprachmodell frei, andere
-Monhip-Rechner wählen es oben in der Modellauswahl („Modell · Name des PCs“): gerechnet wird dort, Werkzeuge, Dateien
-und Rückfragen bleiben auf dem eigenen Rechner. Zu finden im Bereich „Netzwerk“ unter „RECHENSTATION“; gekoppelt wird über
-„Im Heimnetz suchen“ (teamwork.RoomMode.dialog_find).
-
-config.json: „freigabe“ (on, name, bind, port, wechseln, id), „freigabe_geraete“ (gekoppelte Geräte mit Schlüssel)
-und „rechenstationen“ (gekoppelte PCs mit Schlüssel und zuletzt bekannter Modellliste).
-"""
+Monhip-Rechner wählen es in der Modellauswahl („Modell · Name des PCs“): gerechnet wird dort, Werkzeuge, Dateien
+und Rückfragen bleiben lokal. config.json: „freigabe“, „freigabe_geraete“, „rechenstationen“."""
 
 from i18n import error_text, tr
 
@@ -51,7 +46,7 @@ class Rechenstation:
         self.denied: set[str] = set()             # … dort nicht mehr zugelassen (Gerät entfernt)
         self.version = 0                          # zählt Änderungen – die Leiste „Netzwerk“ baut sich danach neu
         self._menus: dict[tuple, tuple] = {}      # Einträge → (PopupMenu, Befehle) – _popup
-        # Fernarbeit am PC: Verlauf je Gerät (Text, Stil, Datei) und offene Fenster „… steuern“; bereite Geräte
+        # Fernarbeit am PC: Verlauf je Gerät und offene Fenster „… steuern“; bereite Geräte
         self.remote_log: dict[str, list] = {}
         self.windows: dict[str, RemoteWindow] = {}
         self.ready: set[str] = set()
@@ -72,7 +67,7 @@ class Rechenstation:
     # ================================================================ Allgemein
 
     def startup(self):
-        """Beim Start von Monhip: eine eingeschaltete Freigabe wieder öffnen, gekoppelte Rechenstationen abfragen."""
+        """Beim Start: eine eingeschaltete Freigabe wieder öffnen, gekoppelte Rechenstationen abfragen."""
         if self.app.cfg["freigabe"].get("on"):
             self.start_sharing(quiet=True)
         for st in self.stations():
@@ -91,12 +86,12 @@ class Rechenstation:
         plattform.keep_awake(False)
 
     def changed(self):
-        """Etwas an Freigabe, Geräten oder Rechenstationen hat sich geändert: Leiste „Netzwerk“ und Statuszeile neu."""
+        """Freigabe, Geräte oder Rechenstationen haben sich geändert: Leiste „Netzwerk“ und Statuszeile neu."""
         self.version += 1
         if getattr(self.app, "room", None):
             self.app.room.refresh_panel()
         self.app.refresh_status()
-        # Solange dieser PC freigegeben ist oder Fernarbeit annimmt, geht er nicht in den Ruhezustand
+        # freigegeben oder mit Fernarbeit: kein Ruhezustand
         plattform.keep_awake(bool(self.server) or any(w.running for w in self.workers.values()))
 
     def status_suffix(self) -> str:
@@ -225,8 +220,7 @@ class Rechenstation:
         dialogs.present(win, app.root, modal=True, focus=name_entry)
 
     def start_sharing(self, quiet: bool = False) -> bool:
-        """Freigabe mit den Einstellungen aus config.json starten. quiet (beim Start von Monhip): Probleme nur ins
-        Server-Log – und beim nächsten Start wieder versuchen."""
+        """Freigabe mit den Einstellungen aus config.json starten. quiet (beim Start): Probleme nur ins Server-Log."""
         app, f = self.app, self.app.cfg["freigabe"]
         if self.server:
             return True
@@ -419,7 +413,7 @@ class Rechenstation:
         self.changed()
 
     def connect(self, model: net.RemoteModel, cancel: threading.Event):
-        """Modell einer Rechenstation nutzen (im Hintergrund, blockiert): dort laden lassen, hier das Relay starten."""
+        """Modell einer Rechenstation nutzen (blockiert): dort laden lassen, hier das Relay starten."""
         st = self.find(model.sid)
         if not st:
             raise RuntimeError(tr('Diese Rechenstation ist nicht mehr gekoppelt.'))
@@ -643,7 +637,7 @@ class Rechenstation:
         return tr('erreichbar · 1 Modell') if n == 1 else tr('erreichbar · {0} Modelle', n)
 
     def _popup(self, widget: tk.Widget, entries: list):
-        """Kleines Menü unter einem Eintrag der Leiste – je Satz Einträge ein Menü, die Befehle gelten je Klick."""
+        """Kleines Menü unter einem Eintrag der Leiste."""
         app = self.app
         labels = tuple(label for label, _command in entries)
         if labels not in self._menus:
@@ -664,8 +658,8 @@ class Rechenstation:
 # ---------------------------------------------------------------- Fenster am PC
 
 class RemoteWindow:
-    """Fenster am PC: Aufträge an ein Gerät, das Fernarbeit erlaubt. Antwort, Werkzeug-Schritte, Rückfragen und
-    Dateien kommen von dort (Rechenstation._on_report); der Verlauf bleibt bis zum Ende von Monhip erhalten."""
+    """Fenster am PC: Aufträge an ein Gerät mit Fernarbeit; Antwort, Schritte, Rückfragen und Dateien kommen von dort
+    (Rechenstation._on_report). Der Verlauf bleibt bis zum Ende von Monhip."""
 
     def __init__(self, owner: Rechenstation, kid: str):
         self.owner, self.kid = owner, kid
@@ -815,8 +809,7 @@ def _number(cfg: dict, key: str, cast, default):
 
 
 class _Reporter:
-    """Bündelt die Meldungen eines Auftrags und schickt sie alle 0,3 Sekunden an die Rechenstation (Text am Stück).
-    Rückfragen und das Ende gehen sofort."""
+    """Bündelt die Meldungen eines Auftrags und schickt sie alle 0,3 s; Rückfragen und das Ende sofort."""
 
     def __init__(self, link: net.StationLink):
         self.link, self.items = link, []
@@ -857,10 +850,10 @@ class _Reporter:
 
 
 class RemoteWorker:
-    """Fernarbeit auf diesem Gerät: holt Aufträge der Rechenstation ab (auf dem Gerät ist nichts von außen erreichbar)
-    und lässt sie hier von der KI erledigen – mit den Werkzeugen und Ordnern dieses Rechners (Einstellungen →
-    Werkzeuge) und dem Modell der Rechenstation. Änderungen, Befehle und Dateien nach außen bestätigt jemand am PC
-    (immer, egal wie es hier eingestellt ist). Der Verlauf steht danach auch hier in der Chatliste („Fernarbeit: …“)."""
+    """Fernarbeit auf diesem Gerät: holt Aufträge der Rechenstation ab (hier ist nichts von außen erreichbar) und lässt
+    sie von der KI mit den Werkzeugen dieses Rechners und dem Modell der Rechenstation erledigen. Änderungen,
+    Befehle
+    und Dateien nach außen bestätigt immer jemand am PC."""
 
     def __init__(self, owner: Rechenstation, sid: str):
         self.owner, self.sid = owner, sid
@@ -899,7 +892,7 @@ class RemoteWorker:
         return {"werkzeuge": tools, "beschaeftigt": self.busy, "modell": model_name(model) if model else ""}
 
     def _loop(self):
-        """Aufträge abholen (je bis zu 20 s warten); ist die Rechenstation weg, mit wachsender Pause neu versuchen."""
+        """Aufträge abholen (je bis 20 s warten); ist die Rechenstation weg, mit wachsender Pause neu versuchen."""
         pause = 5
         while self.running:
             st = self.owner.find(self.sid)
@@ -1012,8 +1005,8 @@ class RemoteWorker:
         return on_event
 
     def _ask(self, rep: _Reporter, job: str, title: str, text: str, stop: threading.Event) -> str:
-        """Rückfrage (aus dem Werkzeug-Thread): an den PC schicken und auf „Zulassen“/„Ablehnen“ warten – höchstens
-        eine halbe Stunde, dann gilt sie als abgelehnt."""
+        """Rückfrage (Werkzeug-Thread) an den PC schicken und auf „Zulassen“/„Ablehnen“ warten – höchstens 30
+        Minuten."""
         qid, box = secrets.token_hex(6), [threading.Event(), "no"]
         self.answers[qid] = box
         rep.add({"typ": "frage", "job": job, "frage": qid, "titel": title, "text": text[:6000]})

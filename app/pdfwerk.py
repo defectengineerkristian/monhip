@@ -1,10 +1,7 @@
 """PDFs zusammenfügen, Seiten herausziehen, aufteilen und drehen (Werkzeug pdf_bearbeiten) – ohne Zusatzpakete.
-
-Liest alle Objekte einer PDF (auch aus komprimierten Objekt-Streams und nach nachträglichen Änderungen), übernimmt
-die gewünschten Seiten samt allem, was sie brauchen (Schriften, Bilder, Anmerkungen), und schreibt eine neue,
-schlichte PDF. Werte werden dabei Byte für Byte übernommen, nicht neu kodiert. Verloren gehen Lesezeichen,
-Formularfelder und Verweise auf nicht übernommene Seiten; verschlüsselte PDFs werden abgelehnt.
-pdftext.py hat einen eigenen Parser, der Werte für die Textausgabe umwandelt – für das Schreiben taugt er nicht."""
+Liest alle Objekte (auch aus Objekt-Streams und Änderungen), übernimmt die Seiten samt Abhängigkeiten Byte für Byte
+und schreibt eine neue, schlichte PDF. Lesezeichen und Formularfelder gehen verloren; verschlüsselte PDFs werden
+abgelehnt."""
 
 import re
 import zlib

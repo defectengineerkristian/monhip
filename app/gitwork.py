@@ -1,5 +1,5 @@
-"""Git und GitHub für den Agenten: git-Aufrufe ohne Rückfragen im Terminal, GitHub-Zugangsdaten aus dem
-Git Credential Manager (das Modell sieht sie nie) und Pull Requests über die GitHub-API."""
+"""Git und GitHub für den Agenten: git ohne Rückfragen, Zugangsdaten aus dem Git Credential Manager (das Modell sieht
+sie nie), Pull Requests über die GitHub-API."""
 
 import json
 import os
@@ -13,12 +13,12 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 API = "https://api.github.com"
 # https://github.com/owner/repo(.git) oder git@github.com:owner/repo(.git)
 GITHUB_URL = re.compile(r"^(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:)([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
-# Ohne Rückfrage im Terminal (es gibt keins) – das Anmeldefenster des Credential Managers erscheint trotzdem.
-# Englische Meldungen (überall gleich), kein Pager; ssh fragt nicht nach einer Passphrase, sondern bricht ab.
+# Keine Rückfrage im (fehlenden) Terminal; englische Meldungen, kein Pager; ssh bricht ab statt nach der Passphrase
+# zu fragen.
 ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat", "LC_ALL": "C.UTF-8"}
 SSH_DEFAULT = "ssh -o BatchMode=yes"
-# Optionen statt Konfiguration: Umlaute in Dateinamen lesbar, keine Farbcodes; kein fsmonitor – den könnte die
-# .git/config eines fremden Repositorys auf ein beliebiges Programm setzen (git status liefe ohne Rückfrage)
+# Optionen statt Konfiguration: Umlaute lesbar, keine Farbcodes; kein fsmonitor – den könnte die .git/config eines
+# fremden Repositorys auf ein beliebiges Programm setzen
 OPTS = ["-c", "core.quotepath=false", "-c", "color.ui=never", "-c", "core.fsmonitor=false"]
 
 
@@ -132,8 +132,8 @@ def api(method: str, path: str, tok: str, data: dict | None = None) -> dict:
 
 
 def pr_target(owner: str, name: str, branch: str, tok: str) -> dict:
-    """Wohin ein Pull Request geht: bei einem Fork an das Original-Repository (head = 'owner:branch'),
-    sonst an das Repository selbst. {"repo", "head", "base"}."""
+    """Ziel eines Pull Requests: bei einem Fork das Original (head = 'owner:branch'), sonst das Repository selbst.
+    → {"repo", "head", "base"}"""
     info = api("GET", f"/repos/{owner}/{name}", tok)
     parent = info.get("parent") if info.get("fork") else None
     if parent:

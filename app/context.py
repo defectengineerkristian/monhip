@@ -1,10 +1,6 @@
-"""Kontext im Blick: Verlauf in Tokens zählen und ältere Teile zusammenfassen, bevor er voll ist.
-
-Die Zusammenfassung hängt an der ersten Nachricht, die danach wieder vollständig mitgeht (`_summary_before`,
-`_summary_count`). Ans Modell geht dann System-Prompt + Zusammenfassung + Verlauf ab dieser Nachricht; gespeichert
-und angezeigt wird weiter alles. Weil sie an der Nachricht hängt, stimmt sie beim Bearbeiten und bei Fassungen von
-selbst (wer eine ältere Nachricht bearbeitet, hat wieder den vollen Verlauf).
-"""
+"""Kontext im Blick: Verlauf in Tokens zählen und ältere Teile zusammenfassen, bevor er voll ist. Die Zusammenfassung
+hängt an der ersten Nachricht, die wieder vollständig mitgeht (`_summary_before`, `_summary_count`); gespeichert und
+angezeigt wird weiter alles."""
 
 import json
 import re
@@ -13,8 +9,8 @@ from agent import cap_tools, compact
 from backend import chat_turn, count_tokens
 
 TRIGGER = 0.8          # ab so viel belegtem Kontext wird vor dem Senden zusammengefasst …
-ANSWER_SHARE = 0.25    # … oder früher, damit Platz für die Antwort bleibt (max_tokens, höchstens 25 %)
-TARGET = 0.5           # danach soll der Verlauf samt System-Prompt etwa so viel vom Grenzwert belegen
+ANSWER_SHARE = 0.25  # … oder früher, damit Platz für die Antwort bleibt (höchstens 25 %)
+TARGET = 0.5  # danach belegt der Verlauf samt System-Prompt etwa so viel vom Grenzwert
 SUMMARY_TOKENS = 1200  # höchstens so lang wird die Zusammenfassung (bei kleinem Kontext 15 % davon)
 MSG_OVERHEAD = 6       # Tokens der Chat-Vorlage je Nachricht (Rolle, Trennzeichen)
 LINE_CHARS = 3000      # je Nachricht geht höchstens so viel Text in die Zusammenfassung ein
@@ -72,8 +68,8 @@ def _text(m: dict) -> str:
 
 
 def measure(base_url: str, messages: list, tools: list | None = None, image_tokens: int = 0) -> tuple[int, list[int]]:
-    """(Tokens insgesamt, Tokens je Nachricht). Gezählt wird einmal mit dem Tokenizer des Servers; die Anteile
-    je Nachricht werden daraus hochgerechnet. Ohne Server: grob 3 Zeichen je Token."""
+    """(Tokens insgesamt, Tokens je Nachricht): einmal mit dem Tokenizer des Servers gezählt, je Nachricht
+    hochgerechnet; ohne Server grob 3 Zeichen je Token."""
     texts = [_text(m) for m in messages]
     blob = "\n".join(texts) + ("\n" + json.dumps(tools, ensure_ascii=False) if tools else "")
     try:
@@ -118,8 +114,7 @@ def _summarize_once(base_url: str, previous: str | None, part: str, max_out: int
 
 def summarize(base_url: str, previous: str | None, old: list, n_ctx: int, stop,
               prompt: str = SUMMARY_PROMPT) -> str | None:
-    """Zusammenfassung von previous + old. Passt old nicht in einen Durchgang, wird stückweise weitergeschrieben
-    (jedes Stück mit der Zusammenfassung bis dahin). None = abgebrochen."""
+    """Zusammenfassung von previous + old, bei langem old stückweise. None = abgebrochen."""
     max_out = max(200, min(SUMMARY_TOKENS, int(n_ctx * 0.15)))
     piece_chars = max(3000, int(n_ctx * 0.35 * 3))  # Verlauf je Durchgang: ~35 % des Kontexts
     pieces, cur = [], ""
@@ -139,14 +134,10 @@ def summarize(base_url: str, previous: str | None, old: list, n_ctx: int, stop,
 
 
 class Window:
-    """Was vom Verlauf ans Modell geht – für eine Antwort (eine Nutzernachricht, ggf. mit vielen Werkzeugschritten).
-    begin(): vor dem Senden; liegt der Verlauf über limit(), wird der ältere Teil zusammengefasst.
-    prepare(messages): vor jedem Schritt der Antwort (System + Zusammenfassung + Verlauf + neue Schritte, gekürzt).
-    overflow(...): meldet der Server mitten in der Antwort „Kontext voll“, werden ältere Runden zusammengefasst bzw.
-    – wenn es keine gibt – die Werkzeug-Ergebnisse stärker gekürzt (gilt dann für alle weiteren Schritte), und
-    run_conversation wiederholt den Schritt. api_msgs[i] gehört zu history[i].
-    report(art, daten): "compress" (fängt an), "compressed" (Index der ersten vollständigen Nachricht, Text,
-    Anzahl), "context_full" (n_prompt, n_ctx – einmal je Antwort), "info" (Hinweis)."""
+    """Was vom Verlauf für eine Antwort ans Modell geht. begin(): vor dem Senden, fasst ggf. den älteren Teil zusammen.
+    prepare(messages): vor jedem Schritt. overflow(...): bei „Kontext voll“ mitten in der Antwort ältere Runden
+    zusammenfassen bzw. Werkzeug-Ergebnisse stärker kürzen; run_conversation wiederholt dann den Schritt.
+    report(art, daten): "compress", "compressed", "context_full", "info"."""
 
     def __init__(self, base_url: str, system: str, history: list, api_msgs: list, tools: list | None,
                  n_ctx: int | None, max_tokens: int, image_tokens: int, stop, report, auto: bool = True,
@@ -155,7 +146,7 @@ class Window:
         self.tools, self.n_ctx, self.max_tokens, self.image_tokens = tools, n_ctx, max_tokens, image_tokens
         self.stop, self.report, self.auto, self.budget, self.prompt = stop, report, auto, budget, prompt
         self.start, self.summary = latest_summary(history)
-        self.head = 0             # so viele Nachrichten am Anfang von messages stammen aus dem Verlauf (samt System)
+        self.head = 0  # so viele Nachrichten am Anfang von messages stammen aus dem Verlauf
         self.newest_cap = None    # nach „Kontext voll“: höchstens so viele Zeichen für das neueste Werkzeug-Ergebnis
         self.warned = False
 
@@ -169,8 +160,7 @@ class Window:
         return msgs
 
     def begin(self) -> list:
-        """Startliste für run_conversation (gespeichert wird, was danach dazukommt). Bei Abbruch (stop) prüft der
-        Aufrufer stop."""
+        """Startliste für run_conversation; bei Abbruch prüft der Aufrufer stop."""
         msgs = self._head()
         if self.auto and self.n_ctx and len(self.history) - self.start >= 2:
             total, per = measure(self.base_url, msgs, self.tools, self.image_tokens)
@@ -183,9 +173,8 @@ class Window:
         return msgs
 
     def _boundary(self, msgs: list, total: int, per: list, lim: int) -> int | None:
-        """Ab welcher Nachricht bleibt alles vollständig? Von hinten so viele, wie neben System, Werkzeugen und
-        Zusammenfassung passen – mindestens die letzte Nutzernachricht. Geschnitten wird nur vor einer
-        Nutzernachricht (sonst würden Werkzeug-Aufruf und -Ergebnis getrennt)."""
+        """Ab welcher Nachricht bleibt alles vollständig? Von hinten so viele, wie passen – mindestens die letzte
+        Nutzernachricht; geschnitten wird nur davor (Werkzeug-Aufruf und -Ergebnis bleiben zusammen)."""
         fixed = total - sum(per[1:]) - per[0] + round(len(self.system) * (per[0] / max(1, len(msgs[0]["content"]))))
         keep_budget = int(lim * TARGET) - fixed - min(SUMMARY_TOKENS, int(self.n_ctx * 0.15))
         boundary, kept = None, 0
@@ -214,10 +203,8 @@ class Window:
         return True
 
     def compress_now(self) -> bool:
-        """Alles vor der Nutzernachricht dieser Antwort zusammenfassen, solange das Sprachmodell noch geladen ist –
-        z. B. bevor es für ein Bild entladen wird: Nach dem Neuladen geht nur noch System-Prompt + Zusammenfassung +
-        diese Antwort ans Modell (schnell, statt den ganzen Verlauf neu einzulesen). False = nichts zusammenzufassen
-        oder abgebrochen."""
+        """Alles vor der Nutzernachricht dieser Antwort zusammenfassen, solange das Modell noch geladen ist
+        (z. B. bevor es für ein Bild entladen wird). False = nichts zu tun oder abgebrochen."""
         current = len(self.history) - 1  # die Nutzernachricht dieser Antwort
         if current - self.start < 2 or self.stop.is_set():
             return False
@@ -238,8 +225,8 @@ class Window:
         if self.auto and current > self.start:  # ältere Runden vorhanden → zusammenfassen
             self._warn(err)
             return self.prepare(messages) if self._compress(current) else None
-        # Sonst die Werkzeug-Ergebnisse dieser Antwort stärker kürzen (ältere auf 300 Zeichen, das neueste so weit
-        # wie nötig – geschätzt aus den Zahlen des Servers, mit Reserve bis 70 % des Kontexts)
+        # Sonst die Werkzeug-Ergebnisse dieser Antwort stärker kürzen (ältere auf 300 Zeichen, das neueste so weit wie
+        # nötig, mit Reserve bis 70 % des Kontexts)
         n_ctx = err.n_ctx or self.n_ctx or 4096
         n_prompt = err.n_prompt or int(n_ctx * 1.2)
         chars = sum(len(_text(m)) for m in send)

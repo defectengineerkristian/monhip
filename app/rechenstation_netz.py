@@ -1,26 +1,14 @@
-"""Rechenstation – Netzwerkteil (Oberfläche und Ablauf: rechenstation.py). Ein PC gibt sein Sprachmodell frei
-(StationServer), andere Monhip-Rechner nutzen es (StationLink, Relay).
+"""Rechenstation – Netzwerkteil (Oberfläche: rechenstation.py). Ein PC gibt sein Sprachmodell frei (StationServer),
+andere nutzen es (StationLink, Relay). Weitergereicht werden nur Anfragen, die auf dem PC nichts ändern – keine
+Dateien, Befehle oder /slots.
 
-Freigegeben wird nur das Modell: Weitergereicht werden allein Anfragen an llama-server, die auf dem PC nichts ändern
-(Chat, Token zählen, Eigenschaften) – keine Dateien, keine Befehle, kein Rechenstand (/slots). Die Werkzeuge der KI
-laufen auf dem Rechner, der das Modell nutzt, mit dessen Rückfragen.
+Koppeln wie das Anklopfen im Teamwork: gleicher Prüfcode auf beiden Seiten, „Zulassen“ am PC; den Schlüssel
+berechnen beide per Diffie-Hellman. Jede Anfrage und jede Antwort ist signiert (HMAC-SHA256, Anfrage-ID nur einmal
+gültig); stimmt eine Antwort nicht, verwirft das Relay sie, bevor Monhip sie nutzt. Nicht verschlüsselt – fürs
+Heimnetz und VPNs. „Stopp“ trennt alle Verbindungen bis zu llama-server.
 
-Koppeln wie das Anklopfen im Teamwork: Das Gerät fragt an, beide zeigen denselben vierstelligen Prüfcode, am PC klickt
-jemand „Zulassen“. Den Schlüssel des Geräts berechnen beide per Diffie-Hellman selbst – er geht nie übers Netz. Jede
-Anfrage ist damit signiert (HMAC-SHA256 über Methode, Pfad, Zeit, Anfrage-ID, Modell und Inhalt; jede Anfrage-ID gilt
-nur einmal). Auch jede Antwort ist signiert und an ihre Anfrage gebunden: Sie kommt in Rahmen, der letzte trägt den
-HMAC. Stimmt er nicht, bricht das Relay die Verbindung ab, bevor Monhip die Antwort verwertet – Werkzeug-Aufrufe aus
-einer unterwegs veränderten Antwort laufen so nie. Verschlüsselt ist der Inhalt nicht: gedacht fürs Heimnetz und für
-VPNs (Tailscale, WireGuard im Router), die selbst verschlüsseln.
-
-„Stopp“ wirkt über alle Stationen: Monhip trennt die Verbindung zum Relay, das Relay die zur Rechenstation, die die zu
-ihrem llama-server – der bricht die Antwort dann selbst ab (_when_closed).
-
-Fernarbeit: Ein gekoppeltes Gerät kann zusätzlich Aufträge annehmen (erlaubt wird das dort). Es holt sie selbst ab
-(/api/auftrag, Long-Polling) – auf dem Gerät muss also nichts von außen erreichbar sein – und meldet Antwort,
-Werkzeug-Schritte, Rückfragen und Dateien zurück (/api/bericht, /api/datei). Die Aufträge kommen in signierten
-Antworten, das Gerät führt nur aus, was wirklich von seiner Rechenstation stammt.
-"""
+Fernarbeit: Ein Gerät holt Aufträge selbst ab (/api/auftrag, Long-Polling) und meldet zurück (/api/bericht,
+/api/datei); es führt nur signierte Aufträge seiner Rechenstation aus."""
 
 import hashlib
 import hmac
@@ -49,10 +37,10 @@ PORT = 47822                      # TCP (Freigabe) und UDP (Suche im Heimnetz)
 DISCOVERY_MAGIC = b"MONHIP-RECHENSTATION/1"
 REMOTE_PREFIX = "rechenstation:"  # so steht ein Modell einer Rechenstation in config.json („last_model“)
 MAX_BODY = 64 * 1024 * 1024       # Anfrage ans Modell (Bilder kommen als data-URL mit)
-MAX_JSON = 16 * 1024 * 1024       # Antwort, die erst ganz gelesen wird (Modellliste, Token zählen, ohne Strom)
-MAX_PENDING = 4                   # so viele Anfragen werden gleichzeitig eingelesen, bevor die Signatur geprüft ist
+MAX_JSON = 16 * 1024 * 1024  # Antwort, die erst ganz gelesen wird (ohne Strom)
+MAX_PENDING = 4  # so viele Anfragen werden gleichzeitig eingelesen, bevor die Signatur geprüft ist
 READ_TIMEOUT = 60                 # Sekunden ohne Daten beim Einlesen einer Anfrage → Verbindung zu
-MODEL_TIMEOUT = 900               # so lange darf das Modell für eine Antwort brauchen (wie backend.chat_turn)
+MODEL_TIMEOUT = 900  # so lange darf eine Antwort dauern (wie backend.chat_turn)
 CONNECT_TIMEOUT = 4               # Verbindungsaufbau je Adresse der Rechenstation
 LOAD_TIMEOUT = 900                # Modell auf der Rechenstation laden lassen
 FRAME_MAX = 1 << 20               # Daten je Rahmen einer Antwort
@@ -61,7 +49,7 @@ SID_RE = re.compile(r"[0-9a-f]{16}")       # Kennung einer Rechenstation
 DEVICE_RE = re.compile(r"[0-9a-f]{16}")    # Kennung eines gekoppelten Geräts
 RID_RE = re.compile(r"[0-9a-f]{24}")       # Anfrage-ID
 MODEL_ID_RE = re.compile(r"[0-9a-f]{16}")  # Kennung eines Modells (model_id)
-# Weitergereicht wird nur, was am PC nichts ändert – nie /slots (schreibt Dateien) oder Ähnliches
+# nur, was am PC nichts ändert – nie /slots
 FORWARD = {("POST", "/v1/chat/completions"), ("POST", "/tokenize"), ("POST", "/detokenize"), ("GET", "/props"),
            ("GET", "/health")}
 REMOTE_WAIT = 20                  # so lange wartet /api/auftrag auf einen Auftrag (Sekunden)
@@ -69,7 +57,7 @@ REMOTE_READY = 45                 # Fernarbeit: ohne Abfrage so lange → Gerät
 MAX_REMOTE_FILE = MAX_BODY        # Datei vom Gerät (datei_senden)
 _END = struct.pack(">I", 0)
 _DONE_RE = re.compile(rb"(?m)^data:[ \t]*\[DONE\][ \t\r]*$")  # Ende eines Stroms (OpenAI-Form, llama.cpp)
-# direkt, nie über einen Proxy aus der Umgebung (wie im Teamwork): Die Rechenstation liegt im eigenen Netz bzw. VPN
+# direkt, nie über einen Proxy der Umgebung – die Rechenstation liegt im eigenen Netz bzw. VPN
 _direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -82,7 +70,7 @@ class StationError(Exception):
 # ---------------------------------------------------------------- Hilfsfunktionen
 
 def clean_name(text, fallback: str = "") -> str:
-    """Name eines Geräts bzw. einer Rechenstation: Buchstaben, Ziffern, Punkt, Binde- und Unterstrich, 2–24 Zeichen."""
+    """Name eines Geräts bzw. einer Rechenstation: Buchstaben, Ziffern, . - _, 2–24 Zeichen."""
     name = NAME_RE.sub("-", str(text or "")).strip("-._")[:24].strip("-._")
     return name if len(name) >= 2 else fallback
 
@@ -98,8 +86,8 @@ def model_id(path) -> str:
 
 
 def device_key(secret: bytes, kid: str) -> tuple[bytes, str]:
-    """Aus dem gemeinsamen Geheimnis (Diffie-Hellman): (Schlüssel des Geräts, vierstelliger Prüfcode). Andere
-    Kennwörter als im Teamwork – ein Schlüssel gilt nur für das, wofür er berechnet wurde."""
+    """Aus dem gemeinsamen Geheimnis: (Schlüssel des Geräts, vierstelliger Prüfcode) – andere Kennwörter als im
+    Teamwork."""
     key = hmac.new(secret, b"monhip-rechenstation-schluessel:" + kid.encode(), hashlib.sha256).digest()
     code = int.from_bytes(hmac.new(secret, b"monhip-rechenstation-pruefcode:" + kid.encode(),
                                    hashlib.sha256).digest()[:4], "big")
@@ -156,8 +144,9 @@ def _error_text(raw: bytes) -> str:
 
 
 def _hard_close(sock):
-    """Verbindung sofort trennen – auch ein gerade wartendes recv in einem anderen Thread kehrt dann zurück (unter
-    Windows weckt shutdown allein es nicht, erst das Schließen)."""
+    """Verbindung sofort trennen – auch ein wartendes recv in einem anderen Thread kehrt zurück (unter Windows erst
+    durch
+    Schließen)."""
     if sock is None:
         return
     try:
@@ -171,8 +160,7 @@ def _hard_close(sock):
 
 
 def _when_closed(sock: socket.socket, action, done: threading.Event, poll: float = 0.1):
-    """action() aufrufen, sobald die Gegenseite von sock die Verbindung schließt – bis done gesetzt ist. Nach dem
-    Einlesen der Anfrage schickt sie nichts mehr: Lesbar heißt dann „getrennt“ (recv liefert nichts)."""
+    """action() aufrufen, sobald die Gegenseite die Verbindung schließt (bis done gesetzt ist)."""
     def run():
         while not done.is_set():
             try:
@@ -207,8 +195,8 @@ def _read_exact(stream, n: int) -> bytes:
 
 
 def _frames(resp, mac, limit: int | None = None):
-    """Daten einer Antwort der Rechenstation, Rahmen für Rahmen (Generator). Prüft am Ende die Signatur – fehlt sie
-    oder stimmt sie nicht, kommt StationError: Dann gilt die ganze Antwort als nicht angekommen."""
+    """Daten einer Antwort Rahmen für Rahmen (Generator); am Ende die Signatur – fehlt sie oder stimmt sie nicht,
+    StationError."""
     total = 0
     while True:
         n = struct.unpack(">I", _read_exact(resp, 4))[0]
@@ -226,7 +214,7 @@ def _frames(resp, mac, limit: int | None = None):
 
 
 class _Frames:
-    """Antwort der Rechenstation in Rahmen (je 4 Byte Länge + Daten); am Ende Länge 0 und der HMAC über alles."""
+    """Antwort in Rahmen (je 4 Byte Länge + Daten); am Ende Länge 0 und der HMAC über alles."""
 
     def __init__(self, h: BaseHTTPRequestHandler, key: bytes, rid: str, status: int, ctype: str):
         self.h, self.mac = h, _reply_mac(key, rid, status, ctype)
@@ -249,8 +237,7 @@ class _Frames:
 
 
 def _clean_chat(body: bytes) -> bytes:
-    """Chat-Anfrage eines Geräts: ohne festen Platz (id_slot) – den nutzt Monhip auf dem PC selbst für den
-    Rechenstand; llama.cpp sucht sich so einen freien bzw. den passendsten Platz."""
+    """Chat-Anfrage eines Geräts ohne festen Platz (id_slot) – den braucht Monhip auf dem PC für den Rechenstand."""
     try:
         payload = json.loads(body)
     except ValueError:
@@ -267,17 +254,14 @@ def _clean_chat(body: bytes) -> bytes:
 # ---------------------------------------------------------------- Freigabe (PC mit dem Modell)
 
 class StationServer:
-    """Freigabe dieses PCs – läuft im Hintergrund von Monhip. Rückrufe, alle aus Server-Threads (also ohne Tk):
-    backend() → (base_url, api_key, Modell-ID) des hier geladenen Modells oder None; loaded() → {"id", "name",
-    "vision", "n_ctx"} oder None; models() → [{"id", "name", "size", "vision"}] (was geladen werden könnte);
-    load(Modell-ID) → wie loaded(), blockiert bis geladen (StationError bei Problemen); on_knock(anfrage) → die
-    Oberfläche fragt „Zulassen?“; on_activity() → ein Gerät hat angefangen bzw. aufgehört, das Modell zu nutzen."""
+    """Freigabe dieses PCs (Hintergrund). Rückrufe aus Server-Threads: backend(), loaded(), models(), load(id),
+    on_knock(anfrage), on_activity()."""
 
     def __init__(self, name: str, sid: str, devices: dict, bind: str = "0.0.0.0", port: int = PORT,
                  allow_switch: bool = True, owner: str = ""):
         self.name, self.sid, self.bind, self.port = name, sid, bind, port
-        # Kennung → {"name", "owner", "key" (hex), "client", "time"} – dasselbe Objekt wie in config.json; geändert
-        # wird es nur über decide()/revoke() aus der Oberfläche
+        # Kennung → {"name", "owner", "key", "client", "time"} – dasselbe Objekt wie in config.json, geändert nur über
+        # decide()/revoke()
         self.devices = devices
         self.allow_switch, self.owner = allow_switch, owner
         self.backend = self.loaded = self.models = self.load = None
@@ -294,8 +278,7 @@ class StationServer:
         self._request_ids: dict[str, int] = {}
         self._request_lock = threading.Lock()
         self._open: set = set()            # Verbindungen zum eigenen llama-server (stop() trennt sie)
-        # Fernarbeit: Gerät → {"seen" (letzte Abfrage), "status" (was es kann), "queue" (Befehle mit Zeitstempel)};
-        # on_report(gerät, ereignisse), on_file(gerät, name, inhalt), on_remote() (bereit/nicht mehr) – Server-Threads
+        # Fernarbeit: Gerät → {"seen", "status", "queue"}; on_report, on_file, on_remote kommen aus Server-Threads
         self.remote: dict[str, dict] = {}
         self.on_report = self.on_file = self.on_remote = None
 
@@ -380,7 +363,7 @@ class StationServer:
         return {"v": PROTOCOL, "name": self.name, "sid": self.sid, "port": self.port, "owner": self.owner}
 
     def addresses(self) -> list[str]:
-        """Unter diesen Adressen erreichen Geräte die Freigabe (Heimnetz, Tailscale) – bekommen sie beim Koppeln."""
+        """Adressen, unter denen Geräte die Freigabe erreichen (bekommen sie beim Koppeln)."""
         if self.bind not in ("0.0.0.0", ""):
             return [self.bind]
         return [ip for ip, _kind in room.local_addresses()][:8]
@@ -410,7 +393,7 @@ class StationServer:
         except (ValueError, KeyError, TypeError, RecursionError) as e:
             self._fail(h, auth, 400, f"Ungültige Anfrage: {e}")
         except (OSError, http.client.HTTPException):
-            pass  # Gerät hat getrennt bzw. die Antwort brach ab – ohne letzten Rahmen verwirft das Relay sie
+            pass  # Gerät getrennt bzw. Antwort abgebrochen – ohne letzten Rahmen verwirft das Relay sie
 
     def _fail(self, h, auth, code: int, message: str):
         """Fehler melden – einem schon geprüften Gerät signiert (dem Relay ist nur das echt), sonst einfach so."""
@@ -440,7 +423,7 @@ class StationServer:
         if not RID_RE.fullmatch(rid) or (model and not MODEL_ID_RE.fullmatch(model)):
             raise StationError(400, "Ungültige Anfrage.")
         length = h.headers.get("Content-Length") or "0"
-        # nur Ziffern: „-1“ ginge sonst durch, und rfile.read(-1) läse ohne Grenze bis zum Ende der Verbindung
+        # nur Ziffern: „-1“ läse sonst ohne Grenze
         if not (length.isascii() and length.isdigit()):
             raise StationError(400, "Ungültige Länge der Anfrage.")
         if int(length) > MAX_BODY:
@@ -456,8 +439,8 @@ class StationServer:
         return dev, key, rid, model, body
 
     def _read_body(self, h, length: int, mac):
-        """Inhalt lesen und dabei signieren – in eine temporäre Datei statt in den Speicher (vor der Prüfung der
-        Signatur soll niemand den Speicher füllen können), gleichzeitig höchstens MAX_PENDING."""
+        """Inhalt lesen und signieren – in eine temporäre Datei (vor der Prüfung soll niemand den Speicher füllen),
+        höchstens MAX_PENDING gleichzeitig."""
         if not self._reading.acquire(timeout=30):
             raise StationError(503, "Gerade kommen zu viele Anfragen an – bitte gleich noch einmal versuchen.")
         f = tempfile.SpooledTemporaryFile(max_size=1 << 20)
@@ -479,7 +462,7 @@ class StationServer:
             self._reading.release()
 
     def _check_replay(self, rid: str, ts: int):
-        """Jede Anfrage-ID gilt nur einmal – eine im Netz mitgeschnittene Anfrage lässt sich nicht noch einmal schicken."""
+        """Jede Anfrage-ID gilt nur einmal (gegen wiederholte mitgeschnittene Anfragen)."""
         now = time.time()
         with self._request_lock:
             if rid in self._request_ids:
@@ -534,8 +517,8 @@ class StationServer:
     # ------------------------------------------------------------ Fernarbeit
 
     def _fetch(self, dev: str, d: dict) -> dict:
-        """Das Gerät holt Aufträge ab (wartet bis zu REMOTE_WAIT Sekunden) und meldet dabei, dass es bereit ist und
-        was es kann. Befehle, die schon länger warten (Gerät war weg), verfallen – nichts läuft Stunden später an."""
+        """Das Gerät holt Aufträge ab (wartet bis REMOTE_WAIT) und meldet, was es kann; länger wartende Befehle
+        verfallen."""
         wait = min(REMOTE_WAIT, max(0.0, float(d.get("wait", REMOTE_WAIT))))
         status = d.get("status") if isinstance(d.get("status"), dict) else {}
         now = time.time()
@@ -566,7 +549,7 @@ class StationServer:
         return True
 
     def ready(self, dev: str) -> dict | None:
-        """Stand eines Geräts, das gerade Aufträge abholt ({"werkzeuge", "beschaeftigt", "modell"}) – sonst None."""
+        """Stand eines Geräts, das gerade Aufträge abholt – sonst None."""
         with self.cond:
             r = self.remote.get(dev)
             if r and dev in self.devices and time.time() - r["seen"] <= REMOTE_READY:
@@ -777,7 +760,7 @@ def probe(host: str, port: int = PORT, timeout: float = 5) -> dict:
 
 def discover(timeout: float = room.DISCOVERY_WAIT, port: int = PORT, targets=None) -> list[dict]:
     """Rechenstationen im Heimnetz: [{"host", "port", "name", "sid", "owner"}] – blockiert etwa timeout Sekunden.
-    targets: statt der Rundfrage an diese Adressen (Tests)."""
+    targets: diese Adressen statt der Rundfrage (Tests)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     found: dict[tuple[str, int], dict] = {}
     try:
@@ -807,9 +790,8 @@ def discover(timeout: float = room.DISCOVERY_WAIT, port: int = PORT, targets=Non
 
 
 class Pairing:
-    """Bei einer Rechenstation koppeln (wie teamwork_netz.Knock). Der Konstruktor fragt an (blockiert, Netz); danach
-    code = Prüfcode zum Vergleichen, status() wartet bis zu room.KNOCK_WAIT Sekunden auf die Entscheidung, station()
-    ist nach „zugelassen“ der Eintrag für config.json."""
+    """Bei einer Rechenstation koppeln (wie teamwork_netz.Knock): code zum Vergleichen, status() wartet auf die
+    Entscheidung, station() ist danach der Eintrag für config.json."""
 
     def __init__(self, host: str, port: int, device: str, owner: str = "", client: str = ""):
         self.host, self.port = host, port
@@ -850,8 +832,8 @@ def valid_station(st) -> bool:
 
 
 class StationLink:
-    """Verbindung zu einer gekoppelten Rechenstation (Eintrag aus config.json: sid, name, addrs, port, geraet, key):
-    signierte Anfragen, geprüfte Antworten. Probiert die Adressen der Reihe nach – die zuletzt erreichbare zuerst."""
+    """Verbindung zu einer gekoppelten Rechenstation: signierte Anfragen, geprüfte Antworten; probiert die Adressen,
+    zuletzt erreichbare zuerst."""
 
     def __init__(self, station: dict):
         self.name = str(station.get("name") or "Rechenstation")
@@ -865,9 +847,8 @@ class StationLink:
         return ([self.host] if self.host else []) + [a for a in self.addrs if a != self.host]
 
     def open(self, method: str, path: str, body: bytes = b"", timeout: float = MODEL_TIMEOUT, model: str = ""):
-        """Signierte Anfrage → (Verbindung, Antwort, Status, Inhaltstyp, Prüfer der Antwort-Signatur); die Verbindung
-        schließt der Aufrufer. StationError bei einer (unsignierten) Absage, ConnectionError ohne erreichbare Adresse.
-        Eine weitere Adresse wird nur probiert, solange noch nichts gesendet ist (eine Anfrage-ID gilt nur einmal)."""
+        """Signierte Anfrage → (Verbindung, Antwort, Status, Inhaltstyp, Prüfer); die Verbindung schließt der Aufrufer.
+        Weitere Adressen nur, solange nichts gesendet ist."""
         rid, ts = secrets.token_hex(12), str(int(time.time()))
         mac = _request_mac(self.key, method, path, ts, rid, model)
         mac.update(body)
@@ -912,8 +893,7 @@ class StationLink:
 
     def call(self, method: str, path: str, data: dict | None = None, timeout: float = 15,
              raw: bytes | None = None) -> dict:
-        """Signierte JSON-Anfrage an die Rechenstation selbst (Modellliste, Laden, Fernarbeit) → geprüfte Antwort.
-        raw: statt JSON diese Bytes (Datei)."""
+        """Signierte JSON-Anfrage an die Rechenstation → geprüfte Antwort. raw: diese Bytes statt JSON."""
         body = raw if raw is not None else (
             json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else b"")
         conn, resp, status, _ctype, mac = self.open(method, path, body, timeout)
@@ -935,10 +915,8 @@ class StationLink:
 
 
 class Relay:
-    """Für Monhip ein lokaler llama-server (nur 127.0.0.1, mit dessen Schlüssel – local_key() liefert ihn): reicht
-    jede Anfrage signiert an die Rechenstation weiter und gibt eine Antwort erst ganz frei, wenn ihre Signatur
-    stimmt. Ein Strom (SSE) kommt sofort Zeile für Zeile, sein Ende („data: [DONE]“, Abschluss) aber erst danach:
-    Ohne gilt er bei Monhip als abgebrochen (http.client: IncompleteRead), und nichts daraus wird ausgeführt."""
+    """Für Monhip ein lokaler llama-server (127.0.0.1): reicht jede Anfrage signiert weiter und gibt eine Antwort erst
+    frei, wenn ihre Signatur stimmt – bei einem Strom die Zeilen sofort, sein Ende erst danach."""
 
     def __init__(self, link: StationLink, model: str, local_key):
         self.link, self.model, self.local_key = link, model, local_key
@@ -984,11 +962,9 @@ class Relay:
 
     @staticmethod
     def _stream(h, resp, mac):
-        """Strom (SSE) weiterreichen: ganze Zeilen sofort – außer „data: [DONE]“ und allem danach. Bei dieser Zeile
-        hört Monhip auf zu lesen und verwertet die Antwort (backend.chat_turn); sie kommt deshalb erst, wenn die
-        Signatur der ganzen Antwort stimmt. Stimmt sie nicht oder bricht der Strom ab, kommt stattdessen ein Fehler
-        im Strom ({"error": …}) – an dem bricht Monhip die Antwort ab (ein bloß abgeschnittener Strom gälte bei
-        http.client als normales Ende, samt der bis dahin angekommenen Werkzeug-Aufrufe)."""
+        """Strom (SSE) weiterreichen: ganze Zeilen sofort, „data: [DONE]“ erst, wenn die Signatur der ganzen Antwort
+        stimmt;
+        sonst ein Fehler im Strom, an dem Monhip abbricht."""
         def chunk(data: bytes):
             if data:
                 h.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
@@ -1096,8 +1072,8 @@ class Relay:
 
 
 class RemoteModel:
-    """Sprachmodell einer gekoppelten Rechenstation – in der Modellauswahl wie eine Modelldatei: model_name() liest
-    name bzw. stem („Modell · Name des PCs“), str() ist der Eintrag für config.json („last_model“)."""
+    """Modell einer gekoppelten Rechenstation – in der Modellauswahl wie eine Modelldatei (str() ist der Eintrag für
+    „last_model“)."""
 
     def __init__(self, station: dict, info: dict):
         self.sid = str(station.get("sid", ""))

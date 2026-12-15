@@ -1,5 +1,4 @@
-"""Eigene Bedienelemente: Felder mit einfärbbarem Scrollbalken, abgerundete Rechtecke, ModeSwitch, PopupMenu,
-EditMenu."""
+"""Eigene Bedienelemente: Felder mit Scrollbalken, abgerundete Rechtecke, ModeSwitch, PopupMenu, EditMenu."""
 
 import ctypes
 import math
@@ -17,10 +16,8 @@ _precise = 0    # wie viele Animationen gerade einen genauen Zeitgeber brauchen
 
 
 def precise_timer(on: bool):
-    """Genauer Zeitgeber (1 ms) für Animationen. Windows weckt after() sonst nur im 15,6-ms-Raster: die Schritte
-    beim weichen Scrollen kamen abwechselnd nach 8 und 24 ms (ruckelt), mit genauem Zeitgeber gleichmäßig.
-    Gezählt – an, solange irgendeine Animation (Scrollen, laufende Antwort) ihn braucht; danach wieder aus (spart
-    Strom)."""
+    """Genauer Zeitgeber (1 ms) für Animationen – Windows weckt after() sonst nur im 15,6-ms-Raster (ruckelt). Gezählt:
+    an, solange eine Animation ihn braucht."""
     global _precise
     if sys.platform != "win32":
         return
@@ -35,10 +32,9 @@ def precise_timer(on: bool):
         pass
 
 
-# Mausrad: Windows und macOS melden <MouseWheel> mit delta, X11 unter Tk 8.6 dagegen Taste 4 (hoch) bzw. 5 (runter)
+# Mausrad: Windows und macOS <MouseWheel> mit delta, X11 unter Tk 8.6 Taste 4 bzw. 5
 WHEEL_EVENTS = ("<MouseWheel>",) if sys.platform in ("win32", "darwin") else ("<MouseWheel>", "<Button-4>", "<Button-5>")
-# Rechtsklick (Kontextmenüs): Tk 8.6 meldet die rechte Maustaste unter macOS als Taste 2 (Tk 9 als 3); dort öffnet
-# auch Ctrl+Klick das Menü. Windows und Linux: Taste 3
+# Rechtsklick: Tk 8.6 meldet ihn unter macOS als Taste 2 (dort auch Ctrl+Klick), sonst Taste 3
 RIGHT_CLICK = ("<Button-2>", "<Button-3>", "<Control-Button-1>") if sys.platform == "darwin" else ("<Button-3>",)
 
 
@@ -59,7 +55,7 @@ def wheel_delta(e) -> int:
 
 
 def bind_wheel(widget: tk.Misc, handler, cls: str | None = None):
-    """handler für das Mausrad an widget binden – bzw. an die Bindeklasse cls (bind_class) –, auf jedem System."""
+    """handler für das Mausrad an widget bzw. die Bindeklasse cls binden – auf jedem System."""
     for seq in WHEEL_EVENTS:
         if cls:
             widget.bind_class(cls, seq, handler)
@@ -106,10 +102,8 @@ def _corners(master, cache: dict, r: int, fill: str, under: str, outline: str | 
 
 def rounded(canvas: tk.Canvas, cache: dict, x: float, y: float, w: float, h: float, r: int, fill: str, under: str,
             tags=(), outline: str | None = None, width: int = 1):
-    """Abgerundetes Rechteck mit glatten Ecken auf einem Canvas, optional mit Rand (outline, width Pixel).
-
-    Den Rand in einem Stück zeichnen, nicht als zwei Rechtecke übereinander – sonst übermalen die Ecken des inneren
-    die geglättete Rundung des äußeren mit eckigen Pixeln."""
+    """Abgerundetes Rechteck mit glatten Ecken auf einem Canvas, optional mit Rand. Der Rand in einem Stück – sonst
+    übermalen die Ecken des inneren die Glättung des äußeren."""
     x, y, w, h = round(x), round(y), round(w), round(h)
     r = max(1, min(r, w // 2, h // 2))
     if outline:
@@ -129,10 +123,8 @@ def rounded(canvas: tk.Canvas, cache: dict, x: float, y: float, w: float, h: flo
 
 
 class Glide:
-    """Lässt den Wert eines ttk.Progressbar weich zum neuen Stand gleiten, statt zu springen (beim Bild erzeugen
-    kommt nur alle ~1 s ein Rechenschritt: 4 Schritte = Sprünge um 25 %). Die Gleitzeit ist der Abstand der letzten
-    beiden Meldungen – so wandert der Balken fast gleichmäßig und ist ungefähr dann am Ziel, wenn die nächste kommt.
-    Kostet ein configure je Bild, nur solange er sich bewegt."""
+    """Lässt einen ttk.Progressbar weich zum neuen Stand gleiten statt zu springen; die Gleitzeit ist der Abstand der
+    letzten beiden Meldungen."""
 
     def __init__(self, bar: ttk.Progressbar):
         self.bar = bar
@@ -192,10 +184,10 @@ class ModeSwitch(tk.Canvas):
         self.hover: str | None = None
         self.col = {"bg": "#1f1e1d", "track": "#2b2a28", "pill": "#383733", "border": "#d97757",
                     "fg": "#ece9e1", "muted": "#9d998e"}
-        # Eine Schrift für beide Seiten (Auswahl nur über Farbe und Markierung) – wechselte sie mit der Auswahl
-        # zwischen fett und normal, sprang der Text beim Umschalten; Größe wie die Knöpfe der Seitenleiste
+        # Eine Schrift für beide Seiten – wechselte sie mit der Auswahl, spränge der Text
         self.font = tkfont.Font(root=self, family=f"{FAMILY} Semibold", size=10)
         self._pill: tuple[float, float] | None = None   # aktuelle Position (x, Breite) der Markierung
+        self._natural: list[float] | None = None       # Breite je Beschriftung (einmal gemessen)
         self._anim = None
         self._cache: dict = {}
         self.bind("<Configure>", lambda e: self._redraw(snap=True))
@@ -220,12 +212,16 @@ class ModeSwitch(tk.Canvas):
             self._pill = target
             self._redraw()
             return
-        start, t0 = self._pill, time.monotonic()
+        start, clock = self._pill, {"t": 0.0, "last": time.monotonic()}
         if self._anim:
             self.after_cancel(self._anim)
 
         def step():
-            t = min(1.0, (time.monotonic() - t0) / self.DURATION)
+            now = time.monotonic()
+            # höchstens 20 ms je Schritt – nach einem Hänger gleitet sie weiter statt zu springen
+            clock["t"] += min(now - clock["last"], 0.02)
+            clock["last"] = now
+            t = min(1.0, clock["t"] / self.DURATION)
             k = 1 - (1 - t) ** 3  # sanft abbremsen
             goal = self._target() or start
             self._pill = (start[0] + (goal[0] - start[0]) * k, start[1] + (goal[1] - start[1]) * k)
@@ -242,7 +238,9 @@ class ModeSwitch(tk.Canvas):
         if w <= 1:
             return []
         pad = 3 * self.s
-        natural = [self.font.measure(label) + 20 * self.s for _, label in self.items]
+        if self._natural is None:
+            self._natural = [self.font.measure(label) + 20 * self.s for _, label in self.items]
+        natural = self._natural
         factor = (w - 2 * pad) / sum(natural)
         out, x = [], pad
         for (key, _), n in zip(self.items, natural):
@@ -277,9 +275,9 @@ class ModeSwitch(tk.Canvas):
             self.create_text(x + sw / 2, y, text=label, fill=color, font=self.font)
 
     def _text_y(self, h: float) -> float:
-        """Senkrechte Mitte der Beschriftungen. Tk mittelt über die ganze Zeilenhöhe – samt Platz für Unterlängen
-        (g, p) und Akzente –, die Beschriftungen haben aber keine Unterlängen: sie standen gut einen Pixel zu tief.
-        Mittig steht jetzt die Höhe der Großbuchstaben (etwa 0,7 der Schriftgröße) über der Grundlinie."""
+        """Senkrechte Mitte der Beschriftungen: mittig steht die Höhe der Großbuchstaben (~0,7 der Schriftgröße), nicht
+        die
+        ganze Zeilenhöhe samt Unterlängen."""
         m = self.font.metrics()
         size = self.font.actual("size")
         em = -size if size < 0 else self.winfo_fpixels(f"{size}p")  # negativ = Pixel, sonst Punkte
@@ -332,7 +330,7 @@ def _work_area(x: int, y: int, widget: tk.Misc) -> tuple[int, int, int, int]:
 
 
 def _app_active() -> bool:
-    """Gehört das Vordergrundfenster zu diesem Programm? (Ohne Fenster im Vordergrund – kurz beim Umschalten – ja.)"""
+    """Gehört das Vordergrundfenster zu diesem Programm? (Ohne Vordergrundfenster: ja.)"""
     if sys.platform != "win32":
         return True
     try:
@@ -352,7 +350,7 @@ def _app_active() -> bool:
 
 
 def _round_window(win: tk.Misc, border: str):
-    """Windows 11: kleine runde Ecken wie bei Systemmenüs, Rahmenlinie in der Designfarbe (sonst wirkungslos)."""
+    """Windows 11: kleine runde Ecken, Rahmenlinie in der Designfarbe."""
     if sys.platform != "win32":
         return
     try:
@@ -369,11 +367,10 @@ def _round_window(win: tk.Misc, border: str):
 
 
 class PopupMenu:
-    """Kontextmenü im Design, mit den Aufrufen von tk.Menu (add_command, entryconfigure(i, state=…), tk_popup,
-    grab_release). Das native Menü hat unter Windows immer den klassischen hellen Rahmen (1 px grau + 2 px #f0f0f0 in
-    Systemfarben) – auch im dunklen Design; weder Tk-Optionen noch der Dunkelmodus von uxtheme ändern ihn. In eigenen
-    Designs deshalb ein randloses Fenster, im Design „Windows-Standard“ (Palette None) das native Menü.
-    tk_popup wartet wie das native Menü, bis es zu ist; der gewählte Befehl läuft erst danach (after_idle)."""
+    """Kontextmenü im Design (Aufrufe wie tk.Menu). Das native Menü hat unter Windows immer einen hellen Rahmen – in
+    eigenen Designs daher ein randloses Fenster, in „Windows-Standard“ das native Menü. tk_popup wartet, bis es zu
+    ist;
+    der Befehl läuft danach."""
 
     def __init__(self, master: tk.Misc, scale: float = 1.0):
         self.master, self.s = master, scale
@@ -526,7 +523,7 @@ class PopupMenu:
             and win.winfo_rooty() <= y < win.winfo_rooty() + win.winfo_height()
 
     def _press(self, e):
-        """Mit dem Griff kommt jeder Klick im Programm hier an – außerhalb des Menüs schließt er es (wie nativ)."""
+        """Mit dem Griff kommt jeder Klick hier an – außerhalb des Menüs schließt er es."""
         self._pressed = self._inside(e.x_root, e.y_root)
         if not self._pressed:
             self.close()
@@ -537,9 +534,8 @@ class PopupMenu:
             self._invoke(index)
 
     def _watch(self):
-        """Solange offen: schließen, wenn ein anderes Programm in den Vordergrund kommt oder ein Dialog den Griff
-        übernimmt. Auf <FocusOut> allein ist kein Verlass – ein randloses Fenster bekommt unter Windows nicht immer
-        selbst den Fokus, dann bliebe das Menü (immer im Vordergrund) über anderen Programmen stehen."""
+        """Solange offen: schließen, wenn ein anderes Programm nach vorn kommt oder ein Dialog den Griff übernimmt
+        (<FocusOut> allein reicht unter Windows nicht)."""
         win = self.win
         if win is None:
             return
@@ -566,9 +562,8 @@ class PopupMenu:
 
 
 class EditMenu:
-    """Rechtsklick-Menü für alle Eingabefelder (tk.Text, ttk.Entry): Ausschneiden, Kopieren, Einfügen, Alles markieren
-    – wie unter Windows üblich. Hängt an den Klassen „Text“ und „TEntry“; die Chatverläufe (Bindtag ChatReadOnly) haben
-    ein eigenes Menü. Eingefügt wird über <<Paste>>, damit eigene Behandlungen (Dateien, Bilder im Chatfeld) greifen."""
+    """Rechtsklick-Menü für Eingabefelder (Klassen „Text“ und „TEntry“): Ausschneiden, Kopieren, Einfügen, Alles
+    markieren. Eingefügt wird über <<Paste>>, damit eigene Behandlungen greifen."""
 
     def __init__(self, root: tk.Misc, scale: float, labels: tuple[str, str, str, str], register_menu=None):
         self.widget: tk.Widget | None = None

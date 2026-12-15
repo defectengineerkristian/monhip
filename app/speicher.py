@@ -1,5 +1,5 @@
-"""Speicherplatz analysieren (Werkzeug speicher_analysieren): Was belegt in einem Ordner bzw. auf einem Laufwerk
-Platz? Liest nur Namen und Größen – Inhalte nur für die Suche nach doppelten Dateien (Prüfsummen)."""
+"""Speicherplatz analysieren (Werkzeug speicher_analysieren): was in einem Ordner bzw. Laufwerk Platz belegt. Liest
+nur Namen und Größen, Inhalte nur für die Suche nach Doppelten."""
 
 import hashlib
 import heapq
@@ -68,7 +68,7 @@ def drives() -> list[str]:
 
 
 def _is_link(entry: os.DirEntry) -> bool:
-    try:  # Verknüpfungen und Windows-Junctions nicht verfolgen (sonst doppelt gezählt oder endlos)
+    try:  # Verknüpfungen und Junctions nicht verfolgen (doppelt gezählt oder endlos)
         return entry.is_symlink() or bool(getattr(entry, "is_junction", lambda: False)())
     except OSError:
         return True

@@ -1,13 +1,6 @@
-"""Seitenleiste „Quellen & Recherche“: zeigt live, was die KI im Internet sucht und liest und welche Dokumentseiten sie
-im Experten-Modus nutzt – genau den Text, den das Modell bekommt (kein eingebauter Browser: der lüde jede Seite ein
-zweites Mal, mit Cookies und Skripten, und zeigte oft etwas anderes). Dazu „Im Browser öffnen“, bei Dokumenten
-Seitenbild, „Datei öffnen“ und „Im Ordner zeigen“; Quellenangaben in Antworten („Vertrag.pdf, Seite 4“) öffnen die
-Seite hier.
-
-Gebaut wird alles aus den Werkzeugaufrufen (Name, Argumente, Ergebnis) – live während einer Antwort und beim Öffnen
-eines gespeicherten Chats aus dem Verlauf; im Chat wird dafür nichts Zusätzliches gespeichert. Die Ergebnisse haben
-feste Formate (web.search, web.fetch, experte.Library.search/read) – die parse_*-Funktionen lesen sie zurück.
-"""
+"""Seitenleiste „Quellen & Recherche“: zeigt live, was die KI im Internet sucht und liest und welche Dokumentseiten
+sie nutzt – genau den Text, den das Modell bekommt. Gebaut aus den Werkzeugaufrufen (live bzw. aus dem Verlauf);
+die parse_*-Funktionen lesen deren feste Ergebnisformate zurück."""
 
 from i18n import tr
 
@@ -31,7 +24,7 @@ from themes import FAMILY, mix_hex
 
 WIDTH = 400               # Breite der Seitenleiste (Pixel bei 100 %)
 SLIDE_S = 0.16            # so lange gleitet sie auf bzw. zu
-FOLLOW_PAUSE = 8.0        # hat der Nutzer selbst etwas ausgewählt, springt die Ansicht so lange nicht mit
+FOLLOW_PAUSE = 8.0  # hat der Nutzer selbst etwas gewählt, springt die Ansicht nicht mit
 TOOLS = {"web_search", "fetch_url", "experte_suchen", "experte_lesen"}
 ANSWER_TAGS = {"p", "li", "quote", "md_h1", "md_h2", "md_h3", "td", "th"}  # Antworttext in chatview (nicht Werkzeuge)
 
@@ -92,7 +85,7 @@ def _args(raw) -> dict:
 
 
 def fold(text: str) -> str:
-    """Zeichen für Zeichen klein und ohne Umlautpunkte/Akzente – gleich lang wie text (Markieren an derselben Stelle)."""
+    """Klein und ohne Umlautpunkte/Akzente, gleich lang wie text (Markieren an derselben Stelle)."""
     return "".join((unicodedata.normalize("NFKD", ch)[:1] or ch).lower() for ch in text)
 
 
@@ -109,8 +102,8 @@ def term_pattern(query: str) -> re.Pattern | None:
 
 
 def citation_pattern(files: list[str]) -> tuple[re.Pattern, dict] | None:
-    """Quellenangaben in Antworten: Dateiname (mit Pfad, Name oder Name ohne Endung), dahinter evtl. „Seite 4“,
-    „S. 4“, „Abschnitt 2“, „page 4“ → (Muster, Name in klein → Datei der Auswertung)."""
+    """Quellenangaben in Antworten: Dateiname, evtl. „Seite 4“, „S. 4“, „Abschnitt 2“, „page 4“ → (Muster, Name →
+    Datei)."""
     names: dict[str, str] = {}
     for rel in files:
         for name in {rel, Path(rel).name, Path(rel).stem}:
@@ -125,8 +118,7 @@ def citation_pattern(files: list[str]) -> tuple[re.Pattern, dict] | None:
 
 
 def tk_index(base: str, text: str, offset: int) -> str:
-    """Tk-Index von Zeichen offset in text, das bei base beginnt – Tk 8.6 zählt Zeichen außerhalb der Grundebene
-    (Emojis) doppelt."""
+    """Tk-Index von Zeichen offset in text ab base – Tk 8.6 zählt Emojis doppelt."""
     extra = sum(1 for ch in text[:offset] if ord(ch) > 0xFFFF) if tk.TkVersion < 9 else 0
     return f"{base}+{offset + extra}c"
 
@@ -134,15 +126,14 @@ def tk_index(base: str, text: str, offset: int) -> str:
 # ---------------------------------------------------------------- Seitenleiste
 
 class SourcePanel:
-    """Rechte Seitenleiste. app: monhip.App (theme, ui_scale, cfg, Experten-Bibliothek des Chats); before: Widget,
-    vor dem sie eingepackt wird (sie liegt dann rechts neben dem Hauptbereich)."""
+    """Rechte Seitenleiste. app: monhip.App; before: Widget, vor dem sie eingepackt wird."""
 
     def __init__(self, app, before):
         self.app = app
         s = app.ui_scale
-        # Außen schneidet nur ab, innen liegt der Inhalt immer in voller Breite (rechtsbündig): Beim Auf- und
-        # Zugleiten bewegt sich nur die Kante wie bei einer Schublade – Liste und Text werden nicht in jedem Schritt
-        # neu umbrochen
+        # Außen schneidet nur ab, innen liegt der Inhalt in voller Breite – beim Gleiten bewegt sich nur die Kante,
+        # nichts
+        # wird neu umbrochen
         self._width = round(WIDTH * s)
         self.outer = ttk.Frame(app.root, style="Sidebar.TFrame", width=self._width)
         self.outer.pack_propagate(False)
@@ -215,8 +206,8 @@ class SourcePanel:
             self._glide(0, animate)
 
     def _glide(self, goal: int, animate: bool):
-        """Breite zeitbasiert zum Ziel (abbremsend). Kommt der Rechner nicht mit (ein Schritt über 50 ms, z. B. sehr
-        langer Chat auf einem langsamen PC), gleich ans Ziel – lieber ein Sprung als ein Ruckeln."""
+        """Breite zeitbasiert zum Ziel (abbremsend); dauert ein Schritt über 50 ms, gleich ans Ziel (lieber Sprung als
+        Ruckeln)."""
         if self._slide is not None:
             self.outer.after_cancel(self._slide)
             self._slide = None
@@ -250,7 +241,7 @@ class SourcePanel:
             self.outer.configure(width=self._width)
 
     def close(self):
-        """Vom Nutzer geschlossen: öffnet sich nicht mehr von selbst, bis er sie wieder öffnet (Knopf „Quellen“)."""
+        """Vom Nutzer geschlossen: öffnet sich nicht mehr von selbst, bis er sie wieder öffnet."""
         self.hide()
         self.app.cfg["quellen_auto"] = False
 
@@ -346,7 +337,7 @@ class SourcePanel:
             self._follow(item)
 
     def load_history(self, history: list):
-        """Gespeicherter Chat: Fragen und Werkzeugaufrufe aus dem Verlauf (ohne aufzuklappen oder mitzuspringen)."""
+        """Gespeicherter Chat: Fragen und Werkzeugaufrufe aus dem Verlauf (ohne mitzuspringen)."""
         self.clear()
         results = {m.get("tool_call_id"): m.get("content") or "" for m in history if m.get("role") == "tool"}
         asked = ""
@@ -456,7 +447,7 @@ class SourcePanel:
 
     def _refresh_colors(self):
         col = self.app.theme_chat()
-        # Farbe als #rrggbb – „Windows-Standard“ setzt Systemfarben wie „SystemWindow“ (mix_hex kennt nur Hexwerte)
+        # Farbe als #rrggbb („Windows-Standard“ nutzt Systemfarbnamen)
         r, g, b = (v // 257 for v in self.text.winfo_rgb(self.text.cget("background")))
         bg = f"#{r:02x}{g:02x}{b:02x}"
         t = self.text

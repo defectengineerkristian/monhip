@@ -229,6 +229,9 @@ class Station(StationBase):
         self.assertEqual(headers.get("Authorization"), "Bearer geheim")  # der eigene Schlüssel des PCs
         self.assertNotIn("id_slot", body)
         self.assertEqual(body["messages"][0]["content"], "Hi")
+        deadline = time.monotonic() + 2  # der Server zählt das Gerät erst nach der letzten Zeile ab
+        while self.srv.active_devices() and time.monotonic() < deadline:
+            time.sleep(0.01)
         self.assertEqual(self.srv.active_devices(), [])
 
     def test_other_model_calls_through_relay(self):

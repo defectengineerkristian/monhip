@@ -63,12 +63,12 @@ from teamwork import RoomMode
 from themes import FAMILY, THEMES, ThemeManager, label_to_key, mix_hex
 from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, precise_timer, rounded, scrolled
 
-VERSION = "0.0.3"  # auf GitHub als Release „v0.0.3“ (danach richtet sich das Update im Installer)
+VERSION = "0.0.4"  # Release „v0.0.4“ auf GitHub (danach richtet sich das Update im Installer)
 TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht: ihre Uhrzeit fürs Modell (_api_message)
 def route_labels() -> dict[str, str]:
     """Einstellung „Suchen über“ (web_route)."""
     return {"direct": tr('DuckDuckGo (direkt)'), "tor": tr('DuckDuckGo über Tor (anonym)')}
-APP_DIR = plattform.DATA_DIR  # Daten: neben dem Programm (Code in app/), installiert unter Linux im Benutzerordner
+APP_DIR = plattform.DATA_DIR  # Daten neben dem Programm, unter Linux installiert im Benutzerordner
 CONFIG_FILE = APP_DIR / "config.json"
 MODEL_DIR = APP_DIR / "modelle"  # wird immer durchsucht, Ziel für Downloads
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
@@ -95,7 +95,9 @@ def _ico_png(path: Path) -> str:
     return base64.b64encode(data[best[1]:best[1] + best[0]]).decode("ascii")
 MAX_ATTACHMENTS = 10
 SETTINGS_PAD = 12  # Rand um die Reiter im Einstellungsfenster (Pixel)
-NOTIFY_AFTER = 15  # Sekunden: was schneller fertig ist, meldet sich nicht per Benachrichtigung (notify_done)
+NOTIFY_AFTER = 15  # Sekunden: was schneller fertig ist, meldet sich nicht per Benachrichtigung
+STACK_SETTLE_MS = 300  # so lange nach dem Ziehen am Fensterrand kommen die verdeckten Bereiche wieder darunter
+STACK_STARTUP_MS = 1500  # … bzw. nach dem Start (vorher zeichnet Tk nur, was zu sehen ist)
 
 DEFAULTS = {
     "ui_language": get_language(),
@@ -106,15 +108,15 @@ DEFAULTS = {
     "ngl": "auto",
     "temperature": 0.7,
     "max_tokens": 4096,
-    # gegen Denkschleifen: Qwen-Modelle wiederholen sonst im Denkprozess endlos Sätze wie „ich rufe jetzt das Werkzeug
-    # auf“ und antworten nie (von Qwen empfohlen; beim Programmieren eher 0)
+    # gegen Denkschleifen (Qwen wiederholt sonst endlos Sätze im Denkprozess; von Qwen empfohlen, beim Programmieren
+    # eher 0)
     "presence_penalty": 1.5,
     "extra_args": "",
     "vision": True,                # mmproj neben dem Modell mitladen
     "image_tokens": 2048,
     "system_prompt": "Du bist ein hilfreicher Assistent. Antworte auf Deutsch.",
     "think_titles": True,
-    "notify_done": True,           # Desktop-Benachrichtigung, wenn etwas fertig ist und Monhip im Hintergrund liegt
+    "notify_done": True,  # Benachrichtigung, wenn etwas fertig ist und Monhip im Hintergrund liegt
     "auto_compress": True,         # ältere Unterhaltung zusammenfassen, wenn der Kontext knapp wird
     "kv_save": True,               # Rechenstand langer Chats speichern (rechenstand.py)
     "agent_enabled": False,        # Dateien & Ordner
@@ -125,7 +127,7 @@ DEFAULTS = {
     "agent_folders": [],
     "agent_confirm": True,
     "web_enabled": True,
-    "web_via_browser": True,       # mit eingerichtetem Browser: das Modell geht nur über ihn ins Netz (sichtbar)
+    "web_via_browser": True,  # mit eingerichtetem Browser geht das Modell nur über ihn ins Netz
     "web_route": "direct",         # Suchen über: direct (DuckDuckGo direkt) | tor (über Tor, web.use_tor)
     "memory_enabled": True,
     "reminders_enabled": True,
@@ -133,7 +135,7 @@ DEFAULTS = {
     "control_enabled": False,       # Programme bedienen (steuerung.py) – aus, bis der Nutzer es einschaltet
     "speech_model": speech.DEFAULT_MODEL,
     "speech_language": "de",
-    "tts_voice": "",               # Stimme fürs Vorlesen (sprachausgabe.VOICES); leer = passend zur Oberfläche
+    "tts_voice": "",  # Stimme fürs Vorlesen; leer = passend zur Oberfläche
     "tts_speed": "normal",         # slow | normal | fast
     "tts_auto": False,             # jede Antwort gleich vorlesen (im Gesprächsmodus immer)
     "audiobook_voice": hoerbuch.DEFAULT_VOICE,  # Stimme für hoerbuch_erstellen (hoerbuch.VOICES)
@@ -143,10 +145,10 @@ DEFAULTS = {
     "mode": "chat",
     "room_name": "",
     "room_ai": "",
-    "room_mode": "limited",        # Erlaubnis der eigenen KI im Teamwork: all | limited | strict (roomui.ROOM_MODES)
+    "room_mode": "limited",  # Erlaubnis der eigenen KI im Teamwork: all | limited | strict
     "client_id": "",               # Kennung dieser Installation (Wiederbeitritt nach Neustart)
-    # Rechenstation (rechenstation.py): Freigabe dieses PCs (on, name, bind, port, wechseln, id), die dafür gekoppelten
-    # Geräte und die gekoppelten PCs, deren Modelle dieser Rechner nutzt (mit Schlüssel – config.json nie weitergeben)
+    # Rechenstation: Freigabe dieses PCs, gekoppelte Geräte und genutzte PCs (mit Schlüssel – config.json nie
+    # weitergeben)
     "freigabe": {},
     "freigabe_geraete": {},
     "rechenstationen": [],
@@ -158,8 +160,7 @@ DEFAULTS = {
     "video_model": sdcpp.DEFAULT_VIDEO_MODEL,
     "video_format": "landscape",   # sdcpp.VIDEO_MODELS[…]["sizes"]: landscape | portrait
     "video_seconds": 3,            # Länge in Sekunden (sdcpp.video_lengths)
-    # Updates (aktualisieren.py): beim Start fragen? „Nein danke“ → False, bis Monhip aktualisiert wurde (erkennbar an
-    # einer anderen Versionsnummer als beim letzten Start – update_seen_version)
+    # Updates: beim Start fragen? „Nein danke“ → False bis zur nächsten Version (update_seen_version)
     "update_prompt": True,
     "update_seen_version": "",
     "upscale_model": "photo",      # hochskalieren.UPSCALERS: photo | art
@@ -180,7 +181,7 @@ def load_config() -> dict:
     cfg["folders"] = [f for f in cfg["folders"] if ".lmstudio" not in f.lower() and not same_path(f, MODEL_DIR)]
     cfg["extra_models"] = [f for f in cfg["extra_models"] if ".lmstudio" not in f.lower()]
     cfg.pop("show_thinking", None)
-    cfg.pop("room_tools", None)  # bis 28.10.2026: Häkchen je Werkzeug – die KI im Raum hat jetzt immer alle (room_mode)
+    cfg.pop("room_tools", None)  # veraltet (bis 28.10.2026): die KI im Raum hat immer alle Werkzeuge (room_mode)
     if cfg.get("room_mode") not in ("all", "limited", "strict"):
         cfg["room_mode"] = DEFAULTS["room_mode"]
     try:  # „auto“ (bis 27.10.2026 Standard) gibt es nicht mehr → Standardwert
@@ -205,6 +206,7 @@ class App:
         self._tor_job: threading.Event | None = None  # läuft gerade das Einrichten bzw. Starten von Tor?
         self.app_dir = APP_DIR
         self.mode = None                 # "chat" | "room" | "images", gesetzt durch set_mode()
+        self._main_size, self._stack_slim, self._stack_job = None, False, None  # _slim_stack
         self._chat_title = tr('Neuer Chat')
         self.events: queue.Queue = queue.Queue()
         self.server = LlamaServer(lambda t: self.events.put(("log", t)))
@@ -229,7 +231,7 @@ class App:
         self.stop_event = threading.Event()
         self.load_cancel = threading.Event()
         self.busy = False
-        self.stream_q: deque = deque()   # Chat-Ereignisse in Reihenfolge (Text wird daraus gleichmäßig „getippt“)
+        self.stream_q: deque = deque()  # Chat-Ereignisse in Reihenfolge (daraus wird gleichmäßig „getippt“)
         self.turn: dict = {}             # Zustand der laufenden Antwort
         self._draining = False
         self._poll_cost = 0.0            # geglättete Dauer eines Durchlaufs von _poll_events (Sekunden)
@@ -268,11 +270,11 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.theme = ThemeManager(root)
         self.ui_scale = max(1.0, float(root.tk.call("tk", "scaling")) / 1.333)
-        # Startgröße: Platz für die ganze Teamwork-Seitenleiste – höchstens so groß wie der Bildschirm (Taskleiste)
+        # Startgröße: Platz für die Teamwork-Seitenleiste, höchstens der Arbeitsbereich des Bildschirms
         root.geometry(f"{min(round(1320 * self.ui_scale), root.winfo_screenwidth() - 40)}x"
                       f"{min(round(980 * self.ui_scale), root.winfo_screenheight() - 90)}")
         dialogs.setup(root, self.theme, self.ui_scale)
-        # Rechtsklick in jedem Eingabefeld (Chatfeld, Einstellungen, Dialoge): Ausschneiden/Kopieren/Einfügen
+        # Rechtsklick in jedem Eingabefeld: Ausschneiden/Kopieren/Einfügen
         self.edit_menu = EditMenu(root, self.ui_scale, (tr('Ausschneiden'), tr('Kopieren'), tr('Einfügen'),
                                                         tr('Alles markieren')), self.theme.register_menu)
         self._chip_fonts = (tkfont.Font(font=(FAMILY, 9)), tkfont.Font(font=(FAMILY, 8)))
@@ -295,6 +297,8 @@ class App:
         self.refresh_chat_list()
         self.new_chat()
         self.set_mode(self.cfg.get("mode", "chat"))
+        self._slim_stack(STACK_STARTUP_MS)
+        self.main_frame.bind("<Configure>", self._on_main_resize, add="+")
         for key in ("<Control-n>", "<Command-n>") if plattform.MAC else ("<Control-n>",):  # macOS: auch ⌘N
             root.bind(key, lambda e: self.images.new_image() if self.mode == "images" else self.new_chat())
         root.after(300, lambda: filedrop.enable_drop(root, self._on_drop))
@@ -340,7 +344,7 @@ class App:
         ttk.Button(bottom, text=tr('Einstellungen'), style="Sidebar.TButton", **icons.opts("settings", lower=1),
                    command=self.open_settings).pack(fill=tk.X)
 
-        # Chatliste, Raum-Panel und Galerie liegen fertig übereinander; set_mode() holt eins nach vorn (flackert nicht)
+        # Chatliste, Raum-Panel und Galerie liegen übereinander; set_mode() holt eins nach vorn
         body = ttk.Frame(side, style="Sidebar.TFrame")
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         body.rowconfigure(0, weight=1)
@@ -388,10 +392,13 @@ class App:
 
     def _build_main(self):
         ttk.Separator(self.root, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y)
-        # große, ganz verdeckte Behälter als tk.Frame: ein ttk.Frame malt bei jedem Zieh-Schritt seine ganze Fläche neu
-        main = self.theme.register_frame(tk.Frame(self.root, borderwidth=0, highlightthickness=0))
-        main.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.main_frame = main
+        # große, verdeckte Behälter als tk.Frame (ein ttk.Frame malt beim Ziehen seine ganze Fläche neu)
+        outer = self.theme.register_frame(tk.Frame(self.root, borderwidth=0, highlightthickness=0))
+        outer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.main_frame = outer  # trägt auch die Seite des Bereichs Medien
+        # Chat und Netzwerk – im Bereich Medien darunter (beim Ziehen am Fensterrand ausgeblendet: _slim_stack)
+        main = self.main_content = self.theme.register_frame(tk.Frame(outer, borderwidth=0, highlightthickness=0))
+        main.pack(fill=tk.BOTH, expand=True)
 
         # ---- Kopfzeile: Chat-Titel links, Modell rechts
         top = self.top_bar = ttk.Frame(main, style="Top.TFrame", padding=(18, 10, 14, 8))
@@ -409,11 +416,10 @@ class App:
                                    **icons.opts("play", "accent_fg"))
         self.load_btn.grid(row=0, column=3, padx=(6, 0))
         ttk.Button(top, width=3, command=self.unload_model, **icons.only("stop")).grid(row=0, column=4, padx=(4, 0))
-        # Seitenleiste „Quellen & Recherche“ (quellen.py) – öffnet sich sonst von selbst, wenn die KI recherchiert
-        # (nur Symbole – wie „Entladen“ daneben)
+        # Seitenleiste „Quellen & Recherche“ (öffnet sich sonst von selbst, wenn die KI recherchiert)
         self.sources_btn = ttk.Button(top, width=3, command=lambda: self.sources.toggle(), **icons.only("page"))
         self.sources_btn.grid(row=0, column=5, padx=(10, 0))
-        # Browser in der Seitenleiste (browserpanel.py) – teilt das Modell mit dem Nutzer (Anmeldung, Captcha)
+        # Browser in der Seitenleiste – teilt das Modell mit dem Nutzer (Anmeldung, Captcha)
         ttk.Button(top, width=3, command=lambda: self.browser.toggle(), **icons.only("globe")).grid(
             row=0, column=6, padx=(4, 0))
         self.status_var = tk.StringVar(value=tr('Kein Modell geladen'))
@@ -421,7 +427,7 @@ class App:
         self._status_labels = [ttk.Label(top, textvariable=self.status_var, style="Muted.TLabel")]
         # bis unter „Browser“: rechts bündig mit dem letzten Knopf, wie bei den Bildern
         self._status_labels[0].grid(row=1, column=2, columnspan=5, sticky="e", pady=(3, 0))
-        # wird es eng (z. B. mit dem Browser daneben), werden Titel und Modellauswahl schmaler – nicht die Knöpfe
+        # wird es eng, werden Titel und Modellauswahl schmaler, nicht die Knöpfe
         top.columnconfigure(0, weight=3)
         top.columnconfigure(2, weight=1)
         ttk.Separator(main).pack(side=tk.TOP, fill=tk.X)
@@ -435,11 +441,11 @@ class App:
         self.ctx_bar.pack(side=tk.RIGHT, padx=(8, 0))
         self.ctx_text = tk.StringVar()
         ttk.Label(meter, textvariable=self.ctx_text, style="Muted.TLabel", font=(FAMILY, 8)).pack(side=tk.RIGHT)
-        # laufende Hintergrund-Prozesse des Agenten (prozess_starten) – nur sichtbar, wenn einer läuft
+        # laufende Hintergrund-Prozesse des Agenten – nur sichtbar, wenn einer läuft
         self.proc_link = ttk.Label(meter, style="Muted.TLabel", font=(FAMILY, 8, "underline"), cursor="hand2")
         self.proc_link.bind("<Button-1>", lambda e: self.open_processes())
         self._proc_count, self.proc_win = 0, None
-        # Experten-Modus (nur im Chat): Häkchen, Fortschritt der Auswertung, „Pausieren · Stoppen“ bzw. „Fortsetzen“
+        # Experten-Modus (nur im Chat): Häkchen, Fortschritt, „Pausieren · Stoppen“ bzw. „Fortsetzen“
         self.expert_bar = ttk.Frame(meter)
         self.expert_bar.pack(side=tk.LEFT)
         self.expert_var = tk.BooleanVar(value=False)
@@ -460,7 +466,7 @@ class App:
         self.mic_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.toggle_dictation,
                                   **icons.only("mic", size=18))
         self.mic_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        # Gesprächsmodus (nur im Chat): Mikrofon an → sprechen → Mikrofon aus schickt ab → die Antwort wird vorgelesen
+        # Gesprächsmodus (nur im Chat): sprechen → Mikrofon aus schickt ab → Antwort wird vorgelesen
         self.talk_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.toggle_talk,
                                    **icons.only("headset", size=18))
         self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
@@ -486,10 +492,9 @@ class App:
         self.room_frame.grid(row=0, column=0, sticky="nsew")
 
     def _make_chat_view(self, parent):
-        # tk.Frame statt ttk (wie widgets.scrolled): ChatView setzt das Textfeld mit fester Breite mittig hinein
-        # (fixed_column) und färbt den Rand daneben wie den Verlauf
+        # tk.Frame statt ttk: ChatView setzt das Textfeld mit fester Breite mittig hinein (fixed_column)
         frame = tk.Frame(parent, borderwidth=0, highlightthickness=0)
-        # randlos auch in „Windows-Standard“ (stellt die Originalwerte wieder her) – sonst umrahmt eine Linie die Spalte
+        # randlos auch in „Windows-Standard“ – sonst umrahmt eine Linie die Spalte
         text = tk.Text(frame, wrap=tk.WORD, font=(FAMILY, 11), pady=14, width=1, height=1, borderwidth=0,
                        highlightthickness=0, relief=tk.FLAT)
         sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=text.yview)
@@ -516,6 +521,8 @@ class App:
         if room:
             self.room.estimate(50)  # geschätzt wird nur im sichtbaren Bereich
         self._update_expert_row()
+        if not first:
+            self._restore_stack()  # direkt nach dem Ziehen am Fensterrand: verdeckte Bereiche erst wieder darunter
         # die Verläufe: nur der sichtbare verarbeitet Größenänderungen (holt eine verpasste beim Zeigen nach)
         self.view.set_active(mode == "chat")
         self.room_view.set_active(room)
@@ -546,9 +553,54 @@ class App:
         self.update_title()
         (self.images.prompt if images else self.input).focus_set()
 
+    def _covered(self) -> list:
+        """Was gerade verdeckt unter dem sichtbaren Bereich liegt."""
+        out = [side for key, side in (("chat", self.chat_side), ("room", self.room_side), ("images", self.image_side))
+               if key != self.mode]
+        if self.mode == "images":
+            out.append(self.main_content)
+        else:
+            out.append(self.room_frame if self.mode == "chat" else self.chat_frame)
+        return out
+
+    def _slim_stack(self, restore_ms: int):
+        """Verdeckte Bereiche ausblenden und nach restore_ms wieder darunterlegen. Solange zeichnet und ordnet Tk nur,
+        was zu sehen ist; danach liegen sie wieder bereit, und der Wechsel zwischen den Bereichen bleibt schnell."""
+        if not self._stack_slim:
+            self._stack_slim = True
+            for area in self._covered():
+                area.pack_forget() if area is self.main_content else area.grid_remove()
+        if self._stack_job:
+            self.root.after_cancel(self._stack_job)
+        self._stack_job = self.root.after(restore_ms, self._restore_stack)
+
+    def _on_main_resize(self, e):
+        """Größenänderung des Hauptbereichs (Ziehen am Fensterrand, eine Seitenleiste gleitet auf)."""
+        if (e.width, e.height) != self._main_size:
+            self._main_size = (e.width, e.height)
+            self._slim_stack(STACK_SETTLE_MS)
+
+    def _restore_stack(self):
+        if self._stack_job:
+            self.root.after_cancel(self._stack_job)
+            self._stack_job = None
+        if not self._stack_slim:
+            return
+        self._stack_slim = False
+        for area in (self.chat_side, self.room_side, self.image_side, self.chat_frame, self.room_frame):
+            if not area.winfo_manager():
+                area.grid()
+        if not self.main_content.winfo_manager():
+            self.main_content.pack(fill=tk.BOTH, expand=True)
+        # der sichtbare Bereich bleibt oben
+        {"chat": self.chat_side, "room": self.room_side, "images": self.image_side}[self.mode].tkraise()
+        if self.mode == "images":
+            self.images.page.lift()
+        else:
+            (self.room_frame if self.mode == "room" else self.chat_frame).tkraise()
+
     def _on_drop(self, paths):
-        """Dateien aufs Fenster gezogen: im Chat und im Teamwork als Anhang, im Bereich Medien als Vorlage zum
-        Bearbeiten."""
+        """Dateien aufs Fenster gezogen: im Chat und Teamwork als Anhang, im Bereich Medien als Vorlage."""
         if self.mode == "images":
             self.images.on_drop(paths)
         else:
@@ -719,7 +771,7 @@ class App:
             web, text=tr('Über den Browser in der Seitenleiste – du siehst mit und erledigst Anmeldungen und Captchas '
                          '(sonst im Hintergrund)'), variable=self.web_browser_var)
         self.web_browser_check.pack(anchor="w", padx=(24, 0), pady=(4, 0))
-        # Suchen über: direkt oder über Tor (web.use_tor) – mit Tor nie heimlich direkt, die Seitenleiste bleibt außen vor
+        # Suchen über: direkt oder über Tor (web.use_tor) – mit Tor nie heimlich direkt, ohne Browser-Seitenleiste
         route = self._route_frame = ttk.Frame(web)
         route.pack(anchor="w", padx=(24, 0), pady=(8, 0))
         ttk.Label(route, text=tr('Suchen über')).pack(side=tk.LEFT)
@@ -756,7 +808,7 @@ class App:
         ttk.Checkbutton(t, text=tr(
             'Bildschirmfotos – das Modell darf deinen Bildschirm ansehen (fragt jedes Mal, nur mit Bildverständnis)'), variable=self.screen_var).grid(
             row=7, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        # Programme bedienen gibt es nur unter Windows (steuerung.py) – sonst ohne Häkchen und immer aus
+        # Programme bedienen nur unter Windows (steuerung.py)
         self.control_var = tk.BooleanVar(value=self.cfg["control_enabled"] and plattform.CAN_CONTROL)
         if plattform.CAN_CONTROL:
             ttk.Checkbutton(t, text=tr(
@@ -765,8 +817,7 @@ class App:
                                                                          pady=(4, 0))
         ttk.Checkbutton(t, text=tr('Jede Aktion bestätigen (empfohlen)'), variable=self.confirm_var).grid(
             row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        # Werkzeuggruppen: einzeln abschaltbar (jede kostet bei jeder Anfrage Kontext), Standard an; gesperrt, solange
-        # ihre Voraussetzung (Dateien, Befehle, Internet) aus ist
+        # Werkzeuggruppen einzeln abschaltbar (jede kostet Kontext); gesperrt, solange ihre Voraussetzung aus ist
         ttk.Label(t, text=tr('Werkzeuggruppen'), style="Muted.TLabel").grid(row=10, column=0, columnspan=2, sticky="w",
                                                                             pady=(10, 2))
         gf = ttk.Frame(t)
@@ -978,8 +1029,7 @@ class App:
     # ---------------------------------------------------------------- Manuelle Updates (aktualisieren.py)
 
     def _build_updates(self, f: ttk.Frame):
-        """Einstellungen → Erweitert: neueste Fassung suchen und einspielen – vor allem für Linux und macOS (der
-        Windows-Installer meldet Updates schon beim Start)."""
+        """Einstellungen → Erweitert: neueste Fassung suchen und einspielen (vor allem Linux und macOS)."""
         ttk.Separator(f).pack(fill=tk.X, pady=(0, 10))
         ttk.Label(f, text=tr('Updates'), style="Title.TLabel").pack(anchor="w")
         self.update_kind, self.update_info, self.update_cancel = aktualisieren.install_kind(), None, None
@@ -1033,8 +1083,7 @@ class App:
             self.update_status.set(tr('Monhip ist auf dem neuesten Stand (v{0}).', local))
 
     def _startup_update_check(self):
-        """Beim Start (außer unter Windows mit Installer – dort fragt schon der Starter): einmal je Update fragen.
-        „Nein danke“ → still, bis Monhip aktualisiert wurde (aktualisieren.startup_state)."""
+        """Beim Start (nicht mit Windows-Installer – dort fragt der Starter): einmal je Update fragen."""
         ask, changed = aktualisieren.startup_state(self.cfg, VERSION)
         if changed:
             self.save_config()
@@ -1122,8 +1171,7 @@ class App:
             self.restart()
 
     def _change_ui_language(self, _event=None):
-        """Neue Oberflächensprache speichern und Monhip damit neu starten (die Texte stehen beim Start fest). Der
-        Hinweis kommt schon in der neuen Sprache; läuft gerade etwas, das der Neustart abbräche, wird gefragt."""
+        """Neue Oberflächensprache speichern und Monhip neu starten; läuft gerade etwas, wird vorher gefragt."""
         language = UI_LANGUAGES.get(self.ui_language_var.get())
         if not language or language == self.cfg["ui_language"]:
             return
@@ -1146,9 +1194,7 @@ class App:
         self.restart()
 
     def restart(self):
-        """Monhip beenden (wie über das Fenster-X: speichern, Server beenden …) und über Monhip.pyw neu starten – ohne
-        Konsolenfenster (pythonw). Der neue Prozess startet erst danach, liest also die gespeicherte Konfiguration
-        und findet den Grafikspeicher frei."""
+        """Monhip beenden (wie über das Fenster-X) und über Monhip.pyw ohne Konsolenfenster neu starten."""
         self.on_close()
         exe = Path(sys.executable)
         exe = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
@@ -1165,7 +1211,7 @@ class App:
         geometry = None
         if not self._settings_placed:
             self.root.update_idletasks()
-            # so hoch, wie der längste Reiter es braucht (z. B. „Medien“ samt Videos und 3D-Modellen), höchstens 90 % des Bildschirms
+            # so hoch, wie der längste Reiter braucht, höchstens 90 % des Bildschirms
             screen = win.winfo_screenheight()
             w = min(self._settings_width(), win.winfo_screenwidth())
             h = max(round(600 * self.ui_scale), min(win.winfo_reqheight(), int(screen * 0.9)))
@@ -1177,13 +1223,11 @@ class App:
         win.focus_set()
 
     def _settings_width(self) -> int:
-        """Breite des Einstellungsfensters: die Reiterzeile mit allen Reitern ungekürzt plus Rand – so enden die Reiter
-        bündig mit dem Rahmen darunter. Braucht eine Seite mehr Platz, bekommen alle Reiter gleich viel mehr
-        Innenabstand (Stil „Settings.TNotebook.Tab“), bis die Zeile reicht. „Windows-Standard“ zeichnet seine Reiter
-        selbst: dort bekommt nur der Inhalt seinen Platz, die Reiter stehen links wie in Windows-Dialogen.
-        Gemessen an unsichtbaren Notizbüchern, je Design neu (Schrift und Abstände der Reiter unterscheiden sich). ttk
-        verlangt Reiter + Ränder um die Reiterzeile (tabmargins) + Innenrand des Rahmens; Letzteren zieht ein Notizbuch
-        ohne Reiter ab."""
+        """Breite des Einstellungsfensters: Reiterzeile ungekürzt plus Rand; braucht eine Seite mehr, bekommen alle
+        Reiter
+        gleich viel mehr Innenabstand. „Windows-Standard“: Reiter stehen links, nur der Inhalt bekommt Platz.
+        Gemessen an
+        unsichtbaren Notizbüchern, je Design neu."""
         if not self._tabrow or self._tabrow[0] != self.theme.key:
             s = self.theme.style
             full, empty = ttk.Notebook(self.settings_win), ttk.Notebook(self.settings_win)
@@ -1512,8 +1556,7 @@ class App:
         return experte.Library(Path(expert["quelle"])) if expert and expert.get("quelle") else None
 
     def _link_citations(self, start: str):
-        """Quellenangaben in Antworten („Mietvertrag.pdf, Seite 4“) klickbar: zeigen die Seite in der Seitenleiste.
-        Erkannt werden die Dokumente, die in diesem Chat gesucht oder gelesen wurden."""
+        """Quellenangaben in Antworten („Mietvertrag.pdf, Seite 4“) klickbar – zeigen die Seite in der Seitenleiste."""
         if self.expert_library() is None:
             return
         found = quellen.citation_pattern(self.sources.documents())
@@ -1549,8 +1592,7 @@ class App:
 
     def refresh_models(self):
         MODEL_DIR.mkdir(exist_ok=True)  # damit man Modelle gleich hineinlegen kann
-        # ohne Bild-, Stimm- und Diktiermodelle (modelle/bild/, modelle/stimmen/ mit Qwen3-TTS, modelle/whisper/) – die
-        # sind keine Sprachmodelle für den Chat (und gehen auch nicht an gekoppelte Geräte)
+        # ohne Bild-, Stimm- und Diktiermodelle – keine Sprachmodelle für den Chat
         skip = (sdcpp.MODEL_DIR, sprachausgabe.VOICE_DIR, speech.MODEL_DIR)
         self.models = [p for p in find_models([str(MODEL_DIR)] + self.cfg["folders"])
                        if not any(p.is_relative_to(d) for d in skip)]
@@ -1769,8 +1811,8 @@ class App:
             self.server_var.set(labels[0] if labels else "")
 
     def _download_flow(self, btn, status, find, offer, install, finished, confirm=True):
-        """Version suchen (Thread) → nachfragen → herunterladen, Fortschritt in status; während des Downloads
-        bricht derselbe Knopf ab. offer(plan) → (Titel, Frage, Name) oder None, wenn schon alles aktuell ist."""
+        """Version suchen (Thread) → nachfragen → herunterladen; während des Downloads bricht derselbe Knopf ab.
+        offer(plan) → (Titel, Frage, Name) oder None, wenn alles aktuell ist."""
         key = str(btn)
         if key in self._downloads:
             self._downloads[key].set()
@@ -1906,7 +1948,7 @@ class App:
         self.background(work, lambda _, err: self._loaded(model, cancel, err, started, waiter))
 
     def _load_remote(self, model: station_net.RemoteModel):
-        """Modell einer gekoppelten Rechenstation nutzen: dort laden lassen, hier nur das Relay (rechenstation.py)."""
+        """Modell einer gekoppelten Rechenstation nutzen: dort laden, hier nur das Relay."""
         self.cfg["last_model"] = str(model)
         self.save_config()
         self.load_cancel.set()
@@ -1923,8 +1965,8 @@ class App:
         self.background(work, lambda _, err: self._loaded(model, cancel, err, started))
 
     def load_for_station(self, path: Path, finished):
-        """Rechenstation: ein gekoppeltes Gerät möchte dieses Modell (Tk-Thread). Hier am PC wird nichts gefragt – was
-        dagegen spricht, geht als Meldung an das Gerät. finished(fehlertext | None) meldet das Ende."""
+        """Rechenstation: ein Gerät möchte dieses Modell (Tk-Thread). Am PC wird nichts gefragt – Einwände gehen als
+        Meldung ans Gerät; finished(fehlertext | None) meldet das Ende."""
         server, ctx, image_tokens = self._selected_server(), None, None
         try:
             ctx = int(self.ctx_var.get())
@@ -1965,7 +2007,7 @@ class App:
             self._set_status(tr('Rechenstation nicht verfügbar') if remote else
                              tr('Laden fehlgeschlagen – Details unter Einstellungen → Erweitert (Server-Log)'))
             self.notify_done(tr('Modell konnte nicht geladen werden'), model_name(model), started)
-            if waiter:  # Rechenstation: die Meldung geht an das Gerät – hier am PC sitzt evtl. niemand
+            if waiter:  # Rechenstation: die Meldung geht ans Gerät – am PC sitzt evtl. niemand
                 waiter(err)
             else:
                 dialogs.showerror("Monhip", err)
@@ -1987,7 +2029,7 @@ class App:
         self.load_cancel.set()
         self._loading = None
         self.stop_event.set()
-        if self.expert_job:  # ohne Modell geht die Auswertung nicht weiter („Fortsetzen“ nach dem Laden)
+        if self.expert_job:  # ohne Modell geht die Auswertung nicht weiter
             self.expert_job.stop_event.set()
         pending = None if self.busy else self._kv_pending()
         self.server.model = None
@@ -2006,8 +2048,8 @@ class App:
         self.server.slot_dir = rechenstand.DIR if self.kv_var.get() else None
 
     def _kv_pending(self) -> tuple[str, int] | None:
-        """(Chat, Tokens), dessen Stand auf dem festen Platz liegt und beim Verlassen gespeichert werden soll – nur im
-        Tk-Thread; danach gilt der Platz als frei."""
+        """(Chat, Tokens), dessen Stand auf dem festen Platz liegt und beim Verlassen gespeichert wird – nur im
+        Tk-Thread."""
         chat_id, self._kv_chat = self._kv_chat, None
         used = self._ctx[0] or 0
         if not (chat_id and self.kv_var.get() and used >= rechenstand.MIN_TOKENS):
@@ -2029,8 +2071,8 @@ class App:
             threading.Thread(target=self._kv_save, args=(pending,), daemon=True).start()
 
     def _kv_enter(self):
-        """Chat geöffnet bzw. Modell geladen: gespeicherten Rechenstand im Hintergrund wiederherstellen – das nächste
-        Senden wartet darauf."""
+        """Chat geöffnet bzw. Modell geladen: Rechenstand im Hintergrund wiederherstellen (das nächste Senden
+        wartet)."""
         chat_id = (self.chat_data or {}).get("id")
         server = self.server
         if not (chat_id and self.kv_var.get() and server.is_running() and server.model) or self._kv_chat == chat_id:
@@ -2220,7 +2262,7 @@ class App:
         stop_btn = ttk.Button(bf, text=tr('Stoppen'), **icons.opts("stop"))
         stop_btn.pack(side=tk.LEFT)
         state = {"items": [], "shown": None, "follow": True}
-        # erst nach dem Einblenden hat das Feld seine Höhe – dann (und bei jeder Größenänderung) ans Ende
+        # erst nach dem Einblenden hat das Feld seine Höhe – dann ans Ende
         out.bind("<Configure>", lambda e: out.see(tk.END) if state["follow"] else None)
 
         def selected():
@@ -2294,9 +2336,9 @@ class App:
             return True
 
     def notify_done(self, title: str, text: str, started: float | None = None):
-        """Desktop-Benachrichtigung, wenn etwas fertig ist (oder auf den Nutzer wartet), solange Monhip im Hintergrund
-        liegt – abschaltbar unter Einstellungen → Darstellung. started (time.monotonic() beim Start): was schneller als
-        NOTIFY_AFTER ging, meldet sich nicht. Klappt das Melden nicht (z. B. ohne notify-send), bleibt es still."""
+        """Benachrichtigung, wenn etwas fertig ist oder wartet, solange Monhip im Hintergrund liegt (abschaltbar).
+        started:
+        was schneller als NOTIFY_AFTER ging, meldet sich nicht."""
         if not self.notify_var.get() or self.in_front():
             return
         if started is not None and time.monotonic() - started < NOTIFY_AFTER:
@@ -2341,8 +2383,8 @@ class App:
         return model, speech.LANGUAGES.get(self.speech_lang_var.get(), "de")
 
     def toggle_dictation(self):
-        """Mikrofon: Aufnahme starten – beim zweiten Klick beenden, abschreiben (im Thread) und ins Eingabefeld setzen
-        (im Gesprächsmodus gleich abschicken). Liest Monhip gerade vor, hört es damit auf."""
+        """Mikrofon: Aufnahme starten bzw. beim zweiten Klick abschreiben und ins Eingabefeld setzen (im Gesprächsmodus
+        abschicken); beendet laufendes Vorlesen."""
         if self._transcribing:
             return
         self.speaker.stop()  # nicht die eigene Stimme aufnehmen
@@ -2447,7 +2489,7 @@ class App:
         return next((k for k, v in sprachausgabe.speed_labels().items() if v == self.tts_speed_var.get()), "normal")
 
     def read_aloud(self, text: str):
-        """„Vorlesen“ unter einer Antwort: liest sie vor – ein zweiter Klick, während sie noch läuft, beendet es."""
+        """„Vorlesen“ unter einer Antwort – ein zweiter Klick beendet es."""
         if self.speaker.active and self.speaker.tag == text:
             self.speaker.stop()
             return
@@ -2462,8 +2504,7 @@ class App:
         self.speaker.say(text, voice, sprachausgabe.speed_value(self._tts_speed_key()), tag=text)
 
     def _start_live_tts(self):
-        """Zu Beginn einer Antwort: im Gesprächsmodus oder mit „Antworten automatisch vorlesen“ schon mitlesen,
-        während sie entsteht."""
+        """Zu Beginn einer Antwort: im Gesprächsmodus bzw. mit „automatisch vorlesen“ schon mitlesen."""
         self._tts_live = False
         if not (self.talk_mode or self.tts_auto_var.get()):
             return
@@ -2489,8 +2530,7 @@ class App:
         dialogs.showerror(tr('Sprachausgabe'), text)
 
     def toggle_talk(self):
-        """Gesprächsmodus an/aus. An: gleich zuhören; ein Klick aufs Mikrofon schickt das Gesagte ab, die Antwort wird
-        vorgelesen, und mit dem nächsten Klick aufs Mikrofon geht es weiter."""
+        """Gesprächsmodus an/aus: zuhören, ein Klick aufs Mikrofon schickt ab, die Antwort wird vorgelesen."""
         if self.talk_mode:
             self._end_talk()
             return
@@ -2583,9 +2623,8 @@ class App:
                             hoerbuch.install, finished, confirm)
 
     def _audiobook_job(self, window, url: dict, voice: str):
-        """Werkzeug hoerbuch_erstellen (läuft im Thread der Antwort): PDF aufbereiten, nachfragen, bei zu wenig
-        Grafikspeicher den Verlauf zusammenfassen und das Sprachmodell entladen, Hörbuch erzeugen, das Sprachmodell
-        mit denselben Einstellungen wieder laden (auch nach Stopp oder Fehler) – danach antwortet es weiter."""
+        """Werkzeug hoerbuch_erstellen (Thread der Antwort): PDF aufbereiten, nachfragen, bei zu wenig Grafikspeicher
+        zusammenfassen und Sprachmodell entladen, Hörbuch erzeugen, Sprachmodell wieder laden."""
         put = lambda k, t: self.events.put((k, t))  # noqa: E731
 
         def run(src: Path, kapitel: str, seiten: str, target: Path, vorschau: bool, ok) -> str:
@@ -2717,8 +2756,7 @@ class App:
     @staticmethod
     def _read_attachment(path: Path, thumb_size: int, speech_opts: tuple[str, str],
                          share: bool = False) -> documents.Document:
-        """Läuft im Hintergrund-Thread. share (Teamwork): was sich nicht lesen lässt (Programm, Archiv …), wird
-        trotzdem angehängt – als Datei, die die anderen herunterladen können."""
+        """Hintergrund-Thread. share (Teamwork): Unlesbares wird trotzdem als Datei zum Herunterladen angehängt."""
         try:
             return App._read_readable(path, thumb_size, speech_opts)
         except ValueError:
@@ -2752,8 +2790,7 @@ class App:
         self._render_attachments()
 
     def _render_attachments(self):
-        """Kärtchen über dem Eingabefeld: ggf. das Zitat („Antwort auf …“), dann je Anhang Name, Infozeile
-        (bzw. Fehler) und ✕ zum Entfernen."""
+        """Kärtchen über dem Eingabefeld: ggf. Zitat, dann je Anhang Name, Info und ✕."""
         bar = self.attach_bar
         for w in bar.winfo_children():
             w.destroy()
@@ -2794,7 +2831,7 @@ class App:
 
     @staticmethod
     def _chip(parent, label: str, info: str, info_style: str, on_close, icon: str | None = None) -> ttk.Frame:
-        """Kärtchen „Name  Info  ✕“ (noch nicht angeordnet), ggf. mit Icon vor dem Namen (Warnung bei Fehlern rot)."""
+        """Kärtchen „Name  Info  ✕“, ggf. mit Icon (Fehler rot)."""
         chip = ttk.Frame(parent, style="Chip.TFrame", padding=(10, 4, 3, 4))
         role = "error" if icon == "warning" else "fg"
         ttk.Label(chip, text=label, style="Chip.TLabel",
@@ -2805,8 +2842,7 @@ class App:
         return chip
 
     def _on_paste(self, _e=None):
-        """Strg+V: im Explorer kopierte Dateien bzw. ein Bild (Screenshot) werden angehängt, sonst normal
-        Text einfügen."""
+        """Strg+V: kopierte Dateien bzw. ein Bild werden angehängt, sonst normal Text einfügen."""
         files = filedrop.clipboard_files(self.root)
         if files:
             self.add_attachments(files)
@@ -2835,10 +2871,9 @@ class App:
         return out
 
     def _api_message(self, m: dict) -> dict:
-        """Nachricht mit gespeicherten Bildern (`_images`, relativ zu chats/bilder) für den Server vorbereiten:
-        Die Bildpfade kommen nach `_image_files`, das backend._api_messages als image_url-Teile mitschickt.
-        Ohne Bildverständnis (oder wenn die Datei fehlt) bekommt das Modell nur einen Hinweis. Nutzernachrichten
-        bekommen ihre feste Uhrzeit (`_time`) angehängt – so bleibt der Anfang der Unterhaltung gleich (date_line)."""
+        """Nachricht mit gespeicherten Bildern für den Server vorbereiten (`_image_files`); ohne Bildverständnis nur
+        ein
+        Hinweis. Nutzernachrichten bekommen ihre feste Uhrzeit (`_time`)."""
         if m.get("role") == "user" and m.get("_time"):
             try:
                 label = time_label(datetime.strptime(m["_time"], TIME_FMT))
@@ -2863,8 +2898,7 @@ class App:
         return {**m, "content": text, "_image_files": files}
 
     def _compose_message(self, text: str, docs: list) -> tuple[str, list[dict]]:
-        """Nachricht ans Modell: eigener Text + Dokumente in <dokument>-Blöcken. Zu lange Dokumente werden
-        gekürzt, damit sie in den Kontext passen (grob 3 Zeichen pro Token, 60 % des Kontexts)."""
+        """Nachricht ans Modell: Text + Dokumente in <dokument>-Blöcken, zu lange gekürzt (~60 % des Kontexts)."""
         if not docs:
             return text, []
         per_doc = max(4000, int(self._ctx_value() * 0.6 * 3) // len(docs))
@@ -2892,10 +2926,10 @@ class App:
             self.send()
 
     def _set_busy(self, busy: bool):
-        if busy != self.busy:  # gleichmäßiges „Tippen“ der Antwort: Ereignisschleife im 15-ms-Takt statt 15,6/31 ms
+        if busy != self.busy:  # gleichmäßiges „Tippen“: Ereignisschleife im 15-ms-Takt
             precise_timer(busy)
         self.busy = busy
-        if self.mode == "chat":  # im Raum-Modus bleibt der Knopf „Senden“ (die eigene KI stoppt man links)
+        if self.mode == "chat":  # im Raum bleibt der Knopf „Senden“ (die eigene KI stoppt man links)
             self._send_label(busy)
 
     def _send_label(self, stop: bool):
@@ -2904,8 +2938,7 @@ class App:
                                 **(icons.opts("stop", "accent_fg") if stop else {"image": ""}))
 
     def _set_status(self, text: str, ok: bool = False):
-        """Statuszeile des Modells (Kopfzeile und Reiter Laden) – mit Haken, wenn es geladen ist. Ist das Modell für
-        andere Geräte freigegeben (Rechenstation), steht das dahinter."""
+        """Statuszeile des Modells – mit Haken, wenn geladen; dahinter ggf. die Freigabe als Rechenstation."""
         self._status_base = (text, ok)
         station = getattr(self, "station", None)
         self.status_var.set(text + (station.status_suffix() if station else ""))
@@ -2945,8 +2978,8 @@ class App:
         self._ensure_tor(ask)
 
     def _ensure_tor(self, ask: bool):
-        """Tor-Modus: Läuft schon ein Tor (Tor Browser, Dienst, Monhips eigenes)? Sonst Monhips Tor starten – ist keines
-        eingerichtet, fragen (ask) und es herunterladen, dann starten. Abgelehnt: zurück auf „direkt“."""
+        """Tor-Modus: läuft schon ein Tor? Sonst Monhips eigenes starten – fehlt es, fragen (ask) und laden. Abgelehnt:
+        zurück auf „direkt“."""
         if self._tor_job and not self._tor_job.is_set():
             return  # läuft schon (Einrichten bzw. Starten)
         self.tor_status.set(tr('Suche Tor …'))
@@ -2968,7 +3001,7 @@ class App:
         self.background(web.find_tor, found)
 
     def _start_tor(self):
-        """Monhips eigenes Tor im Hintergrund starten (das Verbinden mit dem Tor-Netz dauert ein paar Sekunden)."""
+        """Monhips eigenes Tor im Hintergrund starten (Verbinden dauert ein paar Sekunden)."""
         job = self._tor_job = threading.Event()
         self.tor_status.set(tr('Starte Tor und verbinde mit dem Tor-Netz …'))
 
@@ -3099,7 +3132,7 @@ class App:
             self.chat_data["title"] = chats.make_title(text or docs[0].name)
             self._set_title(self.chat_data["title"])
 
-        try:  # Bilder zum Chat kopieren (chats/bilder/<id>/), damit sie auch später noch ans Modell gehen
+        try:  # Bilder zum Chat kopieren, damit sie später noch ans Modell gehen
             rels = [chats.store_image(self.chat_data["id"], d.path, d.thumb) for d in pics]
         except OSError as e:
             dialogs.showerror("Monhip", tr('Bild konnte nicht gespeichert werden: {0}', e))
@@ -3189,11 +3222,11 @@ class App:
             return DEFAULTS["image_tokens"]
 
     def _launch_turn(self, params: dict, agent: Agent | None):
-        """Lässt das Modell auf den Verlauf antworten (im Hintergrund-Thread; Ergebnis kommt als „done“). Wird der
-        Kontext knapp, fasst context.Window vorher die älteren Nachrichten zusammen (Ereignis „compressed“) – auch noch
-        mitten in der Antwort, wenn der Server „Kontext voll“ meldet."""
+        """Lässt das Modell auf den Verlauf antworten (Hintergrund-Thread, Ergebnis als „done“); context.Window fasst
+        bei
+        knappem Kontext vorher bzw. mittendrin zusammen."""
         self.turn = {"step": 0, "think": None, "thinks": [], "tool": None, "tps": None, "t0": time.monotonic(),
-                     "agent": agent}  # agent.checkpoint: alter Stand der Dateien („Rückgängig“ unter der Antwort)
+                     "agent": agent}  # alter Stand der Dateien („Rückgängig“ unter der Antwort)
         self._start_live_tts()
         asked = next((m.get("_text", m.get("content")) for m in reversed(self.history) if m.get("role") == "user"), "")
         self.sources.question(asked if isinstance(asked, str) else "")
@@ -3203,7 +3236,7 @@ class App:
             self.expert_job.pause_chat.set()
         system = self._system_prompt(agent)
         api_msgs = [self._api_message(m) for m in self.history]
-        history = self.history  # bleibt bis „done“ unverändert (Bearbeiten/Fassungen sind solange gesperrt)
+        history = self.history  # bleibt bis „done“ unverändert
 
         self._set_busy(True)
         self.stop_event.clear()
@@ -3215,7 +3248,7 @@ class App:
         window = context.Window(base_url, system, history, api_msgs, tools, n_ctx, params.get("max_tokens") or 0,
                                 image_tokens, self.stop_event, put, auto, budget)
 
-        if self.kv_var.get():  # der Chat bleibt auf einem festen Platz – dessen Stand lässt sich speichern
+        if self.kv_var.get():  # fester Platz – dessen Stand lässt sich speichern
             params = {**params, "id_slot": rechenstand.SLOT}
         url = {"base": base_url}  # Sprachmodell nach einem Hörbuch neu geladen → anderer Port
         if agent and "hoerbuch_erstellen" in agent._allowed:
@@ -3226,7 +3259,7 @@ class App:
                 pass
             try:
                 messages = window.begin()  # fasst vor dem Senden zusammen, wenn der Verlauf zu voll ist
-            except Exception as e:  # z. B. Server beim Zählen nicht erreichbar – dann eben ohne Zusammenfassen
+            except Exception as e:  # Server beim Zählen nicht erreichbar – dann ohne Zusammenfassen
                 put("error", tr('Kontext konnte nicht geprüft werden: {0}', e))
                 messages = window.plain()
             if self.stop_event.is_set():  # beim Zusammenfassen gestoppt
@@ -3234,8 +3267,7 @@ class App:
                 return
             n_before = len(messages)
             try:
-                # meldet der Server mitten in der Antwort „Kontext voll“, komprimiert window und der Schritt
-                # wird wiederholt – die KI macht von selbst weiter
+                # bei „Kontext voll“ komprimiert window, der Schritt wird wiederholt
                 run_conversation(lambda: url["base"], messages, params, agent, self.stop_event, put, budget=budget,
                                  prepare=window.prepare, on_overflow=window.overflow)
             except Exception as e:
@@ -3480,8 +3512,7 @@ class App:
             self._expert_link(tr('Auswertung löschen'), self._expert_delete)
 
     def _expert_delete(self):
-        """Auswertung des Experten-Chats in den Papierkorb (Zusammenfassungen, Überblick, Suchindex) – die Dokumente
-        bleiben, wie sie sind. Danach ist der Chat wieder ein normaler Chat."""
+        """Auswertung des Experten-Chats in den Papierkorb (die Dokumente bleiben); danach ein normaler Chat."""
         cfg = (self.chat_data or {}).get("experte")
         if not cfg or self.expert_job:
             return
@@ -3560,8 +3591,7 @@ class App:
         return tr('Ältere Unterhaltung zusammengefasst  ·  {0} Nachrichten', count)
 
     def _estimate_context(self):
-        """Kontextanzeige für den gezeigten Chat neu bestimmen (zählt im Hintergrund mit dem Server). Genaue
-        Werte kommen nach jeder Antwort vom Server („usage“)."""
+        """Kontextanzeige für den Chat neu bestimmen (Hintergrund); genaue Werte kommen nach jeder Antwort."""
         self._meter_gen += 1
         gen, self._ctx = self._meter_gen, (None, False)
         self._draw_meter()
@@ -3586,16 +3616,16 @@ class App:
         self._draw_meter()
 
     def _fix_meter_height(self):
-        """Zeile unter der Eingabe mit fester Höhe: Der Moduswechsel blendet das Experten-Häkchen aus und ein – änderte
-        sich dabei ihre Höhe, vermaß Tk jedes Mal den ganzen Chatverlauf neu (~13 ms bei einem langen Chat)."""
+        """Zeile unter der Eingabe mit fester Höhe – änderte sie sich beim Moduswechsel, vermäße Tk den ganzen Verlauf
+        neu."""
         m = self._meter
         m.update_idletasks()
         m.configure(height=max(w.winfo_reqheight() for w in m.winfo_children()) + 6)  # + Innenabstand unten
         m.pack_propagate(False)
 
     def _draw_meter(self):
-        """„Kontext 9.800 / 16.384 · 60 %“ mit kleinem Balken (grün, ab 75 % orange, ab 90 % rot). Im Teamwork der
-        Kontext der eigenen KI (RoomMode.ctx)."""
+        """„Kontext 9.800 / 16.384 · 60 %“ mit kleinem Balken (ab 75 % orange, ab 90 % rot); im Teamwork der eigenen
+        KI."""
         c = self.ctx_bar
         c.delete("all")
         if self.theme.pal:
@@ -3627,16 +3657,14 @@ class App:
     # ---------------------------------------------------------------- Bearbeiten, Kopieren, Zitieren
 
     def _undo_fn(self, msg: dict):
-        """Klick auf „Rückgängig“ unter einer Antwort – None, wenn sie keine Dateien geändert hat, schon
-        zurückgenommen ist oder ihr Checkpoint nicht mehr existiert (es bleiben nur die letzten checkpoints.KEEP)."""
+        """Klick auf „Rückgängig“ – None, wenn nichts geändert, schon zurückgenommen oder der Checkpoint weg ist."""
         nr = msg.get("_checkpoint")
         if not nr or msg.get("_checkpoint_undone") or not (checkpoints.DIR / str(nr) / "stand.json").is_file():
             return None
         return lambda: self._undo_answer(msg)
 
     def _undo_answer(self, msg: dict):
-        """Datei-Änderungen einer Antwort rückgängig machen (wie checkpoint_zurueck, aber per Klick). Der jetzige Stand
-        wird vorher selbst als Checkpoint gesichert – das Modell kann ihn mit checkpoint_zurueck zurückholen."""
+        """Datei-Änderungen einer Antwort rückgängig machen; der jetzige Stand wird vorher selbst gesichert."""
         title = tr('Änderungen rückgängig machen?')
         if self.busy:
             dialogs.showinfo(title, tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
@@ -3670,8 +3698,7 @@ class App:
         self.background(lambda: checkpoints.restore(nr, plattform.recycle, before=checkpoints.Checkpoint()), done)
 
     def _msg_actions(self, index: int) -> dict:
-        """„Kopieren“/„Bearbeiten“ unter der eigenen Nachricht Nummer index im Verlauf – und „‹ 2/3 ›“, wenn es
-        von ihr mehrere Fassungen gibt."""
+        """„Kopieren“/„Bearbeiten“ unter der eigenen Nachricht index – und „‹ 2/3 ›“ bei mehreren Fassungen."""
         m = self.history[index] if index < len(self.history) else {}
         actions = {"on_edit": lambda new_text: self.edit_message(index, new_text)}
         if m.get("_variants"):
@@ -3685,9 +3712,9 @@ class App:
         return [first] + self.history[index + 1:]
 
     def switch_version(self, index: int, k: int):
-        """Zu einer anderen Fassung einer bearbeiteten Nachricht wechseln – samt allen Antworten danach.
-        Fassungen liegen in der Nachricht: `_variants` = Verläufe ab hier; an der Stelle `_variant` (der gerade
-        gezeigten) steht None, weil diese Fassung im Verlauf selbst steht."""
+        """Zu einer anderen Fassung einer bearbeiteten Nachricht wechseln, samt Antworten danach. `_variants` =
+        Verläufe ab
+        hier; an der Stelle `_variant` steht None (diese Fassung steht im Verlauf)."""
         if self.busy:
             dialogs.showinfo("Monhip", tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
             return
@@ -3704,8 +3731,9 @@ class App:
         self.view.scroll_to(y)
 
     def edit_message(self, index: int, new_text: str) -> bool:
-        """Eigene Nachricht ändern: Die bisherige Fassung samt allem danach bleibt als Version erhalten (‹ 1/2 ›),
-        das Modell antwortet auf die neue. False = nicht möglich (das Bearbeitungsfeld bleibt offen)."""
+        """Eigene Nachricht ändern: die bisherige Fassung bleibt als Version (‹ 1/2 ›), das Modell antwortet auf die
+        neue.
+        False = nicht möglich."""
         if self.busy:
             dialogs.showinfo("Monhip", tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
             return False
@@ -3749,7 +3777,7 @@ class App:
         self._render_attachments()
 
     def set_quote(self, text: str):
-        """„Antworten“ auf eine markierte Stelle: Zitat über dem Eingabefeld, geht mit der nächsten Nachricht mit."""
+        """„Antworten“ auf eine markierte Stelle: Zitat über dem Eingabefeld."""
         self.quote = text.strip()[:2000]
         self._render_attachments()
         self.input.focus_set()
@@ -3802,11 +3830,9 @@ class App:
                      "error", "confirm", "done", "usage", "compress", "compressed", "context_full", "progress"}
 
     def _poll_events(self):
-        """Ereignisse aus den Threads abholen. Die nächste Runde wird zuerst geplant, damit es auch weitergeht,
-        während ein Handler einen Dialog offen hält (verschachtelte Ereignisschleife)."""
+        """Ereignisse aus den Threads abholen; die nächste Runde wird zuerst geplant (auch bei offenem Dialog)."""
         fast = self.busy or self.stream_q or self.room.ai_busy  # während einer Antwort flüssiger
-        # Kostet das Zeichnen viel (sehr lange Absätze), seltener ausgeben – mindestens die Hälfte der Zeit bleibt
-        # so für Maus und Tastatur (Ziehen am Fenster, Tippen); der Rückstand kommt dann in größeren Stücken
+        # Kostet das Zeichnen viel, seltener ausgeben – mindestens die Hälfte der Zeit bleibt für Maus und Tastatur
         self.root.after(max(15, min(150, round(2000 * self._poll_cost))) if fast else 50, self._poll_events)
         started = time.perf_counter()
         try:
@@ -3833,8 +3859,8 @@ class App:
         self._drain_stream()
 
     def _drain_stream(self):
-        """Gibt pro Durchlauf nur einen Teil des Textes aus – je größer der Rückstand, desto mehr.
-        So erscheint die Antwort gleichmäßig statt in Schüben."""
+        """Gibt je Durchlauf einen Teil des Textes aus (mehr bei großem Rückstand) – die Antwort erscheint
+        gleichmäßig."""
         if self._draining or not self.stream_q:
             return
         self._draining = True
@@ -3936,7 +3962,7 @@ class App:
         elif kind == "progress":  # langes Werkzeug (Hörbuch): Stand unter dem Werkzeug-Block
             view.hide_pending()
             view.show_pending(data)
-        elif kind == "compressed":  # Zusammenfassung an die erste vollständige Nachricht hängen (wird gespeichert)
+        elif kind == "compressed":  # Zusammenfassung an die erste vollständige Nachricht hängen
             index, summary, count = data
             if 0 <= index < len(self.history):
                 self.history[index]["_summary_before"] = summary
@@ -3965,7 +3991,7 @@ class App:
         self.view.hide_pending()
         self.view.md_finish()
         self._link_citations("quellen:start")
-        for m in new_messages:  # Bilder aus view_image/take_screenshot zum Chat kopieren, wie angehängte Bilder
+        for m in new_messages:  # Bilder aus view_image/take_screenshot zum Chat kopieren
             shown = m.pop("_image_files", None)
             if shown and self.chat_data:
                 rels = []
@@ -4067,7 +4093,7 @@ class App:
         win = self.dl_win = dialogs.window(tr('Modell herunterladen'), self.settings_win)
         body = ttk.Frame(win, padding=10)
         body.pack(fill=tk.BOTH, expand=True)
-        # empfohlene Modelle (backend.CATALOG, dieselben wie im Windows-Installer) oder ein eigener Direktlink
+        # empfohlene Modelle (backend.CATALOG) oder ein eigener Direktlink
         about = {
             "qwen4-35b-a3b": tr(
                 'Mixture-of-Experts mit Bildverständnis: Je Schritt sind nur 3 Mrd. Parameter aktiv, deshalb schnell – auch '
@@ -4135,7 +4161,7 @@ class App:
                         focus=combo)
 
     def _link_files(self, url: str) -> list[tuple[str, Path]] | None:
-        """Direktlink → [(URL, Zieldatei in modelle/)], bei aufgeteilten Modellen alle Teile (backend.link_files)."""
+        """Direktlink → [(URL, Zieldatei)], bei aufgeteilten Modellen alle Teile."""
         files = link_files(url, MODEL_DIR)
         if not files:
             dialogs.showerror("Download", tr('Der Link muss auf eine .gguf-Datei zeigen.'), parent=self.dl_win)
@@ -4224,14 +4250,14 @@ class App:
             pass
 
     def on_close(self):
-        self.station.shutdown()  # Freigabe beenden (bleibt eingeschaltet – beim nächsten Start wieder offen)
+        self.station.shutdown()  # Freigabe beenden (bleibt eingeschaltet für den nächsten Start)
         self.save_config()
         self.root.withdraw()  # sofort weg – Server beenden und Raum schließen dauert evtl. ein paar Sekunden
         self.stop_event.set()
         if self._tor_job:  # Einrichten bzw. Starten von Tor abbrechen
             self._tor_job.set()
         self.tor_proc.stop()  # Monhips eigenes Tor (endet sonst spätestens mit Monhip von selbst)
-        if self.expert_job:  # fertige Dateien sind gespeichert, beim nächsten Mal geht es dort weiter
+        if self.expert_job:  # fertige Dateien sind gespeichert, nächstes Mal geht es weiter
             self.expert_job.stop_event.set()
         for cancel in self._downloads.values():
             cancel.set()
@@ -4240,7 +4266,7 @@ class App:
         if not self.busy:  # Rechenstand des offenen Chats sichern – das Fenster ist schon weg
             self._kv_save(self._kv_pending())
         self.room.ai_stop.set()
-        self.room.shutdown()  # Raum verlassen bzw. eigenen Raum schließen (Verlauf bleibt gespeichert)
+        self.room.shutdown()  # Raum verlassen bzw. schließen (Verlauf bleibt)
         prozesse.stop_all()   # Hintergrund-Prozesse des Agenten (Webserver usw.)
         self.browser.shutdown()
         self.images.shutdown()
@@ -4255,7 +4281,7 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Monhip")  # Taskleiste: eigenes Symbol statt Python
     except Exception:
         pass
-    # Linux: Fensterklasse „Monhip“ (WM_CLASS) – Docks ordnen das Fenster so dem Desktop-Eintrag zu (StartupWMClass)
+    # Linux: Fensterklasse „Monhip“ (WM_CLASS) für den Desktop-Eintrag
     root = tk.Tk() if plattform.WINDOWS else tk.Tk(className="Monhip")
     App(root)
     root.mainloop()

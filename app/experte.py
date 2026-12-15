@@ -1,14 +1,7 @@
-"""Experten-Modus: einen Ordner mit vielen Dokumenten auswerten, damit die KI darin Bescheid weiß.
-
-Job: jede Datei einzeln – eine frische Anfrage ans geladene Modell, also ohne die vorherigen im Kontext – zu einer
-kurzen Markdown-Zusammenfassung; lange Dateien stückweise (Notizen je Teil, dann zusammengefasst), eingescannte PDFs
-seitenweise über das Bildverständnis (die Seitenbilder rendert Windows selbst, Windows.Data.Pdf, in Blöcken; jede
-abgeschriebene Seite wird gleich gemerkt – nach einem Stopp geht es dort weiter). Dazu ein
-Volltext-Index (SQLite FTS5) Seite für Seite, eine Übersicht und am Ende ein Gesamtüberblick. Fortsetzbar: fertige
-Dateien werden übersprungen, geänderte neu ausgewertet, gelöschte entfernt.
-Ablage: chats/experten/<Ordnername>-<Kennung>/ – der Datenordner selbst bleibt unverändert.
-Library: lesender Zugriff für die Werkzeuge der KI (suchen, Zusammenfassung, Seiten lesen, Liste).
-"""
+"""Experten-Modus: einen Ordner mit vielen Dokumenten auswerten. Jede Datei bekommt eine eigene Anfrage und wird zu
+einer kurzen Zusammenfassung (lange stückweise, Scans seitenweise über das Bildverständnis); dazu ein Volltext-Index
+(SQLite FTS5), eine Übersicht und ein Gesamtüberblick. Fortsetzbar; Ablage in chats/experten/<Ordner>-<Kennung>/.
+Library: lesender Zugriff für die Werkzeuge der KI."""
 
 import hashlib
 import json
@@ -72,8 +65,7 @@ def store_for(source: Path) -> Path:
 
 
 def delete(source: Path) -> bool:
-    """Auswertung eines Ordners (Zusammenfassungen, Überblick, Suchindex) in den Papierkorb – die Dokumente selbst
-    bleiben unverändert. False = es gab keine."""
+    """Auswertung eines Ordners in den Papierkorb (die Dokumente bleiben). False = es gab keine."""
     store = store_for(source)
     if not store.exists():
         return False
@@ -95,7 +87,7 @@ def find_documents(source: Path) -> list[Path]:
 
 
 def split_pages(text: str) -> list[tuple[str, int, str]]:
-    """[(Art, Nummer, Text)] – PDF-Text mit „--- Seite n ---“ seitenweise, sonst in Abschnitten von ~3000 Zeichen."""
+    """[(Art, Nummer, Text)] – PDF seitenweise, sonst in Abschnitten von ~3000 Zeichen."""
     if "--- Seite " in text:
         parts = re.split(r"--- Seite (\d+) ---\n?", text)
         return [("Seite", int(parts[i]), parts[i + 1].strip()) for i in range(1, len(parts) - 1, 2)
@@ -163,8 +155,7 @@ for ($i = $From; $i -lt $n; $i++) {
 
 def render_pdf(pdf: Path, out: Path, first: int = 1, count: int = RENDER_BLOCK,
                width: int = 1400) -> tuple[list[tuple[int, Path]], int]:
-    """count PDF-Seiten ab Seite first als PNG (Windows rendert selbst, ohne Zusatzprogramme; Linux mit pdftoppm aus
-    poppler-utils) → ([(Seitennummer, Bild)], Seitenzahl insgesamt)."""
+    """count PDF-Seiten ab first als PNG (Windows rendert selbst, Linux pdftoppm) → ([(Seite, Bild)], Seitenzahl)."""
     out.mkdir(parents=True, exist_ok=True)
     if not plattform.WINDOWS:
         return _render_poppler(pdf, out, first, count, width)
@@ -186,7 +177,7 @@ def render_pdf(pdf: Path, out: Path, first: int = 1, count: int = RENDER_BLOCK,
 
 
 def _render_poppler(pdf: Path, out: Path, first: int, count: int, width: int) -> tuple[list[tuple[int, Path]], int]:
-    """Linux: Seitenzahl mit pdfinfo, Seiten mit pdftoppm (je Seite „p-<Nummer>.png“, Nummer mit führenden Nullen)."""
+    """Linux: Seitenzahl mit pdfinfo, Seiten mit pdftoppm („p-<Nummer>.png“)."""
     info = plattform.need("pdfinfo", package="poppler-utils")
     pdftoppm = plattform.need("pdftoppm", package="poppler-utils")
     r = subprocess.run([info, str(pdf)], capture_output=True, text=True, errors="replace", timeout=60,
@@ -210,9 +201,8 @@ def _render_poppler(pdf: Path, out: Path, first: int, count: int, width: int) ->
 
 
 class Transcript:
-    """Abschrift eines eingescannten PDFs, Seite für Seite als JSON-Zeilen in der Ablage – Stopp, Absturz oder ein
-    anderer Schwerpunkt machen dort weiter, statt alles neu abzuschreiben. Gilt nur für dieselbe Fassung der Datei
-    (erste Zeile: Datei, Größe, Änderungszeit; sonst beginnt sie neu)."""
+    """Abschrift eines Scans Seite für Seite als JSON-Zeilen – Stopp oder Absturz machen dort weiter. Gilt nur für
+    dieselbe Fassung der Datei (erste Zeile: Datei, Größe, Änderungszeit)."""
 
     def __init__(self, path: Path, key: dict):
         self.path, self.total, self.pages = path, None, {}
@@ -262,14 +252,12 @@ class ServerGone(Exception):
 
 
 class Stopped(Exception):
-    """„Stoppen“ – mitten in einer Datei; sie wird beim nächsten Mal neu ausgewertet (schon abgeschriebene Seiten
-    eines Scans bleiben, Transcript)."""
+    """„Stoppen“ mitten in einer Datei – sie wird nächstes Mal neu ausgewertet (abgeschriebene Scan-Seiten bleiben)."""
 
 
 class Job(threading.Thread):
-    """Wertet einen Ordner im Hintergrund aus. report(art, daten) kommt aus diesem Thread – der Aufrufer leitet es in den
-    Tk-Thread weiter. Arten: start, file, page (Scan: Seite abgeschrieben), paused, resumed, finished, stopped,
-    fatal."""
+    """Wertet einen Ordner im Hintergrund aus. report(art, daten) kommt aus diesem Thread: start, file, page, paused,
+    resumed, finished, stopped, fatal."""
 
     def __init__(self, source: Path, base_url: str, n_ctx: int, vision: bool, focus: str, report):
         super().__init__(daemon=True)
@@ -368,8 +356,8 @@ class Job(threading.Thread):
     # ------------------------------------------------------------ Eine Datei
 
     def _process(self, con, info: dict, rel: str, path: Path):
-        """Eine Datei lesen und zusammenfassen; Index, Zusammenfassung und Stand werden erst am Ende in einem Zug
-        ersetzt – ein Stopp mittendrin lässt den bisherigen Stand dieser Datei unverändert."""
+        """Datei lesen und zusammenfassen; Index, Zusammenfassung und Stand werden erst am Ende in einem Zug
+        ersetzt."""
         st = path.stat()
         entry = {"size": st.st_size, "mtime": int(st.st_mtime), "schwerpunkt": self.focus,
                  "art": documents.KINDS.get(path.suffix.lower(), "Text"),
@@ -468,7 +456,7 @@ class Job(threading.Thread):
             try:
                 if len(chunks) == 1:
                     content = chunks[0]
-                else:  # zu lang für eine Anfrage: erst Notizen je Teil, dann daraus die Zusammenfassung
+                else:  # zu lang für eine Anfrage: erst Notizen je Teil, dann die Zusammenfassung
                     notes_system = NOTES_PROMPT.format(focus=f" und alles zu „{self.focus}“" if self.focus else "")
                     notes = []
                     for k, chunk in enumerate(chunks, 1):
@@ -538,7 +526,7 @@ class Job(threading.Thread):
         (self.store / "Übersicht.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def _write_summary_of_all(self, info: dict):
-        """Gesamtüberblick in Stufen: je so viele Zusammenfassungen, wie in eine Anfrage passen, dann daraus weiter."""
+        """Gesamtüberblick in Stufen: je so viele Zusammenfassungen, wie in eine Anfrage passen."""
         items = []
         for rel in sorted(info["dateien"], key=str.lower):
             if info["dateien"][rel].get("status") != "ok":
@@ -623,7 +611,7 @@ def status_of(source: Path) -> dict | None:
 
 # ---------------------------------------------------------------- Suche (Stichwörter, ohne Zusatzmodell)
 
-# Füllwörter: in Fragen wie „Wie beende ich den Vertrag?“ fanden „wie“, „ich“, „den“ sonst beliebige Seiten
+# Füllwörter („wie“, „ich“, „den“) fänden sonst beliebige Seiten
 STOPWORDS = frozenset("""
 aber alle allem allen aller alles als also am an andere anderem anderen anderer anderes auch auf aus bei beim bin bis bist
 bitte da damit dann das dass dein deine dem den denn der des dessen dich dies diese diesem diesen dieser dieses dir doch dort
@@ -641,14 +629,13 @@ INSIDE = 15                                               # so viele längere W�
 
 
 def _norm(word: str) -> str:
-    """Wie der Index (unicode61, remove_diacritics 2): klein, ohne Akzente und Umlautpunkte – „Kündigung“ → „kundigung“."""
+    """Wie der Index (unicode61, remove_diacritics 2): „Kündigung“ → „kundigung“."""
     w = unicodedata.normalize("NFKD", word.lower())
     return "".join(ch for ch in w if not unicodedata.combining(ch))
 
 
 def _stem(word: str) -> str:
-    """Grob die Endung ab, damit die Suche Wortformen findet: „Verträge“ → „vertrag“ (Umlaut schon weg), „beende“ →
-    „beend“, „Kündigungen“ → „kundigung“. Nur, wenn mindestens vier Buchstaben bleiben."""
+    """Endung grob ab, damit Wortformen passen („Verträge“ → „vertrag“) – nur, wenn vier Buchstaben bleiben."""
     for end in ENDINGS:
         if word.endswith(end) and len(word) - len(end) >= 4:
             return word[:-len(end)]
@@ -656,7 +643,7 @@ def _stem(word: str) -> str:
 
 
 class _Vocabulary:
-    """Die Wörter im Index (fts5vocab) – für Wortteile zusammengesetzter Wörter, ohne den Index neu aufzubauen."""
+    """Wörter im Index (fts5vocab) – für Wortteile, ohne den Index neu aufzubauen."""
 
     def __init__(self, con: sqlite3.Connection):
         self.con = con
@@ -672,16 +659,15 @@ class _Vocabulary:
         return self.con.execute(sql + " LIMIT 1", args).fetchone() is not None
 
     def containing(self, part: str) -> list[str]:
-        """Längere Wörter mit part in der Mitte oder am Ende („frist“ → „kundigungsfrist“), die häufigsten zuerst."""
+        """Längere Wörter mit part in der Mitte oder am Ende („frist“ → „kundigungsfrist“), häufigste zuerst."""
         like = part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return [t for (t,) in self.con.execute(
             "SELECT term FROM temp.vokabeln WHERE term LIKE ? ESCAPE '\\' AND term NOT LIKE ? ESCAPE '\\' "
             "ORDER BY doc DESC LIMIT ?", (f"%{like}%", f"{like}%", INSIDE))]
 
     def split(self, word: str) -> list[str] | None:
-        """Zusammengesetztes Wort in zwei Teile, die es als eigene Wörter gibt: „kundigungsfrist“ → [„kundigung“,
-        „frist“] (Fugen-s/-n/-en/-es fällt weg); der längste erste Teil gewinnt. Das Wort selbst zählt dabei nicht
-        mit – sonst wäre „kundigungs“ schon ein Teil, nur weil irgendwo „Kündigungsfrist“ steht."""
+        """Zusammengesetztes Wort in zwei vorhandene Wörter teilen („kundigungsfrist“ → [„kundigung“, „frist“], Fugen-s
+        fällt weg); der längste erste Teil gewinnt, das Wort selbst zählt nicht."""
         for i in range(len(word) - 3, 2, -1):
             head, tail = word[:i], word[i:]
             if tail in STOPWORDS or not self.starts(tail):
@@ -698,14 +684,13 @@ def _quote(term: str, prefix: bool = False) -> str:
 
 
 def word_query(word: str, vocab: _Vocabulary) -> str:
-    """FTS5-Ausdruck für ein Suchwort: Wortanfang (mit gekürzter Endung), Wörter, die es enthalten, zerlegt
-    zusammengesetzt, ß/ss."""
+    """FTS5-Ausdruck für ein Suchwort: Wortanfang, Wörter, die es enthalten, Zerlegung, ß/ss."""
     stem = _stem(_norm(word))
     if len(stem) < 4:
         return _quote(stem)
     alts = [_quote(stem, True)]
     alts += [_quote(t) for t in vocab.containing(stem)]
-    parts = vocab.split(stem)  # auch, wenn es das Wort gibt: „Kündigungsfrist“ findet „Kündigung … Frist“ mit
+    parts = vocab.split(stem)  # auch wenn es das Wort gibt: „Kündigungsfrist“ findet „Kündigung … Frist“
     if parts:
         alts.append(f"NEAR({' '.join(_quote(p, True) for p in parts)}, {NEAR})")
     for a, b in (("ss", "ß"), ("ß", "ss")):
@@ -753,9 +738,9 @@ class Library:
         raise LookupError(f"Keine Datei „{name}“ in der Auswertung – siehe experte_liste.")
 
     def search(self, query: str, file: str = "", limit: int = 8) -> str:
-        """Volltextsuche. Mehrere Formulierungen mit | („Kündigung | Vertrag beenden“) werden einzeln gesucht und
-        abwechselnd gezeigt. Je Formulierung erst Stellen mit allen Wörtern, dann (gekennzeichnet) mit einzelnen.
-        Füllwörter zählen nicht; Wortformen, Teile zusammengesetzter Wörter und ß/ss findet word_query."""
+        """Volltextsuche. Formulierungen mit | werden einzeln gesucht und abwechselnd gezeigt – je erst Stellen mit
+        allen
+        Wörtern, dann mit einzelnen. Füllwörter zählen nicht."""
         phrases = [search_words(p) for p in str(query or "").split("|")]
         phrases = [p for p in phrases if p]
         if not phrases:

@@ -1,10 +1,5 @@
-"""Dateien per Drag & Drop (WM_DROPFILES) und aus der Zwischenablage (CF_HDROP) übernehmen – über ctypes,
-weil Tkinter das nicht kann.
-
-Linux: Drag & Drop mit der Tk-Erweiterung tkdnd (Paket tkdnd), falls installiert. Zwischenablage im Tk-Thread über
-Tk selbst (widget übergeben – ein externes Programm würde dort hängen, solange Monhip selbst die Zwischenablage
-besitzt und nicht antworten kann), in Werkzeug-Threads über wl-paste/wl-copy (Wayland) bzw. xclip (X11).
-"""
+"""Dateien per Drag & Drop und aus der Zwischenablage übernehmen – unter Windows über ctypes (WM_DROPFILES, CF_HDROP),
+unter Linux mit tkdnd (falls installiert) bzw. Tk, wl-paste/wl-copy oder xclip."""
 
 import ctypes
 import os
@@ -65,7 +60,7 @@ def enable_drop(window: tk.Misc, callback) -> bool:
 
         def proc(h, msg, wparam, lparam):
             if msg == WM_DROPFILES:
-                # Hier KEIN Tkinter aufrufen („Fatal Python error: PyEval_RestoreThread“) – poll() übernimmt.
+                # Hier KEIN Tkinter aufrufen (PyEval_RestoreThread) – poll() übernimmt.
                 try:
                     dropped.append(_query_files(ctypes.c_void_p(wparam)))
                 except Exception:
@@ -93,8 +88,8 @@ def enable_drop(window: tk.Misc, callback) -> bool:
 
 
 def clipboard_files(widget: tk.Misc | None = None) -> list[str]:
-    """Im Explorer bzw. Dateimanager kopierte Dateien (Strg+C) aus der Zwischenablage; leer, wenn keine da sind.
-    widget: nur unter Linux, im Tk-Thread (siehe oben)."""
+    """Im Dateimanager kopierte Dateien aus der Zwischenablage (leer, wenn keine). widget: nur unter Linux im
+    Tk-Thread."""
     if sys.platform != "win32":
         return _linux_files(widget)
     if not user32.IsClipboardFormatAvailable(CF_HDROP):
@@ -109,8 +104,8 @@ def clipboard_files(widget: tk.Misc | None = None) -> list[str]:
 
 
 def clipboard_has_image(widget: tk.Misc | None = None) -> bool:
-    """Liegt ein Bild ohne Text in der Zwischenablage (z. B. Screenshot)? Mit Text (etwa aus Excel oder Word,
-    die zusätzlich ein Bild ablegen) wird normal eingefügt."""
+    """Liegt ein Bild ohne Text in der Zwischenablage (z. B. Screenshot)? Mit Text (Excel, Word) wird normal
+    eingefügt."""
     if sys.platform != "win32":
         targets = _targets(widget)
         return any(t.startswith("image/") for t in targets) and not any(t in TEXT_TARGETS for t in targets)
@@ -171,8 +166,8 @@ def clipboard_text() -> str | None:
 
 
 def set_clipboard_text(text: str):
-    """Text in die Zwischenablage legen. Dafür braucht es ein Fenster als Besitzer (mit None scheitert
-    SetClipboardData) – ein unsichtbares, nur für diesen Aufruf; der Text bleibt danach in der Zwischenablage."""
+    """Text in die Zwischenablage – mit einem unsichtbaren Fenster als Besitzer (mit None scheitert
+    SetClipboardData)."""
     if sys.platform != "win32":
         _write_text(text)
         return
@@ -223,8 +218,7 @@ def _enable_drop_tkdnd(window: tk.Misc, callback) -> bool:
 
 
 def _tool(write: bool = False) -> list[str] | None:
-    """Programm für die Zwischenablage: Wayland wl-paste/wl-copy, sonst xclip (über XWayland geht es auch dort);
-    macOS: pbcopy/pbpaste (eingebaut, nur Text)."""
+    """Programm für die Zwischenablage: Wayland wl-paste/wl-copy, sonst xclip; macOS pbcopy/pbpaste (nur Text)."""
     if plattform.MAC:
         return ["pbcopy"] if write else ["pbpaste"]
     if plattform.WAYLAND and plattform.which("wl-copy" if write else "wl-paste"):
@@ -239,7 +233,7 @@ def _read(target: str | None) -> bytes | None:
     tool = _tool()
     if not tool:
         return None
-    if tool[0] == "pbpaste":  # macOS: pbpaste kennt nur Text – Bilder und Dateilisten gibt es so nicht
+    if tool[0] == "pbpaste":  # macOS: pbpaste kennt nur Text
         if target and not target.startswith("text/plain") and target != "UTF8_STRING":
             return None
     elif target:
@@ -255,7 +249,7 @@ def _write_text(text: str):
     tool = _tool(write=True)
     if not tool:
         raise OSError("wl-copy oder xclip fehlt – bitte installieren (Paket wl-clipboard bzw. xclip).")
-    try:  # beide bleiben im Hintergrund, bis jemand anderes etwas kopiert – nicht auf ihre Ausgabe warten
+    try:  # beide bleiben im Hintergrund, bis jemand anderes kopiert – nicht auf sie warten
         subprocess.run(tool, input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=10)
     except subprocess.SubprocessError as e:

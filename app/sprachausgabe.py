@@ -1,16 +1,7 @@
-"""Sprachausgabe (lokal) mit Piper (github.com/rhasspy/piper, MIT-Lizenz): Antworten vorlesen und der Gesprächsmodus.
-
-Programm von GitHub nach server/piper-b<build>-cpu/ – fertig für Windows und Linux (x86_64, aarch64). Es rechnet auf
-dem Prozessor (gut 20-mal schneller als gesprochen) und braucht keinen Grafikspeicher. Stimmen von Hugging Face nach
-modelle/stimmen/, und zwar aus dem Stand v1.0.0 von rhasspy/piper-voices: Neuere Fassungen dort sind für das
-Python-Piper (piper1-gpl) neu gerechnet und lassen sich mit dem fertigen Programm nicht mehr laden
-(„… is not a single codepoint“). Die Prüfsummen hier passen zu genau diesem Stand.
-
-Ablauf: Antwort (Markdown – auch Stück für Stück, während sie entsteht) → vorlesbare Sätze (SpeechStream: ohne Code,
-Links und Markdown-Zeichen) → ein laufendes piper liest sie zeilenweise von stdin und schreibt je Zeile eine WAV-Datei
-(--output_dir) → Wiedergabe (Windows: winsound; Linux: pw-play, paplay oder aplay). Erzeugen und Abspielen laufen in
-zwei Threads, so ist der nächste Satz fertig, bevor der vorige verklungen ist.
-"""
+"""Sprachausgabe (lokal) mit Piper (MIT): Antworten vorlesen und Gesprächsmodus. Programm nach
+server/piper-b<build>-cpu/ (Prozessor, ~20-mal schneller als gesprochen), Stimmen aus rhasspy/piper-voices v1.0.0
+nach modelle/stimmen/ – neuere Stände laufen nur mit dem Python-Piper. Ablauf: Antwort → vorlesbare Sätze
+(SpeechStream) → piper schreibt je Zeile eine WAV → Wiedergabe; Erzeugen und Abspielen laufen in zwei Threads."""
 
 from i18n import tr
 
@@ -48,7 +39,7 @@ _FOLDER_RE = re.compile(r"piper-b(\d+)-(.+)$")   # server/piper-b202311142-cpu
 IDLE_SECONDS = 600                                # so lange bleibt piper nach dem letzten Satz geladen
 MAX_CHUNK = 350                                   # längere Sätze werden an Kommas geteilt
 
-# Stimmen: Name → Beschreibung, Ordner in rhasspy/piper-voices, Sprache, SHA-256 von .onnx und .onnx.json (v1.0.0)
+# Stimmen: Name → Beschreibung, Ordner, Sprache, SHA-256 von .onnx und .onnx.json (v1.0.0)
 VOICES = {
     "de_DE-thorsten-medium": {
         "label": tr('Deutsch – Thorsten (männlich, empfohlen, 63 MB)'), "path": "de/de_DE/thorsten/medium", "lang": "de",
@@ -78,7 +69,7 @@ VOICES = {
 }
 DEFAULT_VOICES = {"de": "de_DE-thorsten-medium", "en": "en_US-amy-medium"}  # je Sprache der Oberfläche
 SPEEDS = {"slow": 1.2, "normal": 1.0, "fast": 0.85}  # --length_scale: größer = langsamer
-# Linux und macOS: Programme zum Abspielen (Name, Argumente vor der Datei) – afplay ist in macOS eingebaut
+# Linux und macOS: Programme zum Abspielen (afplay ist in macOS eingebaut)
 PLAYERS = (("pw-play", ()), ("paplay", ()), ("aplay", ("-q",)), ("afplay", ()))
 
 
@@ -99,8 +90,7 @@ def speed_labels() -> dict[str, str]:
 # ---------------------------------------------------------------- Installiert?
 
 def find_piper() -> Path | None:
-    """piper(.exe) in server/piper-b<build>-cpu/ – bewusst nicht aus dem PATH: dort liegt unter Linux oft das
-    Python-Piper mit anderen Optionen."""
+    """piper(.exe) in server/piper-b<build>-cpu/ – nicht aus dem PATH (dort liegt unter Linux oft das Python-Piper)."""
     return engines.find_program(PIPER_DIR, _FOLDER_RE, EXE, kind="cpu")
 
 
@@ -147,8 +137,7 @@ def asset_name(windows: bool | None = None, machine: str | None = None, mac: boo
 
 
 def plan(key: str) -> dict:
-    """Was fehlt (Netzwerk – im Thread): program = [(name, url, größe, sha256)], weights = [(name, url, größe, ziel,
-    sha256)] der fehlenden Stimmdateien, size = alles zusammen."""
+    """Was fehlt (Netzwerk, im Thread): program, weights (fehlende Stimmdateien), size."""
     program, target, tag = [], None, ""
     if not find_piper():
         name = asset_name()
@@ -186,8 +175,8 @@ _ABBREV = {"z", "b", "d", "h", "u", "a", "o", "s", "dr", "nr", "bzw", "ca", "usw
 
 
 def _cut(text: str) -> tuple[list[str], int]:
-    """Fertige Sätze vorn in text → (Sätze, Position hinter dem letzten). Abkürzungen („z. B.“, „Dr.“) und
-    Ordnungszahlen („am 1. Mai“) beenden keinen Satz, ebenso wenig ein Punkt vor einem kleinen Buchstaben."""
+    """Fertige Sätze vorn in text → (Sätze, Position dahinter). Abkürzungen, Ordnungszahlen und ein Punkt vor kleinem
+    Buchstaben beenden keinen Satz."""
     out, start = [], 0
     for m in _END.finditer(text):
         nxt = text[m.end():m.end() + 1]
@@ -211,8 +200,8 @@ def _skip_char(ch: str) -> bool:
 
 
 def clean(text: str) -> str:
-    """Eine Zeile Markdown → vorlesbarer Text: Hervorhebungen und Code-Zeichen weg, Links als ihr Text, Adressen nur
-    als Name der Seite („github.com“), ohne Emojis. "" = nichts zum Vorlesen."""
+    """Zeile Markdown → vorlesbarer Text (ohne Hervorhebungen, Code-Zeichen, Emojis; Links als Text, Adressen als
+    Seitenname). "" = nichts zum Vorlesen."""
     t = plain(text)
     t = _URL.sub(lambda m: m.group(1), t)
     t = "".join(ch for ch in t if not _skip_char(ch))
@@ -239,9 +228,8 @@ def _chunks(sentence: str) -> list[str]:
 
 
 class SpeechStream:
-    """Antworttext, wie er hereinkommt (Stück für Stück), → fertige Sätze zum Vorlesen. Ganze Zeilen werden
-    eingeordnet (Codeblock, Tabelle, Liste, Überschrift); aus der angefangenen letzten Zeile kommen die Sätze heraus,
-    sobald ihr Ende feststeht – so beginnt das Vorlesen, während das Modell noch schreibt."""
+    """Antworttext, wie er hereinkommt → fertige Sätze zum Vorlesen; das Vorlesen beginnt, während das Modell noch
+    schreibt."""
 
     def __init__(self, language: str = "de"):
         self.language = language
@@ -301,7 +289,7 @@ class SpeechStream:
         return out
 
     def _speak(self, text: str, at_start: bool, final: bool) -> tuple[list[str], int]:
-        """Sätze aus text (ab dem Zeilenanfang: ohne Listen-/Überschrift-Zeichen) → (Sätze, verbrauchte Zeichen)."""
+        """Sätze aus text (ohne Listen-/Überschrift-Zeichen) → (Sätze, verbrauchte Zeichen)."""
         offset = 0
         if at_start:
             m = _PREFIX.match(text)
@@ -320,7 +308,7 @@ class SpeechStream:
             if said:
                 out += _chunks(said)
         if final and marked and out and out[-1][-1] not in ".!?:;…":
-            out[-1] += "."  # Überschrift, Listenpunkt: kurze Pause statt Weiterlesen in einem Atemzug
+            out[-1] += "."  # Überschrift, Listenpunkt: kurze Pause
         return out, offset + end
 
 
@@ -333,8 +321,8 @@ def speakable(markdown: str, language: str = "de") -> list[str]:
 # ---------------------------------------------------------------- piper und Wiedergabe
 
 def _arg_path(p: Path) -> str:
-    """Pfad als Argument für piper: Unter Windows bekommt es Argumente in der ANSI-Codepage – Pfade mit anderen
-    Zeichen (etwa ein Benutzername in kyrillischer Schrift) daher über den kurzen 8.3-Namen."""
+    """Pfad als Argument für piper: Windows übergibt Argumente in der ANSI-Codepage – andere Zeichen über den kurzen
+    8.3-Namen."""
     s = str(p)
     if not plattform.WINDOWS:
         return s
@@ -349,7 +337,7 @@ def _arg_path(p: Path) -> str:
 
 
 class _Piper:
-    """Ein laufendes piper mit einer Stimme: say(satz) → WAV-Datei in folder. Nur aus einem Thread benutzen."""
+    """Laufendes piper mit einer Stimme: say(satz) → WAV in folder. Nur aus einem Thread."""
 
     def __init__(self, exe: Path, voice: str, speed: float, folder: Path, log=None):
         self.key, self.folder, self.log = (voice, speed), folder, log
@@ -384,7 +372,7 @@ class _Piper:
             time.sleep(0.2)  # die letzte Fehlerzeile abwarten
             reason = self.tail[-1] if self.tail else tr('Code {0}', self.proc.poll())
             raise RuntimeError(tr('Die Sprachausgabe (Piper) hat sich beendet: {0}', reason))
-        # piper nennt die Datei auf stdout – in welcher Kodierung, hängt vom System ab; sicherer: die neue im Ordner
+        # Die Kodierung von stdout hängt vom System ab – sicherer: die neue Datei im Ordner
         new = [p for p in self.folder.glob("*.wav") if p.name not in self.seen]
         if not new:
             raise RuntimeError(tr('Die Sprachausgabe (Piper) hat keine Datei geschrieben.'))
@@ -418,10 +406,9 @@ def wav_seconds(path: Path) -> float:
 
 
 class Speaker:
-    """Liest vor: start() + feed()/flush()/finish() (Stück für Stück, während eine Antwort entsteht) bzw. say() für
-    einen fertigen Text; stop() bricht sofort ab. start/feed/flush/finish/stop nur aus einem Thread (dem Tk-Thread)
-    aufrufen. on_state(spricht) und on_error(text) kommen aus Hintergrund-Threads; tag merkt sich, was gerade
-    vorgelesen wird (z. B. der Text einer Antwort – „Vorlesen“ ist dann ein Umschalter)."""
+    """Liest vor: start() + feed()/flush()/finish() während eine Antwort entsteht bzw. say() für fertigen Text; stop()
+    bricht sofort ab. Nur aus dem Tk-Thread; on_state/on_error kommen aus Hintergrund-Threads; tag merkt sich, was
+    gerade vorgelesen wird."""
 
     def __init__(self, on_state=None, on_error=None, log=None):
         self.on_state, self.on_error, self.log = on_state, on_error, log
@@ -558,7 +545,7 @@ class Speaker:
                 continue
             try:
                 path = self._get_piper().say(sentence)
-            except Exception as e:  # piper fehlt, stürzt ab … – Meldung an die Oberfläche, nächstes Mal neu starten
+            except Exception as e:  # piper fehlt oder stürzt ab – melden, nächstes Mal neu starten
                 self._close_piper()
                 self._fail(gen, str(e))
                 continue

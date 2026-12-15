@@ -1,11 +1,5 @@
-"""Word-, Excel- und PowerPoint-Dateien ohne Zusatzpakete erzeugen (Office Open XML per zipfile)
-und Text aus solchen Dateien auslesen.
-
-write_docx(pfad, markdown, titel)   – Markdown → Word (Überschriften, Listen, Tabellen, Code, Links …)
-write_xlsx(pfad, blätter)           – [{"name": …, "rows": [[…], …]}] → Excel (Kopfzeile, Formeln, Datumswerte)
-write_pptx(pfad, folien, titel, untertitel) – [{"title": …, "bullets": […]}] → PowerPoint (16:9)
-read_text(pfad)                     – Text aus .docx/.xlsx/.pptx
-"""
+"""Word-, Excel- und PowerPoint-Dateien ohne Zusatzpakete erzeugen (Office Open XML) und Text daraus lesen:
+write_docx (Markdown → Word), write_xlsx (Blätter → Excel), write_pptx (Folien → PowerPoint 16:9), read_text."""
 
 import csv
 import io

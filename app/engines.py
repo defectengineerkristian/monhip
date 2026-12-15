@@ -1,7 +1,5 @@
-"""Gemeinsam für die Programme, die Monhip selbst nach server/ lädt (llama.cpp, stable-diffusion.cpp, trellis.cpp,
-whisper.cpp): Art einordnen und benennen (CUDA, ROCm, Vulkan, CPU …), die beste installierte Fassung finden und
-Programm samt Modelldateien herunterladen. Was je Programm anders ist (Releases, Dateinamen, Modelle), bleibt in
-dessen Modul."""
+"""Gemeinsam für die Programme, die Monhip nach server/ lädt (llama.cpp, stable-diffusion.cpp, trellis.cpp,
+whisper.cpp): Art benennen, beste installierte Fassung finden, Programm samt Modellen laden."""
 
 import re
 from pathlib import Path
@@ -35,10 +33,9 @@ def newest_build(m: re.Match) -> int:
 
 def find_program(base: Path, folder_re: re.Pattern, exe: str, order=newest_build, kind: str | None = None,
                  usable=None) -> Path | None:
-    """exe in base/<Ordner>/ – die beste Art (kind_rank, Art in Gruppe 2 von folder_re), darin die neueste Fassung
-    (order). Ordner, die gerade entstehen oder weggeräumt werden (.part, .alt), zählen nicht; kind: nur diese Art;
-    usable(exe, art) → False überspringt eine Fassung (z. B. ohne ihre Laufzeit). Ohne Treffer unter Linux das
-    Programm aus dem PATH (Paketverwaltung, selbst gebaut) – nicht, wenn eine bestimmte Art gesucht ist."""
+    """exe in base/<Ordner>/: beste Art (kind_rank), darin die neueste Fassung (order); .part/.alt zählen nicht.
+    kind: nur diese Art; usable(exe, art) → False überspringt eine Fassung. Ohne Treffer unter Linux das Programm aus
+    dem PATH (nicht bei einer bestimmten Art)."""
     found = []
     for path in base.glob(f"*/{exe}") if base.is_dir() else []:
         folder = path.parent.name
@@ -55,10 +52,9 @@ def find_program(base: Path, folder_re: re.Pattern, exe: str, order=newest_build
 
 def install(p: dict, base: Path, exe: str, folder_re: re.Pattern, progress, cancel, done: int = 0,
             check=None) -> int:
-    """Lädt, was ein plan() aufzählt: die Programm-Zips p["program"] nach p["target"] (ältere derselben Art fliegen
-    raus), dann die Modelldateien p["weights"] = [(name, url, größe, ziel)] – auf Wunsch mit SHA-256 als fünftem
-    Element – einzeln über .part-Dateien (nach einem Verbindungsabbruch geht es dort weiter). done = schon geladene Bytes (Fortschritt über alles); check(p) prüft das
-    entpackte Programm, bevor ältere weichen (Fehler: abbrechen, die alte Fassung bleibt). → bis dahin geladene Bytes."""
+    """Lädt, was plan() aufzählt: Programm-Zips nach p["target"] (ältere derselben Art fliegen raus), dann die Modelle
+    p["weights"] = [(name, url, größe, ziel[, sha256])] über .part-Dateien (setzt nach Abbruch fort). done = schon
+    geladene Bytes; check(p) prüft das Programm, bevor ältere weichen. → geladene Bytes."""
     total = p["size"]
     if p.get("program"):
         base.mkdir(parents=True, exist_ok=True)

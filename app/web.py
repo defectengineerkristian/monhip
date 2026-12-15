@@ -1,9 +1,6 @@
-"""Internetzugriff: Websuche (DuckDuckGo, ohne Schlüssel) und Seitenabruf als Text – direkt oder über Tor.
-
-Über Tor (Einstellung „Suchen über“, use_tor): alle Anfragen der KI (Suche, Seiten, Downloads) gehen per SOCKS5 an einen
-laufenden Tor auf diesem Rechner – den Tor Browser, solange er geöffnet ist (Port 9150), oder Tor als Dienst (9050).
-Die Namen der Seiten löst Tor auf, nie der eigene Rechner (sonst sähe der Internetanbieter sie trotzdem), ein Proxy aus
-der Umgebung bleibt außen vor, und ohne erreichbaren Tor gibt es keine Verbindung – nie heimlich direkt."""
+"""Internetzugriff: Websuche (DuckDuckGo) und Seitenabruf als Text – direkt oder über Tor. Über Tor (use_tor) geht
+jede Anfrage der KI per SOCKS5 an ein laufendes Tor auf diesem Rechner; Namen löst nur Tor auf, Proxys aus der
+Umgebung bleiben außen vor, und ohne Tor gibt es keine Verbindung – nie heimlich direkt."""
 
 import http.client
 import ipaddress
@@ -24,13 +21,13 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 
 PAGE_MAX = 5 * 1024 * 1024       # so viel wird von einer Seite gelesen (gepackt)
-UNPACKED_MAX = 10 * 1024 * 1024  # … und höchstens so viel entpackt (eine „Gzip-Bombe“ wird sonst viele GB groß)
+UNPACKED_MAX = 10 * 1024 * 1024  # … und höchstens so viel entpackt (gegen „Gzip-Bomben“)
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 def _blocked(address: str) -> bool:
-    """Liegt die Adresse nicht öffentlich im Internet? Eigenes Netz, Loopback, Link-Local, reservierte Bereiche, auch
-    100.64.0.0/10 (Tailscale, Carrier-NAT) und IPv4 in IPv6 verpackt (::ffff:127.0.0.1, 64:ff9b::7f00:1)."""
+    """Adresse nicht öffentlich? Eigenes Netz, Loopback, Link-Local, reserviert, 100.64.0.0/10 und in IPv6 verpacktes
+    IPv4."""
     ip = ipaddress.ip_address(address)
     if ip.version == 6:
         if ip.ipv4_mapped:
@@ -41,9 +38,8 @@ def _blocked(address: str) -> bool:
 
 
 def _guarded_connect(address, *args, **kwargs):
-    """socket.create_connection, aber nur zu öffentlichen Adressen. Geprüft wird die Adresse, mit der die Verbindung
-    wirklich zustande kam – noch bevor etwas gesendet wird. _check_public allein ließe „DNS-Rebinding“ durch: Der Name
-    zeigt beim Prüfen ins Internet und beim Verbinden einen Augenblick später auf 127.0.0.1 oder den Router."""
+    """socket.create_connection nur zu öffentlichen Adressen – geprüft wird die tatsächlich verbundene Adresse, bevor
+    etwas gesendet wird (gegen DNS-Rebinding)."""
     sock = socket.create_connection(address, *args, **kwargs)
     try:
         if _blocked(sock.getpeername()[0]):
@@ -55,8 +51,8 @@ def _guarded_connect(address, *args, **kwargs):
 
 
 def _guarded(connection_class, req):
-    """Verbindungsklasse für urllib, die nur zu öffentlichen Adressen verbindet – außer über einen Proxy aus der
-    Umgebung: Mit dem verbindet sich urllib selbst, das Ziel erreicht erst der Proxy."""
+    """Verbindungsklasse für urllib, die nur zu öffentlichen Adressen verbindet (außer über einen Proxy der
+    Umgebung)."""
     def make(*args, **kwargs):
         conn = connection_class(*args, **kwargs)
         if not req.has_proxy() and not getattr(req, "_tunnel_host", None):
@@ -87,7 +83,7 @@ _opener = urllib.request.build_opener(_SafeRedirect, _PublicHTTPHandler, _Public
 # ---------------------------------------------------------------- Über Tor
 
 TOR_PORTS = (9150, 9050)  # Tor Browser (solange er offen ist), Tor als Dienst
-TOR_TIMEOUT = 60          # Tor baut erst Verbindungen über drei Rechner auf – länger warten als direkt
+TOR_TIMEOUT = 60  # Tor baut Verbindungen über drei Rechner auf – länger warten
 TOR_CHECK_SECS = 30       # so lange gilt ein gefundener Tor-Port, bevor wieder gesucht wird
 TOR_MISSING = ("Tor ist nicht erreichbar – der Tor Browser muss geöffnet sein (oder Tor als Dienst laufen). In dieser "
                "Einstellung sucht Monhip ohne Tor nicht.")
@@ -98,7 +94,7 @@ _tor_lock = threading.Lock()
 
 
 def set_own_tor(port: int | None):
-    """Monhips eigenes Tor läuft auf port (tor.TorProcess) bzw. nicht mehr (None) – es kommt vor den festen Ports."""
+    """Port von Monhips eigenem Tor (tor.TorProcess) bzw. None – kommt vor den festen Ports."""
     with _tor_lock:
         _tor.update(own=port, port=None, checked=0.0)
 
@@ -130,8 +126,8 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
 
 
 def find_tor(timeout: float = 2.0) -> int | None:
-    """Port eines laufenden Tor auf diesem Rechner (antwortet als SOCKS5 ohne Anmeldung) – None, wenn keiner läuft.
-    Zuerst Monhips eigenes Tor, dann Tor Browser und Tor-Dienst."""
+    """Port eines laufenden Tor (SOCKS5 ohne Anmeldung) – zuerst Monhips eigenes, dann Tor Browser und Tor-Dienst;
+    None, wenn keiner läuft."""
     own = _tor["own"]
     for port in ([own] if own else []) + [p for p in TOR_PORTS if p != own]:
         try:
@@ -157,8 +153,8 @@ def _tor_port() -> int:
 
 
 def _socks_connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
-    """Statt socket.create_connection: über Tor (SOCKS5, Befehl CONNECT) zu address = (Name, Port). Der Name geht als
-    Name an Tor (Adressart 3) – aufgelöst wird er erst am Ende der Tor-Strecke, nicht hier."""
+    """Statt socket.create_connection: über Tor (SOCKS5 CONNECT) zu address = (Name, Port); den Namen löst Tor auf
+    (Adressart 3), nicht dieser Rechner."""
     host, port = address
     sock = socket.create_connection(("127.0.0.1", _tor_port()), timeout=timeout)
     try:
@@ -202,7 +198,7 @@ class _TorHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_via_tor(http.client.HTTPSConnection), req, context=self._context)
 
 
-# ProxyHandler({}): ein Proxy aus der Umgebung (HTTP_PROXY, Windows-Einstellung) bekäme sonst alles an Tor vorbei
+# ProxyHandler({}): ein Proxy der Umgebung bekäme sonst alles an Tor vorbei
 _tor_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SafeRedirect, _TorHTTPHandler,
                                           _TorHTTPSHandler)
 
@@ -212,7 +208,7 @@ def _open(req: urllib.request.Request, timeout: float):
     if _tor["on"]:
         try:
             return _tor_opener.open(req, timeout=max(timeout, TOR_TIMEOUT))
-        except urllib.error.URLError as e:  # urllib verpackt den Fehler aus der Verbindung – Tors Meldung pur zeigen
+        except urllib.error.URLError as e:  # urllib verpackt den Fehler – Tors Meldung pur zeigen
             if isinstance(e.reason, TorError):
                 raise e.reason from None
             raise
@@ -220,7 +216,7 @@ def _open(req: urllib.request.Request, timeout: float):
 
 
 def _gunzip(raw: bytes, limit: int = UNPACKED_MAX) -> bytes:
-    """gzip entpacken, aber höchstens limit Bytes – auch abgeschnittene Daten (PAGE_MAX) gehen, statt zu scheitern."""
+    """gzip entpacken, höchstens limit Bytes – auch abgeschnittene Daten (PAGE_MAX) gehen."""
     try:
         return zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, limit)
     except zlib.error as e:
@@ -329,9 +325,8 @@ class _TextExtractor(HTMLParser):
 
 
 def _check_public(url: str):
-    """Verhindert, dass Webseiten das Modell auf Geräte im eigenen Netzwerk lenken. Über Tor ohne Namensauflösung hier
-    (die verriete die Seite am Tor vorbei): Tor selbst verbindet nie ins eigene Netz – abgewiesen werden nur Adressen,
-    die schon als solche privat sind, und lokale Namen."""
+    """Verhindert, dass Webseiten das Modell auf Geräte im eigenen Netz lenken. Über Tor ohne Namensauflösung hier (sie
+    verriete die Seite am Tor vorbei) – abgewiesen werden private Adressen und lokale Namen."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Nur http(s)-Adressen sind erlaubt.")
@@ -389,8 +384,8 @@ def _page(url: str) -> tuple[str, str, str]:
 
 
 def fetch(url: str, max_chars: int = 8000, start: int = 0) -> str:
-    """Text einer Seite ab Zeichen start, höchstens max_chars – geschnitten an einem Zeilen- bzw. Wortende; der
-    Hinweis am Ende nennt den nächsten start."""
+    """Text einer Seite ab Zeichen start, höchstens max_chars, an Zeilen- bzw. Wortende geschnitten; der Hinweis am Ende
+    nennt den nächsten start."""
     final, title, text = _page(url)
     total = len(text)
     start = max(0, min(int(start), total))
@@ -440,7 +435,7 @@ def download_info(url: str) -> dict:
 
 
 def download(url: str, target, max_bytes: int) -> tuple[int, str, str]:
-    """Lädt url nach target – erst nach <target>.part, fertig umbenannt. Gibt (Bytes, Inhaltsart, Endadresse)."""
+    """Lädt url über <target>.part nach target. → (Bytes, Inhaltsart, Endadresse)"""
     _check_public(url)
     target = Path(target)
     part = target.with_name(target.name + ".part")
@@ -467,10 +462,8 @@ def download(url: str, target, max_bytes: int) -> tuple[int, str, str]:
 
 
 def mark_from_internet(path, url: str = ""):
-    """Windows-Markierung „aus dem Internet“ (Zone.Identifier): SmartScreen und Office warnen dann beim Öffnen –
-    wie bei Downloads aus dem Browser. Auf FAT/exFAT-Laufwerken nicht möglich (dann ohne). Unter Linux gibt es
-    das nicht (dort entstünde nur eine Datei „…:Zone.Identifier“); die Herkunft steht wie bei Browsern im
-    erweiterten Attribut user.xdg.origin.url."""
+    """Herkunft „aus dem Internet“ vermerken: Windows Zone.Identifier (SmartScreen und Office warnen dann; nicht auf
+    FAT/exFAT), Linux user.xdg.origin.url."""
     if os.name != "nt":
         try:
             if url:

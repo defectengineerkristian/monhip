@@ -1,15 +1,7 @@
-"""Einheitliche Icons aus der Icon-Schrift von Windows: Segoe Fluent Icons (Windows 11), sonst Segoe MDL2 Assets.
-Unter Linux dieselben Symbole aus Fluent UI System Icons (Microsoft, MIT-Lizenz): app/fonts/MonhipIcons.ttf enthält
-genau die Zeichen aus FLUENT (gebaut mit progress/tools/icon_font.py) und wird nur für Monhip bei
-fontconfig angemeldet.
-
-Ein ttk-Element hat nur eine Schrift – deshalb zwei Wege:
-- Textfelder und Zeichenflächen: Zeichen glyph(name) in der Schrift FAMILY (über einen Tag bzw. font=).
-- ttk-Knöpfe, -Beschriftungen und Treeview-Zeilen: Bild über opts()/only()/image(), aus derselben Schrift gerendert
-  (Windows: GDI, Linux: Pillow; Graustufen-Kantenglättung, Deckung als Alpha). retint() färbt alle Bilder beim
-  Designwechsel neu – es bleiben dieselben PhotoImage-Objekte, die Knöpfe zeigen die neue Farbe also sofort.
-Ohne Icon-Schrift liefert glyph() das frühere Ersatzzeichen, opts() nichts (nur Text) und only() das Ersatzzeichen
-als Text."""
+"""Einheitliche Icons aus der Icon-Schrift: Windows Segoe Fluent Icons bzw. MDL2 Assets, Linux app/fonts/
+MonhipIcons.ttf (Fluent UI System Icons, MIT; gebaut mit progress/tools/icon_font.py). Textfelder und Canvas
+nutzen glyph(name) in FAMILY; ttk-Widgets Bilder aus opts()/only()/image(), die retint() beim Designwechsel neu
+färbt. Ohne Icon-Schrift gibt es Ersatzzeichen."""
 
 import base64
 import ctypes
@@ -47,9 +39,8 @@ GLYPHS = {
     "speaker": ("\ue767", "🔊"), "headset": ("\ue95b", "🎧"), "zoom": ("\ue8a3", "⊕"),
 }
 
-# Linux: Name → Symbol aus Fluent UI System Icons (Größe 20, „regular“ bzw. „filled“). In MonhipIcons.ttf liegen sie in
-# dieser Reihenfolge ab U+E000 – Reihenfolge nur am Ende erweitern und die Schrift dann neu bauen
-# (progress/tools/icon_font.py)
+# Linux: Name → Symbol aus Fluent UI System Icons. In MonhipIcons.ttf in dieser Reihenfolge ab U+E000 – nur am
+# Ende erweitern und die Schrift neu bauen (progress/tools/icon_font.py)
 FLUENT = {
     "add": "add_20_regular", "attach": "attach_20_regular", "branch": "branch_fork_20_regular",
     "calc": "calculator_20_regular", "check": "checkmark_20_regular", "chev_down": "chevron_down_20_regular",
@@ -72,8 +63,7 @@ _LINUX_CHARS = {name: chr(0xE000 + i) for i, name in enumerate(FLUENT)}
 
 
 def _register_font(path: Path) -> bool:
-    """Linux: Schriftdatei nur für Monhip bei fontconfig anmelden (FcConfigAppFontAddFile) – Tk findet sie dann unter
-    ihrem Familiennamen, ohne dass sie im System installiert sein muss."""
+    """Linux: Schriftdatei nur für Monhip bei fontconfig anmelden – Tk findet sie dann ohne Installation."""
     if not path.is_file():
         return False
     try:
@@ -102,8 +92,7 @@ else:
     FAMILY = LINUX_FAMILY if _register_font(FONT_FILE) else None  # setup() prüft, ob Tk sie wirklich findet
     RENDER = _pillow_ok()                   # Bilder per Pillow aus MonhipIcons.ttf
 
-# Bildzeichen der Werkzeuge (agent.ICONS – kommen im Teamwork auch von anderen Rechnern, daher Zeichen statt Namen)
-# und der aufklappbaren Blöcke → Icon-Name
+# Bildzeichen der Werkzeuge (agent.ICONS, im Teamwork auch von anderen Rechnern) und Blöcke → Icon-Name
 SYMBOLS = {"🌐": "globe", "⌕": "search", "✎": "edit", "❯": "terminal", "▣": "photo", "✦": "pin", "⏰": "clock",
            "📁": "folder", "⬆": "upload", "⬇": "download", "📎": "attach", "⎇": "branch", "☰": "list", "↶": "undo",
            "=": "calc", "⚙": "settings", "📋": "paste", "▤": "page", "✻": "think", "≡": "history",
@@ -121,8 +110,7 @@ _images: dict[tuple, tk.PhotoImage] = {}  # (Name, Farbrolle, Pixel, Einzug, Ran
 
 
 def setup(root: tk.Misc, scale: float):
-    """Einmal beim Start (ThemeManager): Wurzelfenster für die Bilder und Windows-Skalierung. Linux: Findet Tk die
-    angemeldete Icon-Schrift nicht, gibt es in Textfeldern die Ersatzzeichen statt leerer Kästchen."""
+    """Einmal beim Start (ThemeManager): Wurzelfenster und Skalierung. Linux: ohne Icon-Schrift die Ersatzzeichen."""
     global _root, _scale, FAMILY
     _root, _scale = root, scale
     if not WINDOWS and FAMILY:
@@ -141,7 +129,7 @@ def _char(name: str) -> str:
 
 
 def glyph(name: str) -> str:
-    """Zeichen für Textfelder/Zeichenflächen – mit der Schrift FAMILY (ohne Icon-Schrift: das Ersatzzeichen)."""
+    """Zeichen für Textfelder/Canvas in der Schrift FAMILY (ohne Icon-Schrift: das Ersatzzeichen)."""
     return _char(name) if FAMILY else GLYPHS[name][1]
 
 
@@ -152,11 +140,8 @@ def symbol(char: str) -> tuple[str, bool]:
 
 
 def image(name: str, role: str = "fg", size: int = 16, indent: int = 0, lower: float = 0) -> tk.PhotoImage | None:
-    """Icon als Bild (size bei 100 % Skalierung) in der Farbe der Rolle (fg, muted, accent, accent_fg, ok, …).
-    indent: durchsichtiger Rand links (Pixel bei 100 %) – rückt z. B. eine Treeview-Zeile ein.
-    lower: Icon so viele Pixel (bei 100 %) tiefer, über einen durchsichtigen Rand oben. Tk zentriert Bild und
-    Textzeile gegeneinander; bei Text ab 10 pt ist die Zeile höher als das Icon, und die Buchstaben sitzen unter
-    ihrer Mitte – ohne lower stünde das Icon dann zu hoch (Seitenleiste: 1,5 px)."""
+    """Icon als Bild (size bei 100 %) in der Farbe der Rolle. indent: durchsichtiger Rand links; lower: Icon so viele
+    Pixel tiefer (gleicht aus, dass Tk Bild und Textzeile mittig gegeneinander setzt)."""
     if not RENDER or _root is None:
         return None
     px = max(8, round(size * _scale))
@@ -203,7 +188,7 @@ def retint(colors: dict):
 
 
 def _png(name: str, px: int, color: str, pad: int = 0, top: int = 0) -> str:
-    """PNG (RGBA, base64): Farbe überall, Deckung als Alpha; pad Pixel links und top Pixel oben durchsichtig."""
+    """PNG (RGBA, base64): Farbe überall, Deckung als Alpha; pad/top durchsichtiger Rand links/oben."""
     cover = _cover.get((name, px))
     if cover is None:
         cover = _cover[(name, px)] = (_render if WINDOWS else _render_pillow)(_char(name), px)
@@ -247,8 +232,8 @@ def _gdi32():
 
 
 def _render(char: str, px: int) -> bytes:
-    """Deckung 0–255 je Pixel (px × px, Zeichen mittig): weiß auf schwarz gezeichnet, Rotkanal = Deckung.
-    Graustufen statt ClearType – die Farbsäume von ClearType passen nur auf eine feste Hintergrundfarbe."""
+    """Deckung 0–255 je Pixel (px × px, Zeichen mittig) – Graustufen statt ClearType (dessen Farbsäume passen nur auf
+    eine feste Hintergrundfarbe)."""
     g = _gdi32()
     dc = g.CreateCompatibleDC(None)
     bits = ctypes.c_void_p()
@@ -278,7 +263,7 @@ _pil_fonts: dict = {}
 
 
 def _render_pillow(char: str, px: int) -> bytes:
-    """Linux: wie _render, aber mit Pillow (FreeType) aus MonhipIcons.ttf – Zeichen mittig nach seinem Umriss."""
+    """Linux: wie _render, mit Pillow (FreeType) aus MonhipIcons.ttf."""
     from PIL import Image, ImageDraw, ImageFont
     font = _pil_fonts.get(px)
     if font is None:

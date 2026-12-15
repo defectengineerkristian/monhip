@@ -1,22 +1,10 @@
-"""Netzwerk ansehen – nur lesend (Werkzeug netzwerk_ansehen, Werkzeuggruppe „network“). Für jedes Heimnetz und jeden
-Router gleich: Monhip nutzt nur offene Standards und das, was das eigene Benutzerkonto ohne Adminrechte sieht – keine
-Anmeldung am Router, keine festen Adressen.
-
-- dieser_pc: offene Verbindungen je Programm mit den Namen der Gegenstellen (Reverse-DNS) und die Datenmenge je
-  Netzwerkkarte seit dem Start. Windows: Get-NetTCPConnection, Get-Process, Get-NetAdapterStatistics; Linux: ss und
-  /proc/net/dev (Programmnamen dort nur für eigene Prozesse); macOS: lsof, netstat -ib, arp -an, route (ebenso).
-- heimnetz: Geräte im eigenen Netz (das /24-Netz um die eigene Adresse): ein leeres UDP-Paket an jede Adresse bringt
-  den Rechner dazu, per ARP nachzufragen – wer antwortet, steht danach in seiner Nachbartabelle (Windows: Get-NetNeighbor,
-  Linux: /proc/net/arp). Namen über Reverse-DNS (die meisten Router kennen die Namen ihrer Geräte) und UPnP (Fernseher,
-  Drucker, Lautsprecher, Router melden sich auf eine SSDP-Suche mit Hersteller und Modell). In einem Netz, das Windows
-  als „öffentlich“ führt (Café, Hotel), wird nicht angestupst – dann nur die Geräte, die schon in der Tabelle stehen.
-- internet: den Router per SSDP finden (Internet Gateway Device) und über den UPnP-Standarddienst
-  WANCommonInterfaceConfig fragen: Leitung, Höchstgeschwindigkeit, Datenmenge und – aus zwei Messungen im Abstand von
-  zwei Sekunden – die gerade genutzte Geschwindigkeit. Geht nur, wenn UPnP im Router an ist.
-
-Inhalte des Datenverkehrs sieht das Werkzeug nie (dafür bräuchte es Adminrechte, und HTTPS bliebe verschlüsselt). Im
-Teamwork gibt es das Werkzeug nicht – sonst könnten andere im Raum über ihre Nachrichten erfragen, womit dein Rechner
-spricht."""
+"""Netzwerk ansehen – nur lesend (Werkzeug netzwerk_ansehen), für jedes Heimnetz gleich: nur offene Standards und
+was das Benutzerkonto ohne Adminrechte sieht.
+- dieser_pc: Verbindungen je Programm samt Gegenstellen und Datenmenge je Netzwerkkarte
+- heimnetz: Geräte im /24-Netz (anstupsen per UDP, Nachbartabelle, Namen über Reverse-DNS und UPnP; in
+„öffentlichen“ Netzen wird nicht angestupst)
+- internet: Router per UPnP fragen (Leitung, Geschwindigkeit, Datenmenge)
+Inhalte des Datenverkehrs sieht es nie; im Teamwork gibt es das Werkzeug nicht."""
 
 from i18n import tr
 
@@ -95,14 +83,13 @@ def is_private(ip: str) -> bool:
 
 
 def random_mac(mac: str) -> bool:
-    """Lokal verwaltete MAC-Adresse (zweites Bit des ersten Bytes) – meist eine zufällige „private WLAN-Adresse“ eines
-    Handys oder Laptops."""
+    """Lokal verwaltete MAC-Adresse – meist eine zufällige „private WLAN-Adresse“."""
     m = re.match(r"([0-9a-fA-F]{2})[-:]", mac or "")
     return bool(m) and bool(int(m.group(1), 16) & 0x02)
 
 
 def resolve_names(ips, wait: float = DNS_WAIT) -> dict[str, str]:
-    """Reverse-DNS für viele Adressen gleichzeitig, höchstens wait Sekunden (was dann fehlt, bleibt ohne Namen)."""
+    """Reverse-DNS für viele Adressen gleichzeitig, höchstens wait Sekunden."""
     now, out, todo = time.time(), {}, []
     for ip in dict.fromkeys(ips):
         cached = _names.get(ip)
@@ -192,7 +179,7 @@ def parse_proc_net_route(text: str) -> str:
 
 
 def parse_lsof(text: str) -> list[dict]:
-    """macOS: „lsof -nP -iTCP -sTCP:ESTABLISHED“ → [{"p", "ip", "port"}] (Programmnamen nur für eigene Prozesse)."""
+    """macOS: lsof → [{"p", "ip", "port"}] (Programmnamen nur für eigene Prozesse)."""
     out = []
     for line in text.splitlines()[1:]:
         cols = line.split()
@@ -205,8 +192,8 @@ def parse_lsof(text: str) -> list[dict]:
 
 
 def parse_netstat_ib(text: str) -> list[dict]:
-    """macOS: „netstat -ibn“ → Datenmenge je Netzwerkkarte (eine Zeile „<Link#…>“ je Karte; die Spalten werden von
-    rechts gezählt, weil „Address“ bei manchen Karten fehlt). Karten ohne Verkehr (viele virtuelle) fallen weg."""
+    """macOS: „netstat -ibn“ → Datenmenge je Netzwerkkarte (Spalten von rechts gezählt); Karten ohne Verkehr fallen
+    weg."""
     out, seen = [], set()
     for line in text.splitlines()[1:]:
         cols = line.split()
@@ -252,8 +239,8 @@ def _mac_view() -> dict:
 
 
 def local_view() -> dict:
-    """Was dieses Benutzerkonto sieht: {"c": Verbindungen, "a": Netzwerkkarten, "gw": Gateway, "n": Nachbarn,
-    "cat": Netzwerk-Kategorien (nur Windows)}."""
+    """Was dieses Konto sieht: {"c": Verbindungen, "a": Netzwerkkarten, "gw": Gateway, "n": Nachbarn, "cat":
+    Netzwerk-Kategorien}."""
     if plattform.MAC:
         return _mac_view()
     if plattform.WINDOWS:
@@ -301,8 +288,8 @@ def parse_ssdp(data: bytes) -> dict:
 
 
 def ssdp_search(st: str = "ssdp:all", wait: float = SSDP_WAIT, iface: str = "") -> dict[str, list[dict]]:
-    """UPnP-Geräte im Netz: Absender-IP → [Antworten (location, server, st, usn)]. iface: eigene Adresse, über die
-    gesucht wird – sonst nimmt Windows bei mehreren (auch virtuellen) Netzwerkkarten gern die falsche."""
+    """UPnP-Geräte: IP → [Antworten]. iface: eigene Adresse für die Suche (sonst nimmt Windows gern die falsche
+    Karte)."""
     msg = (f'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 1\r\n'
            f"ST: {st}\r\n\r\n").encode()
     found: dict[str, list[dict]] = defaultdict(list)
@@ -426,8 +413,8 @@ def report_pc(view: dict | None = None) -> str:
 
 
 def probe_subnet(own: str, wait: float = PROBE_WAIT) -> int:
-    """Jede Adresse des /24-Netzes um own einmal anstupsen (leeres UDP-Paket an Port 9) – der Rechner fragt dafür per
-    ARP nach, wer antwortet, steht danach in der Nachbartabelle. → Anzahl angestupster Adressen."""
+    """Jede Adresse des /24-Netzes um own anstupsen (leeres UDP an Port 9), damit sie in der Nachbartabelle steht.
+    → Anzahl"""
     net = ipaddress.ip_network(f"{own}/24", strict=False)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
@@ -448,8 +435,7 @@ def probe_subnet(own: str, wait: float = PROBE_WAIT) -> int:
 
 
 def report_lan(probe: bool = True, ask=None) -> str:
-    """ask(titel, text) -> bool: in einem Netz, das Windows als „öffentlich“ führt, vor dem Anstupsen fragen (ohne
-    ask: dort nicht anstupsen)."""
+    """ask(titel, text) → bool: in einem „öffentlichen“ Netz vor dem Anstupsen fragen (ohne ask: nicht anstupsen)."""
     view = local_view()
     gateway = str(view.get("gw") or "")
     own = own_address(gateway)
@@ -543,7 +529,7 @@ def report_internet(wait: float = RATE_WAIT) -> str:
         rx, tx = counter_delta(first[0], second[0]) * 8 / dt, counter_delta(first[1], second[1]) * 8 / dt
         lines.append(f"- Gerade genutzt (gemessen über {dt:.0f} s): ↓ {rate_text(rx)} ↑ {rate_text(tx)}")
         totals = second
-        try:  # manche Router (z. B. AVM) kennen 64-Bit-Zähler, die nicht nach 4 GB überlaufen
+        try:  # manche Router haben 64-Bit-Zähler (laufen nicht nach 4 GB über)
             extra = soap(url, "GetAddonInfos")
             totals = (int(extra.get("NewX_AVM_DE_TotalBytesReceived64") or totals[0]),
                       int(extra.get("NewX_AVM_DE_TotalBytesSent64") or totals[1]))

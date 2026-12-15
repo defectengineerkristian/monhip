@@ -1,7 +1,6 @@
-"""Videos im Bereich „Medien“: erstes Bild als PNG (für die Galerie) und die Einzelbilder zum Abspielen in Monhip –
-beides mit ffmpeg (hoerbuch.find_ffmpeg; wird mit dem Videomodell geladen, falls es fehlt). Tk kann selbst keine Videos
-zeigen: ffmpeg liefert die Bilder als PPM in der Größe der Vorschaufläche, die tauscht sie im Takt der Bildrate aus
-(etwa 3 ms je Bild bei 960 × 528). Ton spielt Monhip nicht ab – „Öffnen“ zeigt das Video im Player des Systems."""
+"""Videos im Bereich „Medien“: erstes Bild als PNG (Galerie) und Einzelbilder zum Abspielen, beides mit ffmpeg.
+Tk zeigt keine Videos: ffmpeg liefert PPM-Bilder in Größe der Vorschau, die im Takt getauscht werden. Ohne Ton –
+„Öffnen“ nutzt den Player des Systems."""
 
 from i18n import tr
 
@@ -12,8 +11,8 @@ from pathlib import Path
 import hoerbuch
 import plattform
 
-MAX_FRAMES = 1440       # so viele Bilder werden höchstens zum Abspielen geladen (60 s bei 24 Bildern je Sekunde)
-PLAY_BYTES = 600 * 2 ** 20  # … und zusammen höchstens so groß: lange Videos laufen in der Vorschau dafür kleiner
+MAX_FRAMES = 1440  # höchstens so viele Bilder zum Abspielen (60 s bei 24 Bildern/s)
+PLAY_BYTES = 600 * 2 ** 20  # … und zusammen höchstens so groß (lange Videos laufen kleiner)
 
 
 def find_ffmpeg() -> Path | None:
@@ -28,8 +27,7 @@ def _ffmpeg() -> Path:
 
 
 def _run(args: list[str], timeout: float, stop: threading.Event | None = None) -> bytes:
-    """ffmpeg ausführen → seine Ausgabe (stdout). Fehler mit der letzten Zeile von ffmpeg als RuntimeError; stop
-    beendet es (dann RuntimeError „Abgebrochen.“)."""
+    """ffmpeg ausführen → stdout. Fehler als RuntimeError mit der letzten Zeile von ffmpeg; stop bricht ab."""
     proc = plattform.popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     watch = None
     if stop is not None:
@@ -61,8 +59,7 @@ def poster(video: Path) -> bytes:
 
 
 def last_frame(video: Path, target: Path) -> Path:
-    """Letztes Bild des Videos als PNG nach target – Startbild für „Verlängern“. ffmpeg springt dafür kurz vors Ende
-    und überschreibt target mit jedem Bild (-update 1): stehen bleibt das letzte."""
+    """Letztes Bild des Videos als PNG nach target (Startbild für „Verlängern“)."""
     _run([str(_ffmpeg()), "-hide_banner", "-loglevel", "error", "-y", "-sseof", "-1", "-i", str(video), "-an",
           "-update", "1", "-vcodec", "png", str(target)], timeout=120)
     if not target.is_file():
@@ -71,9 +68,7 @@ def last_frame(video: Path, target: Path) -> Path:
 
 
 def join(parts: list[Path], target: Path):
-    """Videos (gleiche Größe und Bildrate, z. B. ein Video und seine Verlängerung) zu einem: ohne neu zu kodieren –
-    kein Qualitätsverlust. Die Verlängerung beginnt mit dem letzten Bild davor; das steht an der Nahtstelle so ein
-    Bild lang (1/24 s) doppelt. Geht das nicht (andere Kodierung), wird einmal neu kodiert (VP8, hohe Qualität)."""
+    """Videos gleicher Größe und Bildrate ohne Neukodieren verbinden; geht das nicht, einmal neu kodieren (VP8)."""
     listing = target.with_suffix(".txt")
     quote = lambda p: p.resolve().as_posix().replace("'", "'\\''")  # noqa: E731 – Apostroph im Pfad
     listing.write_text("".join(f"file '{quote(p)}'\n" for p in parts), encoding="utf-8")
@@ -91,8 +86,7 @@ def join(parts: list[Path], target: Path):
 
 
 def parse_ppm(data: bytes, limit: int = MAX_FRAMES) -> list[bytes]:
-    """Hintereinander stehende PPM-Bilder (P6, wie ffmpeg sie mit -f image2pipe -vcodec ppm schreibt) trennen – jedes
-    bleibt ein vollständiges PPM, das Tk direkt annimmt."""
+    """Hintereinander stehende PPM-Bilder (P6 aus ffmpeg image2pipe) trennen – jedes bleibt ein vollständiges PPM."""
     frames, pos, n = [], 0, len(data)
     while pos < n and len(frames) < limit:
         fields, i = [], pos
@@ -128,8 +122,8 @@ def frames(video: Path, width: int, height: int, stop: threading.Event | None = 
 
 
 def fit(width: int, height: int, box_w: int, box_h: int, frames: int = 0) -> tuple[int, int]:
-    """Größe des Videos in der Fläche box_w × box_h (Seitenverhältnis bleibt, nie größer als das Video). Mit frames
-    (Bildzahl) so klein, dass alle Bilder zusammen höchstens PLAY_BYTES belegen."""
+    """Größe des Videos in box_w × box_h (Seitenverhältnis bleibt, nie größer); mit frames so klein, dass alle Bilder
+    zusammen höchstens PLAY_BYTES belegen."""
     f = min(box_w / max(1, width), box_h / max(1, height), 1.0)
     if frames:
         f = min(f, (PLAY_BYTES / (3 * min(frames, MAX_FRAMES) * max(1, width * height))) ** 0.5)

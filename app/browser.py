@@ -1,13 +1,6 @@
-"""Browser in der Seitenleiste – Nutzer und Modell teilen ihn: Das Modell öffnet und liest Seiten, klickt und füllt
-Felder aus; Anmeldungen und Captchas erledigt der Nutzer selbst darin (browser_nutzer_fragen), danach liest das
-Modell weiter. Anmeldungen bleiben im Browser gespeichert (DATA_DIR/browser).
-
-Der Browser selbst ist pywebview (Zusatzbibliothek – unter Windows über WebView2/Edge, unter Linux über WebKitGTK) in
-einem eigenen Prozess (browser_host.py). Unter Windows sitzt sein Fenster in der Seitenleiste von Monhip (SetParent),
-unter Linux ist es ein eigenes Fenster daneben.
-
-Hier: Verfügbarkeit und Installation, der Prozess (Host) mit seinem Protokoll, das Einbetten und die Aufbereitung
-einer Seite für das Modell (page_text). Die Seitenleiste selbst steht in browserpanel.py."""
+"""Browser in der Seitenleiste – Nutzer und Modell teilen ihn: Das Modell liest, klickt und füllt aus, Anmeldungen
+und Captchas erledigt der Nutzer (browser_nutzer_fragen). pywebview in eigenem Prozess (browser_host.py); unter
+Windows in die Seitenleiste eingebettet, unter Linux ein Fenster daneben. Anmeldungen in DATA_DIR/browser."""
 
 from i18n import tr
 
@@ -57,8 +50,7 @@ def python_exe(console: bool = False) -> str:
 
 
 def install_command() -> list[str]:
-    """pip-Aufruf für pywebview: in den Python von Monhip, ohne Schreibrecht dort für den Nutzer (--user); in einer
-    virtuellen Umgebung gibt es --user nicht."""
+    """pip-Aufruf für pywebview in den Python von Monhip (--user, außer in einer virtuellen Umgebung)."""
     cmd = [python_exe(console=True), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", PACKAGE]
     if sys.prefix == sys.base_prefix and not os.access(sysconfig.get_paths()["purelib"], os.W_OK):
         cmd.insert(4, "--user")
@@ -66,8 +58,8 @@ def install_command() -> list[str]:
 
 
 def install(cancel: threading.Event | None = None) -> str:
-    """Installiert pywebview (Netzwerk, dauert – im Thread aufrufen). Unter Linux nur mit Hinweis auf die
-    Paketverwaltung (pip darf dort meist nicht ins System-Python). → Ausgabe von pip; Fehler als BrowserError."""
+    """Installiert pywebview (Netzwerk, im Thread aufrufen); unter Linux nur mit Hinweis auf die Paketverwaltung.
+    → Ausgabe von pip; Fehler als BrowserError."""
     if not plattform.WINDOWS:
         raise BrowserError(tr('Bitte über die Paketverwaltung installieren: sudo apt install {0}', LINUX_PACKAGES))
     proc = plattform.popen(install_command(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -138,8 +130,8 @@ KINDS = {"link": "Link", "button": "Knopf", "field": "Eingabefeld", "select": "A
 
 
 def page_text(page: dict, start: int = 0, chars: int = TEXT_CHARS, items: int = MAX_ITEMS) -> str:
-    """Seite (aus READ_JS im Browser) als Text für das Modell: Titel, Adresse, Textausschnitt ab start und die
-    nummerierten Bedienelemente – mit Hinweis, wenn der Nutzer etwas tun muss (Passwort, Captcha)."""
+    """Seite (READ_JS) als Text für das Modell: Titel, Adresse, Text ab start und nummerierte Bedienelemente – mit
+    Hinweis, wenn der Nutzer etwas tun muss."""
     text = re.sub(r"\n{3,}", "\n\n", (page.get("text") or "").strip())
     start = max(0, min(int(start), len(text)))
     part = text[start:start + chars]
@@ -178,8 +170,8 @@ def page_text(page: dict, start: int = 0, chars: int = TEXT_CHARS, items: int = 
 # ---------------------------------------------------------------- Prozess
 
 class Host:
-    """Der Browser-Prozess. request() wartet auf die Antwort (im Hintergrund-Thread aufrufen); on_event(nachricht)
-    bekommt Ereignisse (ready mit hwnd, loaded mit url/title, closed) – aus dem Lese-Thread."""
+    """Der Browser-Prozess. request() wartet auf die Antwort (Hintergrund-Thread); on_event bekommt ready, loaded,
+    closed aus dem Lese-Thread."""
 
     def __init__(self, on_event=None):
         self.on_event = on_event or (lambda msg: None)
@@ -194,8 +186,7 @@ class Host:
         return self.proc is not None and self.proc.poll() is None
 
     def start(self, size=(900, 800), pos=(0, 0), start_page: str = "", argv: list[str] | None = None):
-        """Startet den Browser (falls er nicht schon läuft). start_page: HTML der Startseite (start_page());
-        argv nur für Tests (ein Ersatz-Host)."""
+        """Startet den Browser, falls er nicht läuft. start_page: HTML der Startseite; argv nur für Tests."""
         if self.running():
             return
         STORAGE.mkdir(parents=True, exist_ok=True)
@@ -232,7 +223,7 @@ class Host:
                 self.ready.set()
             self.on_event(msg)
         proc.stdout.close()
-        with self._lock:  # Prozess beendet: wer noch wartet, bekommt einen Fehler statt ewig zu warten
+        with self._lock:  # Prozess beendet: Wartende bekommen einen Fehler
             waiting, self._waiting = self._waiting, {}
         for box in waiting.values():
             box.put({"ok": False, "error": "Der Browser wurde geschlossen."})
@@ -299,7 +290,7 @@ if plattform.WINDOWS:
 
 
 def embed(hwnd: int, parent: int):
-    """Fenster des Browsers als Kind in parent (winfo_id eines Tk-Frames) setzen – ohne Rahmen und Titelleiste."""
+    """Browserfenster ohne Rahmen als Kind in parent (winfo_id eines Tk-Frames) setzen."""
     if not plattform.WINDOWS or not hwnd:
         return
     GWL_STYLE, WS_CHILD, WS_POPUP, WS_CAPTION, WS_THICKFRAME = -16, 0x40000000, 0x80000000, 0x00C00000, 0x00040000

@@ -1,10 +1,6 @@
-"""3D-Modelle (GLB, wie trellis.cpp sie schreibt) weiterverwenden – ohne Zusatzpakete:
-
-- to_stl(): für den 3D-Druck als STL (binär), Z nach oben, auf die gewünschte Höhe in Millimetern gebracht und mittig
-  auf die Druckplatte gestellt (der unterste Punkt liegt auf 0). Farben und Texturen kennt STL nicht.
-- write_viewer(): eine eigenständige HTML-Seite mit kleinem WebGL-Betrachter, in der das Modell steckt (base64). Sie
-  öffnet sich im Browser auch ohne Internet und ohne Server – Browser laden aus file:// keine Nachbardateien.
-"""
+"""3D-Modelle (GLB von trellis.cpp) weiterverwenden – ohne Zusatzpakete:
+- to_stl(): STL für den 3D-Druck (Z oben, Höhe in mm, mittig auf z = 0)
+- write_viewer(): eigenständige HTML-Seite mit WebGL-Betrachter, das Modell darin als base64 (geht ohne Server)"""
 
 from i18n import get_language, tr
 
@@ -131,8 +127,8 @@ def stats(glb: Path) -> dict:
 # ---------------------------------------------------------------- STL
 
 def to_stl(glb: Path, stl: Path, height_mm: float = 100.0) -> tuple[float, float, float]:
-    """GLB → binäre STL für den 3D-Druck. glTF hat Y oben, Drucker Z oben: (x, y, z) → (x, −z, y). Das Modell wird auf
-    height_mm Höhe gebracht, auf der Platte mittig ausgerichtet und auf z = 0 gestellt. → (Breite, Tiefe, Höhe) in mm."""
+    """GLB → binäre STL: (x, y, z) → (x, −z, y), auf height_mm Höhe gebracht, mittig auf z = 0. → (Breite, Tiefe, Höhe)
+    in mm."""
     if not height_mm or height_mm <= 0:
         raise ValueError(tr('Die Höhe muss größer als 0 sein.'))
     doc, binary = read_glb(Path(glb).read_bytes())

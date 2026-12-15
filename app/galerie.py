@@ -1,13 +1,7 @@
-"""Galerie der erzeugten Bilder: PNG-Dateien in bilder/, dazu bilder/bilder.json mit Beschreibung, Größe, Modell,
-Seed und Dauer je Bild (neueste zuerst) und kleine Vorschaubilder in bilder/.vorschau/.
-
-Die PNG-Dateien sind das Maßgebliche: Fehlt eine, verschwindet ihr Eintrag; liegt eine ohne Eintrag im Ordner (von
-Hand hineinkopiert, bilder.json gelöscht), kommt sie dazu – mit der Beschreibung aus ihren eingebetteten
-Erzeugungsdaten, soweit vorhanden (stable-diffusion.cpp schreibt sie wie die A1111-WebUI in den Text „parameters“).
-
-3D-Modelle (Bereich „Medien“ → „3D-Modell“) stehen mit ihrem Vorlagebild in der Galerie; die GLB-Datei liegt daneben
-unter demselben Namen und steht im Eintrag als „model3d“. Videos ebenso: das erste Bild als PNG, die WebM-Datei
-daneben („video“)."""
+"""Galerie der erzeugten Bilder: PNGs in bilder/, Einträge in bilder/bilder.json (neueste zuerst), Vorschauen in
+bilder/.vorschau/. Maßgeblich sind die PNGs: fehlt eine, verschwindet ihr Eintrag; eine neue ohne Eintrag kommt
+dazu (Beschreibung aus „parameters“). 3D-Modelle und Videos: Vorlage bzw. erstes Bild als PNG, die GLB- bzw.
+WebM-Datei daneben („model3d“, „video“)."""
 
 import json
 import re
@@ -21,21 +15,20 @@ from pathlib import Path
 import plattform
 
 DIR = plattform.DATA_DIR / "bilder"
-META_MAX = 1024 * 1024  # so viel wird vor den Bilddaten höchstens gelesen (und insgesamt entpackt)
+META_MAX = 1024 * 1024  # so viel wird vor den Bilddaten höchstens gelesen und entpackt
 CHUNKS_MAX = 256        # … in höchstens so vielen Blöcken
 
 
 def _inflate(data: bytes, limit: int) -> bytes:
-    """zlib entpacken, aber höchstens limit Bytes: Ein 64 KB großer Block ergäbe sonst bis zu 64 MB, und eine
-    präparierte PNG mit vielen davon brächte Monhip schon beim Start (load liest neue Bilder) zum Absturz."""
+    """zlib entpacken, aber höchstens limit Bytes – eine präparierte PNG brächte Monhip sonst beim Start zum Absturz."""
     if limit <= 0:  # max_length 0 hieße bei zlib „ohne Grenze“
         return b""
     return zlib.decompressobj().decompress(data, limit)
 
 
 def png_text(path: Path, limit: int = 64 * 1024) -> dict[str, str]:
-    """Textfelder (tEXt, zTXt, iTXt) einer PNG-Datei – nur die Blöcke vor den Bilddaten werden gelesen, höchstens
-    META_MAX Bytes in CHUNKS_MAX Blöcken, jedes Feld höchstens limit Bytes (auch entpackt)."""
+    """Textfelder (tEXt, zTXt, iTXt) vor den Bilddaten – höchstens META_MAX Bytes in CHUNKS_MAX Blöcken, je Feld
+    höchstens limit Bytes."""
     out: dict[str, str] = {}
     budget = META_MAX
     try:
@@ -108,8 +101,7 @@ def _png_size(path: Path) -> tuple[int, int] | None:
 
 
 class Gallery:
-    """Die Bilder in folder; items = Einträge (dict) neueste zuerst. Lesen und Schreiben sind gesperrt – fertige Bilder
-    kommen aus einem Hintergrund-Thread dazu, Löschen geschieht in der Oberfläche."""
+    """Die Bilder in folder, items neueste zuerst. Gesperrt: fertige Bilder kommen aus einem Hintergrund-Thread."""
 
     def __init__(self, folder: Path | None = None):
         self.dir = Path(folder or DIR)
@@ -130,7 +122,7 @@ class Gallery:
             items, known = [], set()
             for e in saved if isinstance(saved, list) else []:
                 name = e.get("file") if isinstance(e, dict) else None
-                # nur ein Dateiname in diesem Ordner (Löschen wirft ihn in den Papierkorb – nie etwas daneben)
+                # nur ein Dateiname in diesem Ordner (Löschen trifft nie etwas daneben)
                 if (isinstance(name, str) and name == Path(name).name and name.lower().endswith(".png")
                         and name.lower() not in known and (self.dir / name).is_file()):
                     items.append(e)
@@ -199,8 +191,7 @@ class Gallery:
         return now, name
 
     def add_model(self, png: bytes, glb: Path, info: dict) -> dict:
-        """Neues 3D-Modell: sein Vorlagebild als Eintrag (wie ein Bild), die GLB-Datei daneben unter demselben Namen
-        (…/2026-11-10 12-00-00.glb) – im Eintrag als „model3d“. glb wird dorthin verschoben."""
+        """Neues 3D-Modell: Vorlagebild als Eintrag, die GLB-Datei daneben unter demselben Namen („model3d“)."""
         with self._lock:
             self.dir.mkdir(parents=True, exist_ok=True)
             now, name = self._pair_name(".glb")
@@ -213,8 +204,7 @@ class Gallery:
             return item
 
     def add_video(self, poster: bytes, video: bytes, info: dict) -> dict:
-        """Neues Video: sein erstes Bild (PNG) als Eintrag, die WebM-Datei daneben unter demselben Namen – im Eintrag
-        als „video“."""
+        """Neues Video: erstes Bild (PNG) als Eintrag, die WebM-Datei daneben („video“)."""
         with self._lock:
             self.dir.mkdir(parents=True, exist_ok=True)
             now, name = self._pair_name(".webm")
@@ -242,7 +232,7 @@ class Gallery:
         return self._beside(item, "video", ".webm")
 
     def snapshot(self) -> list[dict]:
-        """Die Einträge als eigene Liste – zum Durchgehen in der Oberfläche, während ein Thread Bilder hinzufügt."""
+        """Kopie der Einträge – zum Durchgehen, während ein Thread Bilder hinzufügt."""
         with self._lock:
             return list(self.items)
 
@@ -251,8 +241,7 @@ class Gallery:
             return next((e for e in self.items if e["file"] == name), None)
 
     def remove(self, item: dict):
-        """Bild (bei einem 3D-Modell auch die GLB-Datei, bei einem Video die WebM-Datei) in den Papierkorb (dort
-        wiederherstellbar), Vorschau löschen, Eintrag entfernen."""
+        """Bild (samt GLB bzw. WebM) in den Papierkorb, Vorschau löschen, Eintrag entfernen."""
         with self._lock:
             for extra in (self.model_path(item), self.video_path(item)):
                 if extra:

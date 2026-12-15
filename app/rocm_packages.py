@@ -1,8 +1,5 @@
-"""Passende Windows-ROCm-Laufzeit direkt von AMD installieren, ohne pip oder zusätzliche Python-Umgebung.
-
-Core, Mathematikbibliotheken und GPU-Kernel werden als zusammengehörige offizielle Wheels entpackt.
-Es wird kein Python-Code aus diesen Paketen ausgeführt. Die vollständige Verzeichnisstruktur bleibt erhalten.
-"""
+"""Passende Windows-ROCm-Laufzeit direkt von AMD installieren (ohne pip): die offiziellen Wheels werden nur
+entpackt, kein Python-Code daraus ausgeführt."""
 
 from email.parser import BytesParser
 from html.parser import HTMLParser
@@ -22,10 +19,8 @@ import rocm_runtime
 INDEX = "https://stable.repo.amd.com/rocm/whl-next/"
 PACKAGES = ("rocm-sdk-core", "rocm-sdk-libraries", "rocm-sdk-device-gfx1201")
 
-# Der stabile AMD-Index liefert für diese Wheels keinen SHA-256-Fragmentwert und keine
-# separaten Prüfsummendateien. Am 11.11.2026 direkt per HTTPS vom offiziellen Index geladen,
-# vollständig gegen die SHA-256-Einträge des Wheel-RECORD geprüft und hier festgehalten.
-# Neue Dateien ohne Index-Hash brauchen zuerst eine solche Prüfung; kein Download ohne SHA-256.
+# Der AMD-Index liefert keine SHA-256 – diese Werte stammen aus dem RECORD der Wheels (geprüft am 11.11.2026).
+# Kein Download ohne SHA-256.
 PINNED_SHA256 = {
     "rocm_sdk_core-10.1.0-py3-none-win_amd64.whl":
         "b12f1c4cde14ed1cd8864006d17586c6b1e6a4e4695b9597cfe04ed7715e952f",
@@ -150,7 +145,7 @@ def _unpack(archive: Path, site: Path, package: dict, release: str, cancel) -> l
 
 
 def install(p: dict, progress, cancel) -> int:
-    """Erst komplett prüfen und entpacken, dann atomar aktivieren. Eine vorhandene Laufzeit bleibt bei Fehlern erhalten."""
+    """Erst komplett prüfen und entpacken, dann atomar aktivieren; bei Fehlern bleibt die vorhandene Laufzeit."""
     if rocm_runtime.managed_dirs(p["version"]):
         return 0
     target = rocm_runtime.managed_root(p["version"])

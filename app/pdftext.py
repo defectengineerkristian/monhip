@@ -1,8 +1,5 @@
-"""Text aus am Computer erzeugten PDFs lesen (ohne Zusatzpakete) – nicht aus eingescannten oder verschlüsselten.
-
-extract(daten) -> (Text mit „--- Seite n ---“-Markierungen, Seitenzahl)
-extract_lines(daten) -> je Seite [(Zeile, Schriftgröße)] – fürs Hörbuch (Kopfzeilen, Fußnoten, Überschriften erkennen)
-"""
+"""Text aus am Computer erzeugten PDFs lesen (ohne Zusatzpakete; nicht eingescannt oder verschlüsselt).
+extract(daten) → (Text mit „--- Seite n ---“, Seitenzahl); extract_lines(daten) → je Seite [(Zeile, Schriftgröße)]."""
 
 import base64
 import re
@@ -481,9 +478,8 @@ class _Doc:
     # ------------------------------------------------------------ Inhaltsströme
 
     def _run(self, data: bytes, resources: dict, depth: int, lines: list | None = None) -> str:
-        """Liest die Textbefehle eines Inhaltsstroms. Zeilenumbrüche/Leerzeichen werden aus den
-        Positionsbefehlen abgeleitet (nur so gut, wie es die PDF hergibt). lines: sammelt zusätzlich
-        (Zeile, größte Schriftgröße darin)."""
+        """Liest die Textbefehle eines Inhaltsstroms; Umbrüche und Leerzeichen kommen aus den Positionsbefehlen. lines:
+        sammelt zusätzlich (Zeile, größte Schriftgröße)."""
         fonts = self.resolve(resources.get("Font")) if isinstance(resources, dict) else None
         fonts = fonts if isinstance(fonts, dict) else {}
         xobjects = self.resolve(resources.get("XObject")) if isinstance(resources, dict) else None
@@ -527,8 +523,8 @@ class _Doc:
                 out.append(" ")
 
         def move(x: float, y: float):
-            """Neue Textposition: andere Zeile → Umbruch; gleiche Zeile mit Lücke → Leerzeichen.
-            Ohne Lücke (Formatwechsel mitten im Wort, einzeln gesetzte Buchstaben) bleibt der Text zusammen."""
+            """Neue Textposition: andere Zeile → Umbruch, gleiche Zeile mit Lücke → Leerzeichen, ohne Lücke bleibt es
+            zusammen."""
             nonlocal end_x, last_y
             em = size * abs(d) or 1.0
             if last_y is not None and abs(y - last_y) > 0.4 * em:
@@ -678,7 +674,7 @@ def _tidy(text: str) -> str:
 
 
 def extract_lines(data: bytes, max_pages: int = 2000) -> list[list[tuple[str, float]]]:
-    """Je Seite die Zeilen mit Schriftgröße: [[(Zeile, Größe), …], …]. Eine Seite ohne lesbaren Text ist leer."""
+    """Je Seite [(Zeile, Größe), …]; eine Seite ohne lesbaren Text ist leer."""
     doc = _Doc(data)
     pages = doc.pages()
     if not pages:

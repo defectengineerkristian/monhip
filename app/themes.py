@@ -1,7 +1,4 @@
-"""Farbschemata (Designs) für Monhip.
-
-Neue Designs: einfach einen weiteren Eintrag in THEMES mit denselben Schlüsseln anlegen.
-"""
+"""Farbschemata (Designs) für Monhip – ein neues Design ist ein weiterer Eintrag in THEMES mit denselben Schlüsseln."""
 
 from i18n import tr
 
@@ -18,8 +15,7 @@ from tkinter import ttk
 import icons
 import plattform
 
-# Schrift der Oberfläche – eine Stelle für alle Teile (chatview, widgets, dialogs … übernehmen FAMILY);
-# unter Linux die Schrift des Desktops
+# Schrift der Oberfläche für alle Teile (FAMILY); unter Linux die des Desktops
 FAMILY = plattform.UI_FONT
 FONT = (FAMILY, 9)
 
@@ -54,7 +50,7 @@ THEMES = {
             "people": ["#e3896a", "#7ec699", "#8fb4f0", "#d7a0e8", "#e8c46a", "#6fd1d1"],
         },
     },
-    "system": {  # Aussehen des Systems: unter Windows „vista“, sonst das schlichte „clam“ von Tk
+    "system": {  # Aussehen des Systems: unter Windows „vista“, sonst „clam“
         "label": tr('Windows-Standard') if sys.platform == "win32" else tr('Tk-Standard'),
         "dark": False,
         "chat": {
@@ -162,8 +158,8 @@ def _pixels(w: int, h: int, color) -> list[bytes]:
 
 @functools.lru_cache(maxsize=None)
 def _round_cover(r: int, bw: float) -> tuple:
-    """Abdeckung je Pixel des kleinen Bildes (2r + 3 Pixel im Quadrat) als (außen, innen) – hängt nur von Radius und
-    Randbreite ab, nicht von den Farben; ein Designwechsel mischt damit nur noch Farben."""
+    """Abdeckung je Pixel des kleinen Bildes (2r + 3 im Quadrat) als (außen, innen) – hängt nur von Radius und
+    Randbreite ab; ein Designwechsel mischt nur noch Farben."""
     k = r + 1
     half = k + 0.5  # kleines Bild: 2k + 1 Pixel, Spalte/Zeile k ist die gerade Mitte
 
@@ -178,13 +174,9 @@ def _round_cover(r: int, bw: float) -> tuple:
 
 @functools.lru_cache(maxsize=256)
 def _rounded_png(r: int, mid: int, fill: str, border: str, under: str, bw: float, wide: int | None = None) -> str:
-    """Rechteck mit runden, kantengeglätteten Ecken auf der Farbe under – als Vorlage für ein 9-Teile-Bildelement
-    (Rand r + 1). Bewusst undurchsichtig: halbtransparente Bilder mischt Tk unter Windows bei jedem Zeichnen neu.
-    Die Mitte ist mid Pixel hoch und wide (sonst mid) Pixel breit, weil ttk sie kachelt statt dehnt – bei 1 Pixel
-    wären das zehntausende Zeichenaufrufe je Feld (Chatfeld: 2,7 s statt 0,1 ms); in der Breite wachsen Felder und
-    Leisten mit dem Fenster, dort spart eine breite Mitte beim Ziehen am Fensterrand weitere Kacheln.
-    Schnell: Form aus _round_cover, jede der wenigen verschiedenen Abdeckungen nur einmal gemischt (Start und
-    Designwechsel ~60 ms schneller), und zwischengespeichert – zurück zu einem Design rechnet gar nichts mehr."""
+    """Rechteck mit runden, geglätteten Ecken auf der Farbe under – Vorlage für ein 9-Teile-Bildelement (Rand r + 1).
+    Undurchsichtig, weil Tk halbtransparente Bilder unter Windows bei jedem Zeichnen neu mischt; breite Mitte (mid ×
+    wide), weil ttk sie kachelt statt dehnt. Zwischengespeichert."""
     wide = wide or mid
     fill_c, border_c, under_c = _rgb(fill), _rgb(border), _rgb(under)
     k = r + 1
@@ -228,8 +220,8 @@ def _colorref(hex_color: str) -> int:
 
 
 def _frame_hwnd(win: tk.Misc) -> int:
-    """Fenstergriff des äußeren Windows-Rahmens (dort sitzt die Titelleiste). Den gibt es erst, wenn das
-    Fenster einmal angezeigt wurde – vorher ins Leere gesetzte Farben sind der Grund für weiße Titelleisten."""
+    """Fenstergriff des äußeren Windows-Rahmens (mit Titelleiste) – gibt es erst, wenn das Fenster einmal angezeigt
+    wurde."""
     try:
         return int(win.wm_frame(), 16)
     except (tk.TclError, ValueError):
@@ -238,8 +230,8 @@ def _frame_hwnd(win: tk.Misc) -> int:
 
 
 def set_titlebar(win: tk.Misc, pal: dict | None):
-    """Färbt die Windows-Titelleiste passend (Windows 11; unter Windows 10 nur hell/dunkel).
-    Wirkt nur bei angezeigten Fenstern – ThemeManager ruft es deshalb auch beim Erscheinen (<Map>) auf."""
+    """Färbt die Windows-Titelleiste passend (Windows 11; Windows 10 nur hell/dunkel); wirkt nur bei angezeigten
+    Fenstern, daher auch bei <Map>."""
     if sys.platform != "win32":
         return
     try:
@@ -266,10 +258,9 @@ _resize_redraw_off = False
 
 
 def no_resize_redraw(win: tk.Misc):
-    """Windows zeichnet Tk-Fenster bei jeder Größenänderung komplett neu (Fensterklassen „TkTopLevel“ und „TkChild“
-    mit CS_HREDRAW|CS_VREDRAW) – auch jedes Bedienelement, das sich gar nicht ändert. Tk zeichnet geänderte Elemente
-    ohnehin selbst neu; ohne die beiden Klassen-Stile ist Ziehen am Fensterrand 3–4-mal so schnell (langer Chat
-    83 → 22 ms je Schritt). Der Stil gehört zur Klasse, gilt also für alle Fenster – einmal genügt."""
+    """Windows zeichnet Tk-Fenster bei jeder Größenänderung komplett neu (Klassen „TkTopLevel“ und „TkChild“ mit
+    CS_HREDRAW|CS_VREDRAW), obwohl Tk Geändertes selbst neu zeichnet – ohne die Stile ist Ziehen am Fensterrand
+    3–4-mal so schnell. Gilt für die Klasse, einmal genügt."""
     global _resize_redraw_off
     if _resize_redraw_off or sys.platform != "win32":
         return
@@ -292,7 +283,7 @@ def no_resize_redraw(win: tk.Misc):
 
 
 def fade(win: tk.Misc, start: float, end: float, ms: int = 140, done=None):
-    """Blendet ein Fenster weich ein/aus (Fenster-Transparenz, ca. 60 Schritte pro Sekunde, sanft abgebremst)."""
+    """Blendet ein Fenster weich ein bzw. aus (Transparenz, ~60 Schritte je Sekunde, abgebremst)."""
     steps = max(1, ms // 16)
 
     def step(i: int):
@@ -343,7 +334,7 @@ class ThemeManager:
         self._radio_off = tk.PhotoImage(master=root, width=self._check_size, height=self._check_size)
         self._radio_on = tk.PhotoImage(master=root, width=self._check_size, height=self._check_size)
         self._check_element = False
-        # Abgerundete Bildelemente (Knöpfe, Felder, Kärtchen): Bilder werden beim Designwechsel neu gemalt
+        # Abgerundete Bildelemente – beim Designwechsel neu gemalt
         self.scale = max(1.0, float(root.tk.call("tk", "scaling")) / 1.333)
         self._images: dict[str, tk.PhotoImage] = {}
         self._image_data: dict[str, str] = {}  # zuletzt gemalte Daten je Bild (gleiche: nicht neu einlesen)
@@ -356,8 +347,8 @@ class ThemeManager:
         self._orig[str(w)] = {k: w.cget(k) for k in opts}
 
     def register_text(self, w: tk.Text, role: str = "field"):
-        """role "field": Eingabefeld mit Rahmen, "plain": randlos auf dem Hintergrund (Chatverlauf),
-        "inner": randlos in einem abgerundeten Rahmen (register_field)."""
+        """role "field": Eingabefeld mit Rahmen, "plain": randlos (Chatverlauf), "inner": randlos in einem runden
+        Rahmen."""
         self._remember(w, TEXT_OPTS)
         self._roles[str(w)] = role
         self._texts.append(w)
@@ -384,7 +375,7 @@ class ThemeManager:
         return cb
 
     def register_field(self, frame: ttk.Frame, w: tk.Text):
-        """Textfeld mit runden Ecken: frame (Stil „Input.TFrame“) zeichnet Fläche und Rand, w liegt randlos darin."""
+        """Textfeld mit runden Ecken: frame („Input.TFrame“) zeichnet Fläche und Rand, w liegt randlos darin."""
         w.bind("<FocusIn>", lambda e: frame.state(["focus"]), add="+")
         w.bind("<FocusOut>", lambda e: frame.state(["!focus"]), add="+")
         frame.bind("<Button-1>", lambda e: w.focus_set())
@@ -394,8 +385,8 @@ class ThemeManager:
         return w
 
     def register_frame(self, f: tk.Frame):
-        """Schlichter tk.Frame in Hintergrundfarbe – für große, verdeckte Behälter: ein ttk.Frame malt bei jeder
-        Größenänderung seine ganze Fläche über einen Zwischenpuffer neu (je Fenstergröße ~1,5 ms beim Ziehen)."""
+        """Schlichter tk.Frame in Hintergrundfarbe für große, verdeckte Behälter (ein ttk.Frame malt bei jeder
+        Größenänderung seine ganze Fläche neu)."""
         self._frames.append(f)
         f.configure(background=self.pal["bg"] if self.pal else self._root_bg)
         return f
@@ -406,8 +397,7 @@ class ThemeManager:
         return win
 
     def present(self, win: tk.Misc, geometry: str | None = None, fade_ms: int = 140):
-        """Fenster sauber zeigen: unsichtbar platzieren, Titelleiste einfärben, dann weich einblenden –
-        kein weißes Aufblitzen, kein Springen an die richtige Stelle."""
+        """Fenster sauber zeigen: unsichtbar platzieren, Titelleiste einfärben, weich einblenden."""
         try:
             win.attributes("-alpha", 0.0)
         except tk.TclError:
@@ -415,7 +405,7 @@ class ThemeManager:
         if geometry:
             win.geometry(geometry)
         win.deiconify()
-        win.lift()  # nötig: beim Start versteckt angelegte Fenster erscheinen unter Windows sonst gar nicht
+        win.lift()  # nötig: versteckt angelegte Fenster erscheinen unter Windows sonst nicht
         win.update_idletasks()      # jetzt existiert der Windows-Rahmen …
         set_titlebar(win, self.pal)  # … und die Farbe greift
         no_resize_redraw(win)
@@ -475,7 +465,7 @@ class ThemeManager:
     def _style_window(self, win):
         win.configure(background=self.pal["bg"] if self.pal else self._root_bg)
         if not getattr(win, "_titlebar_hook", False):
-            # Beim (ersten und jedem weiteren) Erscheinen die Titelleiste färben – vorher gibt es sie noch nicht
+            # bei jedem Erscheinen die Titelleiste färben – vorher gibt es sie nicht
             win.bind("<Map>", lambda e, w=win: set_titlebar(w, self.pal) if e.widget is w else None, add="+")
             win._titlebar_hook = True
         if win.winfo_ismapped():
@@ -493,7 +483,7 @@ class ThemeManager:
                     highlightcolor=p["accent"], borderwidth=0, relief=tk.FLAT)
 
     def _style_field(self, frame: ttk.Frame):
-        # Abstand zum runden Rand, damit das eckige Textfeld nicht über die Ecken ragt; „system“ bleibt nativ
+        # Abstand zum runden Rand, damit das eckige Textfeld nicht über die Ecken ragt
         frame.configure(padding=round(5 * self.scale) if self.pal else 0)
 
     def _style_menu(self, m):
@@ -543,16 +533,16 @@ class ThemeManager:
         self._image_data[name] = data
         return img
 
-    def _round(self, element: str, r: float, under: str, looks: list, padding=1):
-        """Abgerundetes, mitwachsendes Bildelement. under = Farbe hinter dem Element (füllt die Ecken);
-        looks = [(zustand, füllung, rand), …]: der erste passende Zustand gewinnt, der letzte (None) ist normal."""
+    def _round(self, element: str, r: float, under: str, looks: list, padding=1, mid: int = 64, wide: int = 512):
+        """Abgerundetes, mitwachsendes Bildelement. under = Farbe hinter den Ecken; looks = [(zustand, füllung, rand),
+        …],
+        der erste passende Zustand gewinnt, der letzte (None) ist normal. Breite Mitte (wide): weniger Kacheln."""
         r = max(2, round(r * self.scale))
         bw = max(1, round(self.scale))
-        # 512 px breite Mitte: beim Ziehen am Fensterrand 35 → 24 ms je Schritt (Fenster 2600 px breit)
-        imgs = [(state, self._image(f"{element}:{i}", _rounded_png(r, 64, fill, border, under, bw, wide=512)))
+        imgs = [(state, self._image(f"{element}:{i}", _rounded_png(r, mid, fill, border, under, bw, wide=wide)))
                 for i, (state, fill, border) in enumerate(looks)]
         if element not in self._elements:
-            # width/height: Mindestgröße – sonst wäre jeder Knopf so groß wie das Bild mit seiner breiten Mitte
+            # width/height: Mindestgröße (sonst wäre jeder Knopf so groß wie das Bild)
             self.style.element_create(element, "image", imgs[-1][1], *imgs[:-1], border=r + 1, padding=padding,
                                       sticky="nsew", width=2 * r + 3, height=2 * r + 3)
             self._elements.add(element)
@@ -601,7 +591,7 @@ class ThemeManager:
         s.layout("TEntry", [("MS.Field.field", {"sticky": "nswe", "children": [
             ("Entry.padding", {"sticky": "nswe", "children": [
                 ("Entry.textarea", {"sticky": "nswe"})]})]})])
-        # Pfeil „⌄“ statt des eckigen Pfeilknopfs (auf der Feldfarbe; gesperrt ist das Feld so hell wie bg)
+        # Pfeil „⌄“ statt des eckigen Pfeilknopfs
         k = self.scale
         aw, ah, left, right = 9 * k, 4.5 * k, 4 * k, 9 * k
         w, h = round(aw + left + right), round(ah + 6 * k)
@@ -655,19 +645,27 @@ class ThemeManager:
                     darkcolor=p["bg"], tabmargins=(0, 2, 0, 0))
         s.configure("TNotebook.Tab", background=p["bg"], foreground=p["muted"], bordercolor=p["border"],
                     lightcolor=p["bg"], darkcolor=p["bg"], padding=(14, 5), focuscolor=p["bg"])
-        s.map("TNotebook.Tab",
-              background=[("selected", p["surface"]), ("active", p["raised"])],
-              lightcolor=[("selected", p["surface"]), ("active", p["raised"])],
-              foreground=[("selected", p["accent"]), ("active", p["fg"])],
+        s.map("TNotebook.Tab", foreground=[("selected", p["accent"]), ("active", p["fg"])],
               padding=[("selected", (14, 5))], expand=[("selected", (0, 2, 0, 0))])
+        # Reiter mit runden Ecken: gewählter als Feld, beim Darüberfahren angedeutet
+        self._round("MS.Tab.tab", 7, p["bg"], [("selected", p["surface"], p["border"]),
+                                                ("active", p["raised"], p["raised"]), (None, p["bg"], p["bg"])],
+                    padding=0, mid=16, wide=64)
+        s.layout("TNotebook.Tab", [("MS.Tab.tab", {"sticky": "nswe", "children": [
+            ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
+                ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
         s.configure("TSeparator", background=p["border"])
         s.configure("TPanedwindow", background=p["bg"])
         s.configure("Sash", sashthickness=8, background=p["bg"], lightcolor=p["bg"], bordercolor=p["bg"])
 
-        # Scrollbalken ohne Pfeile
+        # Scrollbalken ohne Pfeile, mit rundem Griff
+        thumb = [("pressed", p["hover"], p["hover"]), ("active", p["hover"], p["hover"]),
+                 (None, p["raised"], p["raised"])]
+        self._round("MS.Vertical.thumb", 4, p["surface"], thumb, padding=0, mid=32, wide=4)
+        self._round("MS.Horizontal.thumb", 4, p["surface"], thumb, padding=0, mid=4, wide=64)
         for orient, sticky in (("Vertical", "ns"), ("Horizontal", "we")):
             s.layout(f"{orient}.TScrollbar", [(f"{orient}.Scrollbar.trough", {"sticky": sticky, "children": [
-                (f"{orient}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+                (f"MS.{orient}.thumb", {"expand": "1", "sticky": "nswe"})]})])
         s.configure("TScrollbar", background=p["raised"], troughcolor=p["surface"], bordercolor=p["surface"],
                     lightcolor=p["raised"], darkcolor=p["raised"], arrowcolor=p["muted"], gripcount=0,
                     arrowsize=11)
@@ -677,13 +675,18 @@ class ThemeManager:
 
         s.configure("Horizontal.TProgressbar", background=p["accent"], troughcolor=p["surface"],
                     bordercolor=p["border"], lightcolor=p["accent"], darkcolor=p["accent"])
+        self._round("MS.Progress.trough", 5, p["bg"], [(None, p["surface"], p["border"])], padding=1, mid=8, wide=128)
+        self._round("MS.Progress.pbar", 4, p["surface"], [(None, p["accent"], p["accent"])], padding=0, mid=8,
+                    wide=128)
+        s.layout("Horizontal.TProgressbar", [("MS.Progress.trough", {"sticky": "nswe", "children": [
+            ("MS.Progress.pbar", {"side": "left", "sticky": "ns"})]})])
 
         # Seitenleiste mit Chatliste
         sb = p["sidebar"]
         s.configure("Sidebar.TFrame", background=sb)
         s.configure("Sidebar.TLabel", background=sb, foreground=p["muted"], font=(FONT[0], 8, "bold"))
         s.configure("Sidebar.TButton", foreground=p["fg"], anchor="w", padding=(10, 6), font=(FONT[0], 10))
-        # „selected“: gewählter Unterbereich (z. B. „Bild erstellen“ / „Bild bearbeiten“) bleibt markiert
+        # „selected“: gewählter Unterbereich bleibt markiert
         self._round_button("Sidebar.TButton", "MS.Sidebar.border", 8, sb, [
             ("pressed", p["side_sel"], p["side_sel"]), ("selected", p["side_sel"], p["side_sel"]),
             ("active", p["side_hover"], p["side_hover"]), (None, sb, sb)])
@@ -705,6 +708,10 @@ class ThemeManager:
         s.map("Sidebar.TCheckbutton", background=[("active", sb)], foreground=[("disabled", p["muted"])])
         s.map("Sidebar.Vertical.TScrollbar", background=[("active", p["raised"])],
               lightcolor=[("active", p["raised"])], darkcolor=[("active", p["raised"])])
+        side = [("pressed", p["raised"], p["raised"]), ("active", p["raised"], p["raised"]), (None, sb, sb)]
+        self._round("MS.Side.thumb", 4, sb, side, padding=0, mid=32, wide=4)
+        s.layout("Sidebar.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("MS.Side.thumb", {"expand": "1", "sticky": "nswe"})]})])
 
         # Kopfzeile über dem Chat
         s.configure("Top.TFrame", background=p["bg"])

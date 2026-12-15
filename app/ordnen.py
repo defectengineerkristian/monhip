@@ -1,6 +1,5 @@
-"""Viele Dateien auf einmal ordnen (Werkzeug dateien_ordnen): Das Modell schickt einen ganzen Plan („von → nach“),
-der Nutzer bestätigt ihn in einem einzigen Dialog, dann wird alles verschoben bzw. umbenannt. Rückgängig über den
-Checkpoint der Antwort – Verschiebungen werden dort nur vermerkt, nicht kopiert (Checkpoint.save_move)."""
+"""Viele Dateien auf einmal ordnen (Werkzeug dateien_ordnen): ein Plan „von → nach“, eine Bestätigung, dann wird
+alles verschoben. Rückgängig über den Checkpoint der Antwort (Verschiebungen nur vermerkt)."""
 
 import json
 import os
@@ -22,8 +21,7 @@ def _key(p: Path) -> str:
 
 
 def _ziel(text: str) -> str:
-    """Leerzeichen um die Teile des Ziels weg ('Downloads/ PDFs/' → 'Downloads/PDFs/'): Ein echtes Modell schrieb
-    das so, und Windows legte einen Ordner „ PDFs“ an. Quellen bleiben, wie sie sind – Dateien können so heißen."""
+    """Leerzeichen um die Teile des Ziels entfernen ('Downloads/ PDFs/' → 'Downloads/PDFs/'), Quellen nicht."""
     text = text.strip().strip('"')
     if os.name == "nt":
         text = text.replace("\\", "/")
@@ -31,8 +29,8 @@ def _ziel(text: str) -> str:
 
 
 def plan(base: Path, verschiebungen, resolve, roots=()) -> list[tuple[Path, Path]]:
-    """[(von, nach)] – vorher vollständig geprüft: Es wird entweder der ganze Plan ausgeführt oder nichts.
-    resolve(pfad) → Path in einem freigegebenen Ordner (Agent._path, wirft PermissionError)."""
+    """[(von, nach)], vorher vollständig geprüft: ganz oder gar nicht. resolve(pfad) → Path in einem freigegebenen
+    Ordner (wirft PermissionError)."""
     if isinstance(verschiebungen, str):
         try:
             verschiebungen = json.loads(verschiebungen)
@@ -118,8 +116,8 @@ def preview(moves: list[tuple[Path, Path]], base: Path) -> str:
 
 
 def ausfuehren(moves, before_move=None, before_dir=None) -> tuple[int, list[str]]:
-    """Verschiebt alles. before_dir(ordner) vermerkt einen neu angelegten Ordner, before_move(von, nach) die
-    Verschiebung – beides für den Checkpoint. → (Anzahl erledigt, Fehler)"""
+    """Verschiebt alles; before_dir/before_move vermerken neue Ordner und Verschiebungen für den Checkpoint.
+    → (Anzahl erledigt, Fehler)"""
     done, errors = 0, []
     for src, dst in moves:
         try:

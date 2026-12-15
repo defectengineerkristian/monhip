@@ -1,10 +1,6 @@
-"""Spracherkennung (lokal) mit whisper.cpp: Programm von GitHub (server/whisper-<build>-<art>/), Modell von
-Hugging Face (modelle/whisper/), Mikrofon-Aufnahme über die Windows-MCI-Schnittstelle, Abschreiben mit
-whisper-cli – mit Grafikkarte, sonst (z. B. Grafikspeicher voll) automatisch über den Prozessor.
-
-Linux: whisper.cpp gibt es dort nicht als fertiges Programm – whisper-cli kommt aus der Paketverwaltung oder ist
-selbst gebaut (im PATH oder in server/whisper-…/); das Modell lädt Monhip wie unter Windows. Aufnahme mit pw-record
-(PipeWire), parecord (PulseAudio) oder arecord (ALSA)."""
+"""Spracherkennung (lokal) mit whisper.cpp: Programm von GitHub nach server/whisper-<build>-<art>/, Modell nach
+modelle/whisper/, Aufnahme über MCI (Windows) bzw. pw-record/parecord/arecord (Linux), Abschreiben mit
+whisper-cli – mit Grafikkarte, sonst über den Prozessor. Unter Linux kommt whisper-cli aus Paketverwaltung oder PATH."""
 
 from i18n import tr
 
@@ -82,7 +78,7 @@ def describe(name: str = DEFAULT_MODEL) -> str:
 # ---------------------------------------------------------------- Herunterladen
 
 def _pick(release: dict, vendor: str, cuda) -> tuple[str, dict | None]:
-    """CUDA-Version (höchstens die vom Treiber unterstützte), sonst CPU mit OpenBLAS – Vulkan gibt es nicht."""
+    """CUDA (höchstens die vom Treiber unterstützte), sonst CPU mit OpenBLAS."""
     assets = {a["name"]: a for a in release.get("assets", [])}
     if vendor == "nvidia":
         pat = re.compile(r"whisper-(?:bin-win-cuda|cublas)-(\d+)\.(\d+)(?:\.\d+)?-(?:bin-)?x64\.zip$")
@@ -119,7 +115,7 @@ def plan(model: str = DEFAULT_MODEL) -> dict:
 
 
 def _plan_linux(model: str) -> dict:
-    """Linux: nur das Modell laden – whisper-cli muss schon da sein (fertige Programme gibt es nur für Windows)."""
+    """Linux: nur das Modell laden – whisper-cli muss schon da sein."""
     exe = find_cli()
     if not exe and plattform.MAC:
         raise RuntimeError(tr('whisper.cpp unter macOS bitte mit Homebrew installieren: brew install whisper-cpp – '
@@ -135,8 +131,7 @@ def _plan_linux(model: str) -> dict:
 
 
 def install(p: dict, progress, cancel):
-    """Lädt, was plan() aufzählt: Programm nach server/whisper-b<build>-<art>/, dann das Modell (über .part;
-    nach einem Verbindungsabbruch geht es beim nächsten Mal dort weiter)."""
+    """Lädt, was plan() aufzählt: Programm nach server/whisper-b<build>-<art>/, dann das Modell (über .part)."""
     model = p.get("model")
     engines.install({**p, "program": [p["program"]] if p.get("program") else [],
                      "weights": [(*model, MODEL_DIR / model[0])] if model else []},
@@ -175,21 +170,19 @@ def transcribe(audio: Path, model: str = DEFAULT_MODEL, language: str = "de", gp
 
 # ---------------------------------------------------------------- Mikrofon
 
-# Linux: Aufnahmeprogramme (Name, Argumente vor der Zieldatei) – alle schreiben WAV mit 16 kHz mono, 16 Bit
+# Linux: Aufnahmeprogramme (Name, Argumente vor der Zieldatei) – WAV 16 kHz mono, 16 Bit
 RECORDERS = (("pw-record", ("--rate", "16000", "--channels", "1", "--format", "s16")),
              ("parecord", ("--rate=16000", "--channels=1", "--format=s16le", "--file-format=wav")),
              ("arecord", ("-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav")))
-# macOS hat kein Aufnahmeprogramm an Bord: ffmpeg (Gerät „:0“ = Standardmikrofon über AVFoundation) oder rec aus SoX
-# (beide über Homebrew) – beide schreiben die Datei nach SIGINT sauber zu Ende. macOS fragt beim ersten Mal, ob Python
-# das Mikrofon benutzen darf.
+# macOS hat kein Aufnahmeprogramm: ffmpeg (AVFoundation „:0“) oder rec aus SoX, beide über Homebrew; beide
+# schließen die Datei nach SIGINT sauber ab.
 MAC_RECORDERS = (("ffmpeg", ("-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":0", "-ar", "16000",
                              "-ac", "1", "-sample_fmt", "s16", "-y")),
                  ("rec", ("-q", "-r", "16000", "-c", "1", "-b", "16")))
 
 
 class Recorder:
-    """Aufnahme vom Standard-Mikrofon (winmm/MCI, unter Linux siehe RECORDERS) als WAV 16 kHz mono – das Format,
-    das Whisper erwartet. Nur aus dem Tk-Thread benutzen."""
+    """Aufnahme vom Standard-Mikrofon als WAV 16 kHz mono (wie Whisper es erwartet). Nur aus dem Tk-Thread."""
 
     ALIAS = "monhip_aufnahme"
 
@@ -250,8 +243,8 @@ class Recorder:
 
 
 class LinuxRecorder(Recorder):
-    """Aufnahme mit pw-record, parecord oder arecord: läuft, bis stop() sie mit SIGINT beendet – dann schreiben
-    alle drei die WAV-Datei sauber zu Ende."""
+    """Aufnahme mit pw-record, parecord oder arecord – stop() beendet sie mit SIGINT, die WAV wird sauber
+    abgeschlossen."""
 
     def __init__(self):
         super().__init__()
@@ -272,7 +265,7 @@ class LinuxRecorder(Recorder):
                                   'pulseaudio-utils bzw. alsa-utils).'))
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix="aufnahme-", suffix=".wav", dir=TEMP_DIR)
-        os.close(fd)  # nur den Namen reservieren – sonst blieb je Aufnahme eine Datei offen (das Programm schreibt selbst)
+        os.close(fd)  # nur den Namen reservieren (das Programm schreibt selbst)
         self._file = Path(name)
         try:
             self._proc = plattform.popen([exe, *args, str(self._file)], bound=True, stdin=subprocess.DEVNULL,

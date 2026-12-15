@@ -1,12 +1,9 @@
-"""Tor für „Suchen über Tor“ (web.py). Läuft schon ein Tor – der Tor Browser oder ein Tor-Dienst –, nutzt Monhip ihn.
-Sonst bringt Monhip auf Wunsch das offizielle Tor mit: das „Tor Expert Bundle“ von dist.torproject.org (nur das
-Programm, kein Browser, etwa 25 MB; Prüfsumme aus der Liste derselben Ausgabe) nach server/tor-b<Version>-expert/.
-Das geschieht nur aus dem Programm heraus (Einstellungen → Werkzeuge → „Suchen über“), nie im Installer.
+"""Tor für „Suchen über Tor“ (web.py). Läuft schon ein Tor (Tor Browser, Tor-Dienst), nutzt Monhip es; sonst lädt
+es auf Wunsch das offizielle „Tor Expert Bundle“ (mit Prüfsumme) nach server/tor-b<Version>-expert/ – nur aus dem
+Programm, nie im Installer.
 
-TorProcess startet es im Hintergrund auf einem freien Port nur für Monhip, wartet, bis es mit dem Tor-Netz verbunden
-ist („Bootstrapped 100%“), und meldet den Port an web.py. Es endet mit Monhip – auch nach einem Absturz
-(__OwningControllerProcess, unter Windows zusätzlich das Job-Objekt). Seine Daten (das Verzeichnis der Tor-Rechner,
-damit der nächste Start schneller geht) liegen in tor/."""
+TorProcess startet es auf einem freien Port, wartet auf „Bootstrapped 100%“ und meldet den Port an web.py. Es endet
+mit Monhip, auch nach einem Absturz (__OwningControllerProcess, unter Windows das Job-Objekt). Daten liegen in tor/."""
 
 from i18n import tr
 
@@ -49,8 +46,8 @@ def bundle_platform(machine: str | None = None, windows: bool | None = None, mac
 
 
 def find_exe() -> Path | None:
-    """Monhips eigenes Tor (server/tor-b…-expert/tor/), sonst eines aus dem PATH (Linux-Paket, Homebrew). Das Paket
-    bleibt, wie es ist: Unter Linux und macOS heißen Programm und Ordner beide „tor“ – hochziehen ginge dort nicht."""
+    """Monhips eigenes Tor (server/tor-b…-expert/tor/), sonst eines aus dem PATH. Das Paket bleibt, wie es ist: unter
+    Linux und macOS heißen Programm und Ordner beide „tor“."""
     found = []
     for folder in SERVER_DIR.glob("tor-b*-expert") if SERVER_DIR.is_dir() else []:
         m = _FOLDER_RE.fullmatch(folder.name)
@@ -75,8 +72,8 @@ def _build(version: str) -> int:
 
 
 def plan() -> dict:
-    """Neuestes stabiles Tor für dieses System (Netzwerk – im Thread aufrufen): tag, program = [(name, url, größe,
-    sha256)], target, size. Alpha-Ausgaben (z. B. „17.0a1“) zählen nicht."""
+    """Neuestes stabiles Tor für dieses System (Netzwerk, im Thread aufrufen) → tag, program = [(name, url, größe,
+    sha256)], target, size. Alpha-Ausgaben zählen nicht."""
     system = bundle_platform()
     if not system:
         raise RuntimeError(tr('Für diesen Prozessor gibt es kein fertiges Tor – bitte Tor selbst installieren.'))
@@ -98,8 +95,8 @@ def plan() -> dict:
 
 
 def install(p: dict, progress, cancel) -> Path:
-    """Lädt plan() (Prüfsumme) und entpackt es nach server/tor-b<Version>-expert/ – wie im Paket: das Programm samt
-    Bibliotheken in tor/, die geoip-Dateien in data/. Ältere Fassungen fliegen raus."""
+    """Lädt plan() (Prüfsumme) nach server/tor-b<Version>-expert/: Programm samt Bibliotheken in tor/, geoip in data/.
+    Ältere Fassungen fliegen raus."""
     SERVER_DIR.mkdir(parents=True, exist_ok=True)
     downloads.clean_leftovers(SERVER_DIR)
     downloads.install_zips(p["program"], p["target"], f"tor/{TOR_EXE}", progress, cancel, total=p["size"])

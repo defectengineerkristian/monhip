@@ -1,13 +1,7 @@
-"""3D-Modelle aus einem Bild mit trellis.cpp (github.com/pwilkin/trellis.cpp) – Microsofts TRELLIS.2 in C++/GGML,
-ohne Python: Programm von GitHub (server/trellis-<Version>-<Art>/), Modelldateien von Hugging Face
-(modelle/3d/<Variante>/). Für jedes Modell startet Monhip trellis-cli (Bild → GLB mit Textur) und liest den
-Fortschritt aus seiner Ausgabe; danach beendet es sich und der Grafikspeicher ist wieder frei. Einen Server mit
-offenem Port (trellis-server antwortet jedem, ohne Schlüssel) braucht es dafür nicht.
-
-Grafikkarte: NVIDIA nimmt CUDA, wenn Treiber und Karte dazu passen (das CUDA-13-Paket ab Turing, das CUDA-12-Paket für
-Pascal/Volta), sonst – wie AMD und Intel – Vulkan, das ohne Zusätze läuft. Ein Paket für den Prozessor allein gibt es
-nicht (dort bräuchte ein Modell Stunden). Linux: dieselben Programme als .tar.gz; ein trellis-cli aus dem PATH (selbst
-gebaut) geht ebenso."""
+"""3D-Modelle aus einem Bild mit trellis.cpp (TRELLIS.2 in C++/GGML): Programm von GitHub nach
+server/trellis-<Version>-<Art>/, Modelle von Hugging Face nach modelle/3d/<Variante>/. Je Modell läuft trellis-cli
+(Bild → GLB) – kein Server mit offenem Port. NVIDIA nimmt passend CUDA 13 bzw. 12, sonst Vulkan; kein Paket für
+den Prozessor allein und keines für macOS."""
 
 from i18n import tr
 
@@ -35,7 +29,7 @@ FILES = ("birefnet.gguf", "dinov3.gguf", "ss_flow.gguf", "ss_dec.gguf", "shape_f
          "shape_dec.gguf", "tex_flow_512.gguf", "tex_flow_1024.gguf", "tex_dec.gguf")
 _FOLDER_RE = re.compile(r"trellis-([\d.]+)-(cuda12|cuda|vulkan)$")   # Ordner in server/: trellis-0.8.1-vulkan …
 _TAG_RE = re.compile(r"v?(\d+(?:\.\d+)*)$")                          # Releases heißen „v0.8.1“
-# Varianten der Modelldateien: dieselben Namen, in Unterordnern des Repositorys (wie im Installer von trellis.cpp)
+# Varianten der Modelldateien: gleiche Namen in Unterordnern des Repositorys
 VARIANTS = {  # die erste ist der Standard (DEFAULT_VARIANT)
     "q8": {"name": "TRELLIS.2 (Q8)", "sub": "q8/", "gb": 9.5,
            "label": tr('TRELLIS.2 – nahezu volle Genauigkeit (9,5 GB)')},
@@ -46,8 +40,8 @@ VARIANTS = {  # die erste ist der Standard (DEFAULT_VARIANT)
 }
 DEFAULT_VARIANT = "q8"
 LICENSE = tr('TRELLIS.2 und BiRefNet: MIT-Lizenz · DINOv3 (Bildverständnis): DINOv3-Lizenz von Meta')
-RESOLUTIONS = (1024, 512)  # Feinheit der Form: 1024 (Standard, ab 16 GB Grafikspeicher) bzw. 512 (schneller)
-# Die Schritte von trellis-cli („[4/7] shape SLAT flow …“) und ihr ungefährer Anteil an der Rechenzeit
+RESOLUTIONS = (1024, 512)  # Feinheit der Form: 1024 (ab 16 GB Grafikspeicher) bzw. 512 (schneller)
+# Schritte von trellis-cli und ihr ungefährer Anteil an der Rechenzeit
 STAGE_SHARE = {1: 0.03, 2: 0.02, 3: 0.12, 4: 0.38, 5: 0.08, 6: 0.30, 7: 0.07}
 _STAGE_RE = re.compile(r"^\s*\[(\d)/\d\]")
 _FLOW_RE = re.compile(r"\[flow\]\s+\[[#.]*\]\s*(\d+)/(\d+).*?(?:~(\d+)s left)?\s*$")
@@ -113,7 +107,7 @@ def describe(key: str) -> str:
 
 
 def missing_gb(key: str) -> float:
-    """Ungefähr noch herunterzuladen (GB), ohne Netz: Anteil der fehlenden Modelldateien, dazu das Programm."""
+    """Ungefähr noch herunterzuladen (GB), ohne Netz geschätzt."""
     files = model_files(key)
     gone = sum(1 for dest, _ in files if not dest.is_file())
     return VARIANTS[variant_key(key)]["gb"] * gone / len(files) + (0.0 if find_cli() else 0.5)
@@ -130,10 +124,8 @@ def compute_capability() -> tuple[int, int] | None:
 
 def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None, cc: tuple[int, int] | None,
           linux: bool = not plattform.WINDOWS, mac: bool = plattform.MAC) -> tuple[str, dict | None]:
-    """Passendes Paket eines Releases → (Art, Asset). CUDA nur, wenn der Treiber die CUDA-Version des Pakets kann und
-    die Karte zu den mitgebauten passt: „cuda“ (CUDA 13, ab Turing 7.5), „cuda12“ (CUDA 12.9, Pascal/Volta 6.0–7.0) –
-    sonst Vulkan (läuft auch auf NVIDIA). Programme gibt es nur für Windows und Linux auf x64 (nicht für macOS – auf
-    einem Intel-Mac wäre sonst die Linux-Fassung gewählt worden)."""
+    """Passendes Paket eines Releases → (Art, Asset): CUDA nur, wenn Treiber und Karte passen („cuda“ ab Turing,
+    „cuda12“ für Pascal/Volta), sonst Vulkan. Nur Windows und Linux auf x64."""
     if mac or platform.machine().lower() not in ("amd64", "x86_64", "x64"):
         return "", None
     ending = "linux-x64.tar.gz" if linux else "windows-x64.zip"
@@ -149,9 +141,8 @@ def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None, cc: tuple[in
 
 
 def plan(key: str = DEFAULT_VARIANT, update: bool = True) -> dict:
-    """Was fehlt (Netzwerk – im Thread aufrufen): program = [(name, url, größe, sha256)] des Programms (leer, wenn das
-    neueste schon da ist), weights = [(name, url, größe, ziel)] der fehlenden Modelldateien, size = alles zusammen.
-    update=False: eine vorhandene 3D-Engine nicht aktualisieren, nur Fehlendes laden."""
+    """Was fehlt (Netzwerk, im Thread): program, weights (fehlende Modelldateien), size. update=False: eine
+    vorhandene 3D-Engine nicht aktualisieren."""
     key = variant_key(key)
     weights = [(dest.name, url, downloads.head_size(url), dest) for dest, url in model_files(key)
                if not dest.is_file()]
@@ -194,8 +185,7 @@ def install(p: dict, progress, cancel):
 # ---------------------------------------------------------------- Erzeugen
 
 def parse_progress(line: str, state: dict) -> bool:
-    """Eine Zeile der Ausgabe von trellis-cli auswerten: state bekommt „stage“ (1–7), „step“/„steps“ der laufenden
-    Rechnung und „eta“ (Sekunden, soweit trellis-cli sie schätzt). True, wenn sich etwas geändert hat."""
+    """Zeile der Ausgabe von trellis-cli auswerten (stage 1–7, step/steps, eta). True, wenn sich etwas geändert hat."""
     m = _STAGE_RE.match(line)
     if m:
         state.update(stage=int(m.group(1)), step=0, steps=0, eta=None)
@@ -217,9 +207,8 @@ def fraction(state: dict) -> float:
 
 def generate(key: str, image: Path, out: Path, resolution: int, seed: int, stop: threading.Event,
              on_progress=None, log=None) -> Path:
-    """Bild (PNG) → 3D-Modell (GLB) in out. Blockiert (im Thread aufrufen); on_progress(state) bei jedem neuen Stand
-    (parse_progress), log(zeile) bekommt die ganze Ausgabe (Server-Log). stop bricht ab (Cancelled). Hilfsdateien
-    von trellis-cli landen neben out – am besten in einem eigenen leeren Ordner."""
+    """Bild (PNG) → 3D-Modell (GLB) in out. Blockiert; on_progress(state) je neuem Stand, log(zeile) bekommt die
+    Ausgabe, stop bricht ab. Hilfsdateien landen neben out – am besten ein eigener leerer Ordner."""
     exe = find_cli()
     key = variant_key(key)
     if not exe or not model_ready(key):

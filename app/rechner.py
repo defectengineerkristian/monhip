@@ -1,12 +1,7 @@
-"""Exakter Rechner (Werkzeug rechnen): Kleine Modelle verrechnen sich oft – hier rechnet Python, und zwar mit Brüchen
-statt Gleitkommazahlen (0.1 + 0.2 = 0.3, nicht 0.30000000000000004). Nur wo es nicht exakt geht (Wurzeln, Logarithmen,
-Winkel), wird gerundet und mit „≈“ gekennzeichnet.
-
-Sicher: Ausdrücke werden mit ast geparst und nur erlaubte Knoten ausgewertet – kein eval, keine Attribute, keine
-Importe. Riesenzahlen (10**10**10) werden vorher abgelehnt.
-
-Kann: + - * / // mod ** (auch ^), Prozent (19% = 0.19, „19% von 200“), Variablen über mehrere Zeilen, Vergleiche,
-kaufmännisches Runden, Statistik, Einheiten, Datumsrechnung, Zinsen und Kreditraten."""
+"""Exakter Rechner (Werkzeug rechnen): Python rechnet mit Brüchen statt Gleitkommazahlen (0.1 + 0.2 = 0.3); nur
+Wurzeln, Logarithmen und Winkel werden gerundet („≈“). Sicher: ast mit erlaubten Knoten, kein eval, Riesenzahlen
+werden abgelehnt. Kann Grundrechenarten, Prozent, Variablen, Vergleiche, Runden, Statistik, Einheiten, Datum,
+Zinsen und Kreditraten."""
 
 import ast
 import math
@@ -86,7 +81,7 @@ def _power(a, b):
         if a == 0 and b < 0:
             raise RechenError("Division durch 0.")
         return a ** int(b)
-    # 8 ** (2/3) = 4 exakt – nur bei kleinen Wurzelexponenten (wie wurzel), sonst prüft c ** n Riesenzahlen
+    # 8 ** (2/3) = 4 exakt – nur bei kleinen Wurzelexponenten (sonst prüft c ** n Riesenzahlen)
     if isinstance(b, Fraction) and isinstance(a, Fraction) and a >= 0 and b.denominator <= 1000:
         root = _exact_root(a, b.denominator)
         if root is not None:
@@ -126,15 +121,14 @@ def _group(digits: str, sep: str) -> str:
 
 
 def _digits(n: int) -> int:
-    """Stellenzahl ohne str() – Python wandelt sehr große Zahlen nicht mehr in Text um (Grenze 4300 Stellen)."""
+    """Stellenzahl ohne str() (Python wandelt sehr große Zahlen nicht mehr in Text um)."""
     n = abs(n)
     d = max(1, int(n.bit_length() * 0.30102999566398))
     return d + 1 if n >= 10 ** d else d
 
 
 def _approx_text(v: Fraction) -> tuple[str, str]:
-    """12 gültige Stellen, bei sehr großen bzw. kleinen Zahlen mit Zehnerpotenz – ohne float, also auch für
-    Riesenzahlen."""
+    """12 gültige Stellen, bei sehr großen bzw. kleinen Zahlen mit Zehnerpotenz – ohne float."""
     if v == 0:
         return "0", "0"
     sign, v = ("-" if v < 0 else ""), abs(v)
@@ -517,7 +511,7 @@ CONSTS = {"pi": math.pi, "e": math.e}
 # ---------------------------------------------------------------- Auswerten
 
 def _prepare(text: str) -> str:
-    """Schreibweisen von Menschen und Modellen in Python übersetzen: ^ → **, ×/· → *, „19% von 200“, 19% → (19/100)."""
+    """Schreibweisen in Python übersetzen: ^ → **, ×/· → *, „19% von 200“, 19% → (19/100)."""
     t = text.replace("×", "*").replace("·", "*").replace("÷", "/").replace("−", "-").replace("^", "**")
     t = re.sub(r"\bmod\b", "%", t)
     t = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*von\b", r"(\1/100)*", t)
@@ -620,7 +614,7 @@ def rechnen(ausdruck: str) -> str:
             result = ev.run(stmt.value, top=True)
         else:
             raise RechenError("Erlaubt sind nur Ausdrücke und Zuweisungen wie netto = 1200.")
-    # nur wenn umgeschrieben wurde (19% → (19/100) …), damit das Modell sieht, wie es verstanden wurde
+    # nur wenn umgeschrieben wurde – das Modell sieht, wie es verstanden wurde
     head = [f"Gerechnet als: {'; '.join(parts)}"] if prepared != text else []
     if isinstance(tree.body[-1], ast.Expr) or len(lines) > 1:
         lines.append(_line("Ergebnis:", result).replace("Ergebnis: = ", "Ergebnis: "))

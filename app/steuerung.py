@@ -1,10 +1,7 @@
-"""Programmfenster bedienen (Werkzeuge fenster_liste/fenster_bedienen): sichtbare Fenster auflisten, ein gewähltes
-nach vorn holen, Tasten, Text, Mausklicks und Mausrad per SendInput hineinschicken und ein Bild nur dieses Fensters
-aufnehmen. Alles über ctypes, nur Windows; läuft im Werkzeug-Thread (nie Tkinter aufrufen).
-
-Sicherheit: Monhip selbst, Konsolen/Terminals (würden die Rückfrage von run_command umgehen), Explorer/Desktop,
-Einstellungen, Task-Manager, Registry und Anmeldefenster sind gesperrt; Windows-Taste, Alt+Tab & Co. ebenso. Vor jeder
-Aktion muss ein Fenster dieses Programms vorn sein – klickt der Nutzer woandershin, bricht der Ablauf ab."""
+"""Programmfenster bedienen (fenster_liste/fenster_bedienen): Fenster auflisten, nach vorn holen, Tasten, Text,
+Klicks und Mausrad per SendInput schicken, Bild des Fensters aufnehmen – nur Windows, im Werkzeug-Thread.
+Gesperrt: Monhip, Konsolen, Explorer, Einstellungen, Task-Manager, Registry, Anmeldefenster, Windows-Taste und
+Alt+Tab. Vor jeder Aktion muss das Programm vorn sein."""
 
 import ctypes
 import os
@@ -17,11 +14,11 @@ from pathlib import Path
 from images import TEMP_DIR
 
 MAX_SIDE = 1280         # Bild höchstens so breit/hoch (verkleinert)
-SCALE = 1000            # Koordinaten der Aktionen: relativ zum Fensterbild, 0 bis SCALE (siehe to_screen in run)
+SCALE = 1000  # Koordinaten relativ zum Fensterbild, 0 bis SCALE
 MAX_ACTIONS = 40        # je Aufruf
 MAX_WAIT_MS = 30_000    # alle „warten“ und „halten“ eines Aufrufs zusammen
 MAX_TEXT = 2000         # Zeichen je „text“
-KEY_GAP = 0.012         # Pause zwischen Tastendrücken (manche Programme verschlucken sonst Zeichen)
+KEY_GAP = 0.012  # Pause zwischen Tastendrücken (sonst gehen Zeichen verloren)
 SETTLE = 0.35           # nach den Aktionen warten, bevor das Bild aufgenommen wird
 
 BLOCKED_EXE = {
@@ -150,7 +147,7 @@ def windows() -> list[dict]:
 
 
 def describe(win: dict) -> str:
-    """Ohne Größe in Pixeln: mit ihr rechnete das Modell Klickstellen über Pixel (ungenau) statt direkt relativ."""
+    """Ohne Größe in Pixeln – sonst rechnet das Modell Klickstellen über Pixel (ungenau)."""
     state = " · minimiert" if win["minimized"] else ""
     return f"„{win['title']}“ · {win['exe'] or '?'}{state} · id {win['hwnd']}"
 
@@ -394,8 +391,8 @@ def _foreground_pid() -> int:
 
 
 def activate(win: dict):
-    """Fenster nach vorn holen (wiederherstellen, falls minimiert). Windows erlaubt das nur dem Programm, das gerade
-    vorn ist – sonst über die Eingabe-Warteschlange des vorderen Fensters (AttachThreadInput)."""
+    """Fenster nach vorn holen (ggf. wiederherstellen); notfalls über AttachThreadInput, weil Windows das nur dem
+    vorderen Programm erlaubt."""
     hwnd = win["hwnd"]
     if not user32.IsWindow(hwnd):
         raise ControlError("Das Fenster gibt es nicht mehr – fenster_liste neu aufrufen.")
@@ -435,7 +432,7 @@ def _scale(w: int, h: int) -> float:
 
 
 def run(win: dict, steps: list[tuple], stop=None) -> int:
-    """Aktionen ausführen. Vor jeder: das Programm muss vorn sein, sonst Abbruch (Nutzer hat woandershin geklickt)."""
+    """Aktionen ausführen; vor jeder muss das Programm vorn sein."""
     done = 0
     with _DpiAware():
         activate(win)
@@ -448,8 +445,8 @@ def run(win: dict, steps: list[tuple], stop=None) -> int:
                                    f"– abgebrochen nach {done} von {len(steps)} Aktionen.")
 
         def to_screen(pt):
-            """[x, y] von 0 bis 1000 relativ zum Fensterbild → Bildschirmpixel. Relativ, weil Bildmodelle (Qwen-VL)
-            so trainiert sind: gemessen 2 px statt 134 px Abweichung gegenüber Pixelangaben im Bild."""
+            """[x, y] von 0 bis 1000 relativ zum Fensterbild → Bildschirmpixel (Bildmodelle treffen relativ viel
+            genauer)."""
             left, top, w, h = client_rect(win)
             x, y = pt
             if not (0 <= x <= SCALE and 0 <= y <= SCALE):
@@ -491,8 +488,7 @@ def run(win: dict, steps: list[tuple], stop=None) -> int:
 
 
 def capture(win: dict) -> tuple[Path, int, int]:
-    """Bild nur vom Innenbereich des Fensters (so, wie es auf dem Bildschirm zu sehen ist), höchstens MAX_SIDE
-    Pixel → (PNG, Breite, Höhe). Das Fenster muss vorn sein."""
+    """Bild des Innenbereichs, höchstens MAX_SIDE Pixel → (PNG, Breite, Höhe). Das Fenster muss vorn sein."""
     with _DpiAware():
         activate(win)
         time.sleep(SETTLE)

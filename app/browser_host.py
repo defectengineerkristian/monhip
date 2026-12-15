@@ -1,10 +1,7 @@
-"""Browser der Seitenleiste in einem eigenen Prozess (pywebview: unter Windows WebView2/Edge, unter Linux WebKitGTK).
-Monhip startet ihn mit browser.Host und spricht über JSON-Zeilen mit ihm: Befehle über stdin
-({"id": 1, "op": "open", "url": …}), Antworten ({"id": 1, "ok": true, "data": …}) und Ereignisse ({"event": "loaded",
-…}) über stdout. Aufruf: python browser_host.py <Speicherordner> <eingebettet 0|1> [Breite Höhe x y [Startseite]]
-
-Eigener Prozess, weil pywebview seine eigene Ereignisschleife im Hauptthread braucht – die hat in Monhip schon Tk.
-Anmeldungen und Cookies bleiben im Speicherordner (nicht im privaten Modus)."""
+"""Browser der Seitenleiste in eigenem Prozess (pywebview: WebView2 bzw. WebKitGTK) – pywebview braucht den
+Hauptthread, den in Monhip schon Tk hat. Spricht JSON-Zeilen: Befehle über stdin, Antworten und Ereignisse über
+stdout. Aufruf: python browser_host.py <Speicherordner> <eingebettet 0|1> [Breite Höhe x y [Startseite]].
+Anmeldungen und Cookies bleiben im Speicherordner."""
 
 import json
 import sys
@@ -14,8 +11,8 @@ import time
 import webview
 
 LOAD_TIMEOUT = 30   # Sekunden, die open/back/… höchstens auf das Laden der Seite warten
-CLICK_SETTLE = 2.5  # nach einem Klick so lange auf eine neue Seite warten (sonst gilt: Seite hat sich nur geändert)
-SETTLE_TIMEOUT = 15  # hat danach schon eine neue Seite begonnen, höchstens so lange, bis sie fertig ist
+CLICK_SETTLE = 2.5  # nach einem Klick so lange auf eine neue Seite warten
+SETTLE_TIMEOUT = 15  # hat dann eine neue Seite begonnen, höchstens so lange, bis sie fertig ist
 
 _out = threading.Lock()
 
@@ -26,8 +23,8 @@ def send(**msg):
         sys.stdout.flush()
 
 
-# Liest die Seite wie ein Mensch: sichtbarer Text, nummerierte Bedienelemente (Nummer als data-monhip-nr am Element,
-# damit klicken/eingeben genau das Gezählte treffen), Hinweise auf Passwortfeld und Captcha
+# Liest die Seite wie ein Mensch: sichtbarer Text, nummerierte Bedienelemente (data-monhip-nr, damit klicken und
+# eingeben genau das Gezählte treffen), Hinweise auf Passwortfeld und Captcha
 READ_JS = r"""
 (() => {
   const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
@@ -129,8 +126,7 @@ class Host:
         return self.win.evaluate_js(code)
 
     def settle(self, timeout: float = SETTLE_TIMEOUT) -> bool:
-        """Wartet, bis die Seite fertig geladen ist – für Klicks, nach denen die neue Seite länger als CLICK_SETTLE
-        braucht (bleibt alles beim Alten, ist sie sofort fertig)."""
+        """Wartet, bis die Seite fertig geladen ist (für Klicks, deren neue Seite länger als CLICK_SETTLE braucht)."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             try:
@@ -180,7 +176,7 @@ class Host:
         raise ValueError(f"unbekannter Befehl {op!r}")
 
     def control(self):
-        """Läuft in einem eigenen Thread (pywebview ruft ihn nach dem Start auf): Fenster melden, Befehle abarbeiten."""
+        """Eigener Thread (ruft pywebview nach dem Start auf): Fenster melden, Befehle abarbeiten."""
         hwnd = None
         if sys.platform == "win32":
             for _ in range(200):

@@ -1,9 +1,6 @@
-"""Dokumente als Text lesen – für Anhänge im Chat und das Agenten-Werkzeug read_file.
-
-read(pfad) -> Document. Unterstützt PDF, Word/Excel/PowerPoint (.docx/.xlsx/.pptx), OpenDocument
-(.odt/.ods/.odp), RTF sowie Text-, Code- und Datendateien aller Art (erkannt am Inhalt, nicht nur an der Endung).
-Neue Formate: Endung in KINDS eintragen und in read() einen Zweig ergänzen.
-"""
+"""Dokumente als Text lesen – für Anhänge im Chat und das Werkzeug read_file. read(pfad) → Document: PDF, Office
+(.docx/.xlsx/.pptx), OpenDocument, RTF sowie Text-, Code- und Datendateien (erkannt am Inhalt). Neue Formate:
+Endung in KINDS, Zweig in read()."""
 
 import re
 import xml.etree.ElementTree as ET
@@ -25,7 +22,7 @@ KINDS = {
     ".rtf": "RTF", ".html": "HTML", ".htm": "HTML", ".csv": "CSV", ".json": "JSON", ".md": "Markdown",
     ".txt": "Text", ".xml": "XML", ".log": "Log",
 }
-# Formate, die erst umgewandelt werden müssen (read_file des Agenten liest alles andere unverändert)
+# Formate, die erst umgewandelt werden müssen (read_file liest alles andere unverändert)
 CONVERTED = {".pdf", ".odt", ".ods", ".odp", ".rtf", *office.OFFICE_SUFFIXES}
 NOT_SUPPORTED = {
     ".doc": "das alte Word-Format (.doc) – bitte in Word als .docx speichern",
@@ -47,7 +44,7 @@ class Document:
     unit: str = "Seite"   # bzw. "Folie" (PowerPoint) oder "Blatt" (Excel)
     image: tuple[int, int] | None = None  # Bilder (images.read): Breite, Höhe – dann ohne Text
     thumb: Path | None = None             # Bilder: Vorschaubild (PNG) für die Anzeige
-    share_only: bool = False              # Teamwork: nicht lesbar (z. B. Programm) – wird nur zum Herunterladen geteilt
+    share_only: bool = False  # Teamwork: nicht lesbar – wird nur zum Herunterladen geteilt
 
     @property
     def name(self) -> str:
@@ -162,7 +159,7 @@ def _rtf_text(rtf: str) -> str:
     rtf = re.sub(r"\{\\(fonttbl|colortbl|stylesheet|info)[^{}]*(\{[^{}]*\}[^{}]*)*\}", "", rtf)
     rtf = re.sub(r"\\(par|line)\b ?", "\n", rtf)
     rtf = re.sub(r"\\tab\b ?", "\t", rtf)
-    # \uN = Unicode-Zeichen, danach folgt ein Ersatzzeichen für alte Programme, das übersprungen wird
+    # \uN = Unicode-Zeichen; das folgende Ersatzzeichen für alte Programme wird übersprungen
     rtf = re.sub(r"\\u(-?\d+) ?(?:\\'[0-9a-fA-F]{2}|\?)?", lambda m: chr(int(m.group(1)) % 65536), rtf)
     rtf = re.sub(r"\\'([0-9a-fA-F]{2})", lambda m: bytes([int(m.group(1), 16)]).decode("cp1252", "replace"), rtf)
     rtf = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", rtf)

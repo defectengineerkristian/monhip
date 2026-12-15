@@ -1,17 +1,10 @@
-"""Rechenstand langer Chats auf der Platte: Ein Chat lässt sich nach einem Neustart oder Modellwechsel fortsetzen,
-ohne dass das Modell den ganzen Verlauf neu einlesen muss.
+"""Rechenstand langer Chats auf der Platte: Nach Neustart oder Modellwechsel geht ein Chat weiter, ohne dass das
+Modell den Verlauf neu einliest (llama-server --slot-save-path, /slots/0?action=save|restore, samt der „context
+checkpoints“ hybrider Modelle).
 
-llama-server legt den Stand eines Platzes (Slot) mit --slot-save-path als Datei ab (POST /slots/0?action=save) und
-lädt ihn wieder (action=restore) – samt der Zwischenstände („context checkpoints“), die Modelle mit gemischter
-Aufmerksamkeit (z. B. Qwen3.6-35B-A3B) brauchen. Gemessen mit Qwen3.6-35B-A3B und einem Chat mit 19 600 Tokens:
-Folgefrage nach einem Neustart 47 s ohne, 7 s mit wiederhergestelltem Stand; Speichern 0,5 s, Laden 0,4 s, Datei
-635 MB.
-
-Der Chat im Hauptfenster läuft deshalb fest auf Platz SLOT (Anfrage-Parameter "id_slot"). Gespeichert wird beim
-Verlassen eines langen Chats (anderer Chat, Modell entladen oder wechseln, Programm beenden), wiederhergestellt beim
-Öffnen bzw. nach dem Laden des Modells – nur mit demselben Modell und Kontext. Je Chat <id>.bin (schreibt der Server)
-und <id>.json (womit gespeichert). Zusammen höchstens MAX_BYTES; die ältesten Stände fallen zuerst weg.
-Alles hier blockiert (Netz, Platte) – im Hintergrund aufrufen."""
+Der Chat im Hauptfenster läuft fest auf Platz SLOT. Gespeichert wird beim Verlassen eines langen Chats, geladen beim
+Öffnen bzw. nach dem Modellladen – nur bei gleichem Modell und Kontext. Je Chat <id>.bin und <id>.json, zusammen
+höchstens MAX_BYTES (älteste fallen weg). Alles hier blockiert – im Hintergrund aufrufen."""
 
 import json
 import re
@@ -51,9 +44,8 @@ def _slot_action(base_url: str, auth_headers: dict, action: str, chat_id: str, t
 
 
 def save(server, chat_id: str, tokens: int) -> int:
-    """Stand von Platz SLOT als Rechenstand des Chats speichern, wenn er lang genug ist. tokens: so lang ist der Chat
-    laut Anzeige – hält der Platz deutlich weniger (z. B. inzwischen eine andere Anfrage), wird nichts behalten.
-    → gespeicherte Tokens (0 = nichts gespeichert)."""
+    """Stand von Platz SLOT als Rechenstand des Chats speichern, wenn er lang genug ist; hält der Platz deutlich weniger
+    als tokens, wird nichts behalten. → gespeicherte Tokens (0 = nichts)."""
     import backend
     if not _ID.match(chat_id or "") or tokens < MIN_TOKENS or not server.is_running() or not server.last:
         return 0
@@ -75,8 +67,8 @@ def save(server, chat_id: str, tokens: int) -> int:
 
 
 def restore(server, chat_id: str) -> int:
-    """Gespeicherten Stand des Chats auf Platz SLOT laden – nur, wenn er zum laufenden Modell passt.
-    → wiederhergestellte Tokens (0 = keiner da, passt nicht oder Fehler; ein unlesbarer Stand wird gelöscht)."""
+    """Gespeicherten Stand des Chats auf Platz SLOT laden, wenn er zum laufenden Modell passt. → wiederhergestellte
+    Tokens (0 = keiner, passt nicht oder Fehler; ein unlesbarer Stand wird gelöscht)."""
     import backend
     if not _ID.match(chat_id or "") or not server.is_running() or not server.last:
         return 0
@@ -89,7 +81,7 @@ def restore(server, chat_id: str) -> int:
         erase(chat_id)
         return 0
     if {k: info.get(k) for k in signature(server.last)} != signature(server.last):
-        return 0  # anderes Modell oder anderer Kontext – bleibt liegen, falls es wieder geladen wird
+        return 0  # anderes Modell oder anderer Kontext – bleibt liegen
     try:
         res = _slot_action(server.base_url, backend._auth(), "restore", chat_id)
     except urllib.error.HTTPError:

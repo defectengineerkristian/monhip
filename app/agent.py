@@ -1,8 +1,6 @@
 """Agenten-Modus: Werkzeuge, mit denen das Modell auf dem PC (in freigegebenen Ordnern) und im Internet arbeitet.
-
-Neues Werkzeug: Methode `tool_<name>`, Schema in einer der *_TOOLS-Gruppen, Anzeigename in LABELS.
-Bilder fürs Modell: Pfad in self._images – run_conversation hängt sie als "_image_files" an die Antwort.
-"""
+Neues Werkzeug: Methode `tool_<name>`, Schema in einer *_TOOLS-Gruppe, Anzeigename in LABELS. Bilder fürs Modell:
+Pfad in self._images (run_conversation hängt sie als "_image_files" an)."""
 
 from i18n import tr
 
@@ -46,7 +44,7 @@ import web
 from backend import STOP_POLL, ContextFull, _end_with_app, chat_turn
 
 MAX_OUTPUT = 20_000
-SHARE_MAX = 100 * 1024 * 1024          # Teamwork: je Datei in den Chat bzw. in den Projektordner (wie room.MAX_FILE)
+SHARE_MAX = 100 * 1024 * 1024  # Teamwork: je Datei in den Chat bzw. Projektordner (wie room.MAX_FILE)
 DOWNLOAD_MAX = 500 * 1024 * 1024       # projekt_download: so viel auf einmal
 READ_LINES, READ_CHARS = 400, 12_000   # read_file: höchstens so viel je Aufruf (weiter mit start_line)
 KEEP_HEAD = 800                        # ältere Werkzeug-Ergebnisse: so viel vom Anfang bleibt (compact)
@@ -317,14 +315,14 @@ EXPERT_START_TOOLS = [
                                                                      "achten soll, z. B. 'Kündigungsfristen'"}),
 ]
 NOTES_MAX = 3000
-NOTES_TOOLS = [  # Teamwork: Arbeitsstand der eigenen KI (liegt nur auf dem Rechner ihres Besitzers)
+NOTES_TOOLS = [  # Teamwork: Arbeitsstand der eigenen KI (nur auf dem Rechner ihres Besitzers)
     _tool("arbeitsstand_speichern", "Speichert deinen Arbeitsstand in diesem Raum (ersetzt den bisherigen; du siehst "
           "ihn bei jeder Antwort wieder): was erledigt ist, was als Nächstes kommt, offene Fragen, wichtige "
           "Entscheidungen. Knapp in Stichpunkten.",
           inhalt={"type": "string", "description": f"Der vollständige neue Arbeitsstand (höchstens {NOTES_MAX} Zeichen)"}),
 ]
 TASK_NR = {"type": "integer", "description": "Nummer der Aufgabe, z. B. 3 für #3"}
-ROOM_TOOLS = [  # Teamwork: Zusammenarbeit der KIs (gemeinsame Aufgabenliste, Teamstand, Rückfragen)
+ROOM_TOOLS = [  # Teamwork: Aufgabenliste, Teamstand, Rückfragen
     _tool("aufgabe_anlegen", "Legt eine Aufgabe in der gemeinsamen Aufgabenliste des Raums an (alle sehen sie). Mit "
           "fuer gleich jemandem zuweisen, sonst ist sie offen.", optional=("fuer",),
           text={"type": "string", "description": "Die Aufgabe, kurz und eindeutig (höchstens 300 Zeichen)"},
@@ -371,7 +369,7 @@ VIDEO_TOOLS = [  # Teamwork: kurzes Video mit dem Videomodell des eigenen Rechne
           bild={"type": "string", "description": "Optional: Dateiname eines im Gruppenchat geteilten Bildes wie in "
                 "„[Bild geteilt: …]“ – das Video beginnt mit diesem Bild"}),
 ]
-REMOTE_TOOLS = [  # Fernarbeit (rechenstation.py): Ergebnis an den PC, der die Aufträge gibt
+REMOTE_TOOLS = [  # Fernarbeit: Ergebnis an den PC, der die Aufträge gibt
     _tool("datei_senden", "Schickt eine Datei von diesem Rechner (aus einem freigegebenen Ordner) an den PC, von dem "
           "aus du gerade Aufträge bekommst – dort kann dein Nutzer sie öffnen. Er bestätigt jede Datei.", path=PATH),
 ]
@@ -381,8 +379,7 @@ SHARE_TOOLS = [  # Teamwork: Datei in den Chat
           "Vorschau. Dein Besitzer bestätigt jede Datei.", path=PATH),
 ]
 CALC_TOOLS = [  # immer: kleine Modelle verrechnen sich oft
-    # Beschreibungen knapp (kosten bei jedem Schritt Kontext); rechnen nennt nur die wichtigsten Funktionen – ein
-    # falscher Name liefert die ganze Liste
+    # Beschreibungen knapp (kosten bei jedem Schritt Kontext); ein falscher Funktionsname liefert die ganze Liste
     _tool("rechnen", "Rechnet exakt – für JEDE Rechnung, nie im Kopf. Dezimalpunkt (1.5), mehrere Zeilen mit "
           "Variablen, + - * / // mod ^, 19% = 0.19, '19% von 200'. Funktionen u. a.: runden/abrunden/aufrunden(x, 2), "
           "wurzel, ln, log(x, b), sin/cos/tan (rad(30)), summe, mittelwert, median, stdabw, prozent_von(p, wert), "
@@ -441,7 +438,7 @@ PROCESS_TOOLS = [  # mit Befehlen: Programme, die weiterlaufen sollen
     _tool("prozess_stoppen", "Beendet einen Hintergrund-Prozess samt allen Unterprozessen.", nr={"type": "integer"}),
 ]
 ORGANIZE_TOOLS = [  # mit Dateizugriff, Gruppe „organize“: aufräumen, Speicher
-    # Beschreibung bewusst ungekürzt: knapper legte das Modell jeden Zielordner erst einzeln an (6 von 6 Läufen)
+    # Beschreibung bewusst ausführlich: knapper legte das Modell jeden Zielordner erst einzeln an
     _tool("dateien_ordnen", "Verschiebt bzw. benennt viele Dateien und Ordner auf einmal um: Der Nutzer bestätigt "
           "den ganzen Plan in einem Dialog, rückgängig mit checkpoint_zurueck. Fehlende Zielordner legt es selbst an. "
           "Erst mit list_directory ansehen, dann den vollständigen Plan schicken.", optional=("ordner",),
@@ -475,7 +472,7 @@ MEDIA_TOOLS = [  # mit Dateizugriff, Gruppe „media“: PDFs und Bilder bearbei
           drehen={"type": "integer", "description": "90, 180 oder 270 (im Uhrzeigersinn)"}),
 ]
 
-AUDIOBOOK_TOOLS = [  # Chat mit Dateizugriff, Gruppe „media“: Hörbuch aus einer PDF (hoerbuchtext.py, hoerbuch.py)
+AUDIOBOOK_TOOLS = [  # Chat mit Dateizugriff, Gruppe „media“: Hörbuch aus einer PDF
     _tool("hoerbuch_erstellen", "Macht aus einer PDF ein Hörbuch – eine MP3 je Kapitel, mit einer natürlichen Stimme "
           "auf diesem Rechner. Seitenzahlen, Kopf- und Fußzeilen, Inhaltsverzeichnis, Fußnoten, Bildunterschriften "
           "und Literaturverzeichnis werden weggelassen. Vor dem Erzeugen fragt Monhip den Nutzer selbst (Kapitel, "
@@ -491,7 +488,7 @@ AUDIOBOOK_TOOLS = [  # Chat mit Dateizugriff, Gruppe „media“: Hörbuch aus e
                     "nur wenn der Nutzer ausdrücklich erst eine Übersicht will; sonst weglassen"}),
 ]
 
-NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen, nur lesend (netzwerk.py)
+NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen (nur lesend)
     _tool("netzwerk_ansehen", "Zeigt das Netzwerk – nur lesend, ändert nichts und sieht keine Inhalte. dieser_pc: "
           "welche Programme dieses PCs gerade mit welchen Servern verbunden sind und die Datenmenge seit dem Start; "
           "heimnetz: welche Geräte im Heimnetz erreichbar sind (Name, IP, Router); internet: Leitung, Höchst- und "
@@ -500,11 +497,9 @@ NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen, nur le
                    "description": "Standard: dieser_pc"}),
 ]
 
-# Teamwork-Erlaubnis „Strikt“ (Agent(ask_every=True)): vor jedem Werkzeug fragen – außer bei reiner Koordination im
-# Raum und Rechnen (berühren weder den Rechner noch das Internet) und bei Werkzeugen, die selbst in jedem Fall fragen,
-# bevor sie etwas lesen, ändern, ausführen oder verschicken (dort bleibt ihre genauere Vorschau). In CONFIRMS_ITSELF nur
-# eintragen, was vorher höchstens Pfade prüft – nicht edit_file/pdf_bearbeiten (lesen den Inhalt vor der Rückfrage) und
-# nicht projekt_download (fragt vorher den Gastgeber nach der Dateiliste).
+# Teamwork „Strikt“ (ask_every): vor jedem Werkzeug fragen – außer bei Koordination im Raum, Rechnen und Werkzeugen,
+# die selbst immer vorher fragen. In CONFIRMS_ITSELF nur, was vor der Rückfrage höchstens Pfade prüft (nicht
+# edit_file/pdf_bearbeiten, nicht projekt_download).
 QUIET_TOOLS = frozenset({"rechnen", "plan_setzen", "arbeitsstand_speichern", "aufgabe_anlegen", "aufgabe_uebernehmen",
                          "aufgabe_erledigt", "aufgaben_liste", "status_setzen", "ki_fragen"})
 CONFIRMS_ITSELF = frozenset({
@@ -514,8 +509,8 @@ CONFIRMS_ITSELF = frozenset({
     "checkpoint_zurueck", "prozess_starten", "download_file", "clipboard_read", "clipboard_write",
     "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "video_erzeugen", "hoerbuch_erstellen", "datei_senden"})
 
-# Werkzeuggruppen, die man in den Einstellungen abschalten kann (jede kostet bei jeder Anfrage Kontext) – nur zusammen
-# mit ihrer Voraussetzung (Dateien, Befehle, Internet) aktiv; Agent(groups={name: False}) schaltet ab, Standard an
+# Abschaltbare Werkzeuggruppen (jede kostet Kontext) – nur mit ihrer Voraussetzung aktiv; Agent(groups={name: False})
+# schaltet ab
 TOOL_GROUPS = ("calc", "checkpoints", "plan", "office", "organize", "media", "processes", "download", "clipboard",
                "network")
 
@@ -663,16 +658,15 @@ SCREEN_PROMPT = (
     "Mit take_screenshot siehst du den Bildschirm des Nutzers. Bittet er dich, etwas auf seinem Bildschirm "
     "anzusehen (z. B. eine Fehlermeldung), rufe es direkt auf – das Programm holt seine Zustimmung selbst ein.")
 
-# Teamwork: dort gibt es beides nie (andere im Raum könnten sonst den Bildschirm ansehen oder den Rechner bedienen)
+# Teamwork: nie – andere im Raum könnten sonst den Bildschirm sehen oder den Rechner bedienen
 ROOM_SCREEN_PROMPT = (
     "Bildschirmfotos und Programme bedienen (Tastatur/Maus) gibt es im Teamwork nicht, nur im normalen Chat von "
     "Monhip. Bittet dich jemand darum, sag das kurz.")
 
 
 def off_hint(screenshots: bool, control: bool, vision: bool, can_control: bool = plattform.CAN_CONTROL) -> str:
-    """Hinweis fürs Modell, was davon ausgeschaltet ist und wo man es einschaltet – sonst antwortet es auf „Mach ein
-    Bildschirmfoto“ nur, es könne das nicht, und niemand findet das Häkchen. Ändert sich nur mit den Einstellungen
-    (Prompt-Zwischenspeicher). Ohne Programme bedienen (Linux) ist davon keine Rede – dafür gibt es kein Häkchen."""
+    """Hinweis fürs Modell, was davon aus ist und wo man es einschaltet (sonst sagt es nur, es könne das nicht). Ändert
+    sich nur mit den Einstellungen."""
     control = control or not can_control  # nicht vorhanden = nicht „ausgeschaltet“
     off = [name for name, on in (("Bildschirmfotos (den Bildschirm ansehen)", screenshots and vision),
                                  ("Programme bedienen (Fenster per Tastatur und Maus steuern)",
@@ -751,10 +745,8 @@ NOTICE = "Windows-Benachrichtigung" if plattform.WINDOWS else "Benachrichtigung 
 
 @functools.cache
 def shell_hints() -> str:
-    """Stolpersteine von PowerShell 5.1 – mit echtem Modell gesehen: && (gibt es dort nicht), python (unter Windows
-    oft nur der Platzhalter, der zum Microsoft Store schickt) und curl (Alias für Invoke-WebRequest, andere Optionen).
-    Jeder davon kostete einen Fehlversuch. Unter Linux: sudo (wartet auf ein Passwort, das niemand eingeben kann)
-    und python (heißt dort oft nur python3)."""
+    """Stolpersteine von PowerShell 5.1: && fehlt, python ist oft nur der Store-Platzhalter, curl ist
+    Invoke-WebRequest. Linux: sudo wartet auf ein Passwort, python heißt oft python3."""
     if not plattform.WINDOWS:
         hints = ["sudo geht nicht (niemand kann das Passwort eingeben) – fehlt ein Paket, sag dem Nutzer, welches er "
                  "installieren soll"]
@@ -763,7 +755,7 @@ def shell_hints() -> str:
         return ". ".join(hints) + "."
     hints = ["Mehrere Befehle trennst du mit ; – && und || gibt es in PowerShell 5.1 nicht (nur bei Erfolg weiter: "
              "erster; if ($?) { zweiter })"]
-    if shutil.which("py"):  # der Python-Launcher läuft immer; python dagegen ist evtl. nur der Store-Platzhalter
+    if shutil.which("py"):  # der Python-Launcher läuft immer; python evtl. nur der Store-Platzhalter
         hints.append("Python startest du mit py statt python (z. B. py -m unittest, py skript.py)")
     hints.append("curl ist dort ein Alias für Invoke-WebRequest: Webseiten mit Invoke-WebRequest -UseBasicParsing "
                  "<URL> abrufen" + (" oder curl.exe verwenden" if shutil.which("curl.exe") else ""))
@@ -774,16 +766,14 @@ WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"
 
 
 def date_line(note: str = "") -> str:
-    """Datum für den System-Prompt – bewusst ohne Uhrzeit: llama.cpp rechnet nur ab der ersten geänderten Stelle neu,
-    und mit der Uhrzeit (Minute) im Anfang las es bei jeder Nachricht die ganze Unterhaltung neu ein (gemessen:
-    8 700 Tokens → 5,6 statt 0,2 s mit Qwen3.6-35B Q4). Die Uhrzeit steht fest an jeder Nachricht (time_label)."""
+    """Datum für den System-Prompt, bewusst ohne Uhrzeit – sonst läse llama.cpp bei jeder Nachricht die ganze
+    Unterhaltung neu ein. Die Uhrzeit steht an jeder Nachricht (time_label)."""
     now = datetime.now()
     return f"Heutiges Datum: {WEEKDAYS[now.weekday()]}, {now:%d.%m.%Y}" + (f" ({note})" if note else "") + "."
 
 
 def time_label(when: datetime) -> str:
-    """„18:42 Uhr“, von einem anderen Tag mit Datum – fest je Nachricht (ändert sich nur beim Tageswechsel, und dann
-    ändert sich ohnehin das Datum im System-Prompt)."""
+    """„18:42 Uhr“, von einem anderen Tag mit Datum – fest je Nachricht."""
     return f"{when:%H:%M} Uhr" if when.date() == datetime.now().date() else f"{when:%d.%m.%Y, %H:%M} Uhr"
 
 
@@ -795,12 +785,12 @@ def _size(n: int) -> str:
     return ""
 
 
-TEXT_FILE_MAX = 100 * 1024 * 1024  # read_file/edit_file: größere Dateien nicht als Ganzes in den Speicher laden
+TEXT_FILE_MAX = 100 * 1024 * 1024  # read_file/edit_file: größere Dateien nicht ganz in den Speicher laden
 
 
 def _read_text_file(p: Path) -> str:
     size = p.stat().st_size
-    if size > TEXT_FILE_MAX:  # als Text würde daraus ein Vielfaches im Speicher (bis zum Absturz von Monhip)
+    if size > TEXT_FILE_MAX:  # als Text würde daraus ein Vielfaches im Speicher
         raise ToolError(f"{p.name} ist zu groß, um sie als Text zu lesen ({_size(size)}, höchstens "
                         f"{_size(TEXT_FILE_MAX)}) – Stellen darin bitte gezielt mit einem Befehl suchen "
                         "(z. B. Select-String bzw. grep) oder nur den Anfang bzw. das Ende ansehen.")
@@ -831,8 +821,7 @@ def _process_output(r: subprocess.CompletedProcess) -> str:
 
 
 def _numbered(text: str, start_line=1, end_line=None) -> str:
-    """Ausschnitt mit Zeilennummern (höchstens READ_LINES Zeilen bzw. READ_CHARS Zeichen) und Hinweis, wie es
-    weitergeht – so kann das Modell auch lange Dateien vollständig lesen."""
+    """Ausschnitt mit Zeilennummern (höchstens READ_LINES bzw. READ_CHARS) und Hinweis, wie es weitergeht."""
     lines = text.splitlines()
     total = len(lines)
     if not total:
@@ -897,10 +886,9 @@ def _is_dir(entry: os.DirEntry) -> bool:
 
 
 def list_directory(root: Path, depth=1, title: str | None = None) -> str:
-    """Dateien (mit Größe) und Unterordner, höchstens 500 Zeilen. title: erste Zeile (Standard: der Pfad).
-    Mit os.scandir: Ordner/Datei steht schon im Verzeichniseintrag (unter Windows auch die Größe) – statt zwei bis
-    drei Abfragen je Eintrag. Verknüpfungen auf Ordner werden gezeigt, aber nicht betreten (sie können aus dem
-    freigegebenen Ordner hinausführen – beim Projektordner im Teamwork sähen Gäste sonst Namen beim Gastgeber)."""
+    """Dateien (mit Größe) und Unterordner, höchstens 500 Zeilen; title: erste Zeile. Über os.scandir; Verknüpfungen
+    auf
+    Ordner werden gezeigt, aber nicht betreten (sie könnten aus der Freigabe hinausführen)."""
     depth = max(1, min(int(depth or 1), 4))
     lines = [title or str(root)]
 
@@ -932,9 +920,8 @@ def list_directory(root: Path, depth=1, title: str | None = None) -> str:
 
 
 def _walk_files(base: Path):
-    """(Verzeichniseintrag, Pfad relativ zu base mit „/“) aller Dateien unter base – in derselben Reihenfolge wie
-    os.walk, ohne SKIP_DIRS und ohne Verknüpfungen auf Ordner zu betreten. Direkt mit os.scandir: kein Path-Objekt und
-    kein relative_to je Datei, und die Dateiart kommt aus dem Verzeichniseintrag."""
+    """(Verzeichniseintrag, relativer Pfad mit „/“) aller Dateien unter base – wie os.walk, ohne SKIP_DIRS und ohne
+    Verknüpfungen auf Ordner zu betreten."""
     stack = [(str(base), "")]
     while stack:
         folder, prefix = stack.pop()
@@ -994,8 +981,8 @@ def search_files(base: Path, pattern="*", text="", title: str | None = None) -> 
 
 
 def match_edit(text: str, old_text: str, new_text: str) -> tuple[str, str]:
-    """Stelle für edit_file: (old, new) so, dass old genau einmal in text vorkommt – abgeschriebene Zeilennummern
-    aus read_file werden entfernt, Windows-Zeilenenden angeglichen. Sonst ToolError mit Hinweis fürs Modell."""
+    """Stelle für edit_file: (old, new), sodass old genau einmal vorkommt – abgeschriebene Zeilennummern weg,
+    Zeilenenden angeglichen; sonst ToolError mit Hinweis."""
     if not old_text:
         raise ValueError("old_text darf nicht leer sein.")
     count = text.count(old_text)
@@ -1027,38 +1014,35 @@ class Agent:
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
                  audiobook: bool = False, network: bool = False, send_file=None, videos: str = ""):
         self.confirm = confirm              # confirm(titel, text) -> "yes" | "no" | "all", blockiert bis Antwort
-        # Werkzeuggruppen (TOOL_GROUPS) – abgeschaltete stehen weder in den Werkzeugen noch im System-Prompt
+        # abgeschaltete Werkzeuggruppen stehen weder in den Werkzeugen noch im System-Prompt
         self.groups = {g: bool((groups or {}).get(g, True)) for g in TOOL_GROUPS}
-        # Teamwork-Erlaubnis: always_ask=False („Alles erlauben“) – auch _ask_always fragt nicht mehr;
-        # ask_every=True („Strikt“) – vor jeder Aktion fragen, auch vor Lesen und Websuche (_ask_every)
+        # Teamwork-Erlaubnis: always_ask=False („Alles erlauben“) fragt auch in _ask_always nicht; ask_every=True
+        # („Strikt“) fragt vor jeder Aktion
         self.always_ask, self.ask_every = always_ask, ask_every
         self._granted = False               # diese Aktion ist schon über _ask_every erlaubt
-        # Teamwork: gemeinsamer Projektordner beim Gastgeber – team(aktion, **argumente) -> dict (RoomClient.project),
-        # team_info: {"name", "host", "local" (Pfad nur beim Gastgeber selbst, sonst None)}
+        # Teamwork: Projektordner beim Gastgeber – team(aktion, **argumente) → dict; team_info: {"name", "host",
+        # "local"}
         self.team, self.team_info = team, team_info or {}
         self.team_local = Path(self.team_info["local"]).resolve() if team and self.team_info.get("local") else None
-        # Teamwork: share(pfad) -> {"name", …} schickt eine Datei in den Chat; setzt RoomMode._ai_worker, sobald die
-        # Antwort im Raum angelegt ist (datei_teilen gibt es nur mit Dateizugriff)
+        # Teamwork: share(pfad) schickt eine Datei in den Chat (datei_teilen nur mit Dateizugriff)
         self.share = None
         self.shared = 0
         self.send_file = send_file  # Fernarbeit: send_file(pfad) → Name beim PC (datei_senden)
-        # Teamwork: images = Name des Bildmodells (dann gibt es bild_erzeugen/bild_bearbeiten); image_fn(art, text,
-        # anzahl, format, bild) -> Meldung erzeugt bzw. bearbeitet und teilt – setzt RoomMode._ai_worker
+        # Teamwork: images = Name des Bildmodells; image_fn(art, text, anzahl, format, bild) erzeugt bzw. bearbeitet
+        # und
+        # teilt
         self.images = images
         self.image_fn = None
-        # Teamwork: videos = Name des Videomodells (dann gibt es video_erzeugen); video_fn(text, sekunden, format, bild)
-        # -> Meldung erzeugt und teilt das Video – setzt RoomMode._ai_worker
+        # Teamwork: videos = Name des Videomodells; video_fn(text, sekunden, format, bild) erzeugt und teilt
         self.videos = videos
         self.video_fn = None
-        # Chat: audiobook → Werkzeug hoerbuch_erstellen; audiobook_fn(pdf, kapitel, seiten, ziel, vorschau, ok) ->
-        # Meldung (Modellwechsel und Erzeugen, monhip._audiobook_job) – setzt monhip._launch_turn
+        # Chat: audiobook_fn(pdf, kapitel, seiten, ziel, vorschau, ok) für hoerbuch_erstellen
         self.audiobook_fn = None
-        # Experten-Modus: expert = experte.Library des Chats (lesend); expert_start(ordner, schwerpunkt) -> Meldung
-        # macht den Chat zum Experten-Chat (nur ohne expert und mit Dateizugriff)
+        # Experten-Modus: expert = experte.Library des Chats; expert_start(ordner, schwerpunkt) macht ihn zum
+        # Experten-Chat
         self.expert, self.expert_start = expert, expert_start
         self.notes = notes                  # Teamwork: notes(text) -> Meldung speichert den Arbeitsstand der KI
-        # Teamwork: room.task(op, **args), room.task_list(), room.status(text), room.ask(ki, frage) -> Meldung
-        # (roomui._RoomTools – Aufgabenliste, Teamstand, Rückfragen an andere KIs)
+        # Teamwork: room.task, room.task_list, room.status, room.ask (Aufgabenliste, Teamstand, Rückfragen)
         self.room = room
         self.files = files
         self.commands = commands
@@ -1066,14 +1050,13 @@ class Agent:
         self.memory = memory
         self.reminders = reminders
         self.git = bool(git and files)      # Git & GitHub: Repositories liegen in den freigegebenen Ordnern
-        # alter Stand vor jeder Änderung an Dateien – ein Checkpoint je Antwort (der Agent lebt eine Antwort lang)
+        # alter Stand vor jeder Dateiänderung – ein Checkpoint je Antwort
         self.checkpoint = checkpoints.Checkpoint() if files else None
         self._restored: set[int] = set()    # in dieser Antwort schon wiederhergestellte Checkpoints
         self.vision = vision               # Modell versteht Bilder → view_image (mit Dateizugriff)
         self.screenshot = screenshot if vision else None  # screenshot() -> (Pfad, Breite, Höhe), blockiert
         self.browser = browser if web_access else None  # browserpanel.BrowserTools: Browser in der Seitenleiste
-        # browser_only (Einstellung) oder Browser gerade offen: das Web nur über ihn (der Nutzer sieht mit) – ohne
-        # web_search/fetch_url im Hintergrund
+        # browser_only oder Browser offen: das Web nur über ihn (der Nutzer sieht mit)
         self.browser_only = bool(self.browser) and (browser_only or bool(getattr(self.browser, "is_open",
                                                                                   lambda: False)()))
         self.control = bool(control and vision)  # Programmfenster bedienen (steuerung.py) – sieht das Ergebnis im Bild
@@ -1204,15 +1187,16 @@ class Agent:
                               + ", ".join(str(r) for r in self.roots))
 
     def _sichern(self, *paths: Path):
-        """Alten Stand für den Checkpoint dieser Antwort sichern – nach der Bestätigung, vor der Änderung. Fehlende
-        Ordner darüber gleich mit (mkdir(parents=True) legt sie an, sonst blieben sie beim Zurücksetzen leer liegen)."""
+        """Alten Stand für den Checkpoint sichern – nach der Bestätigung, vor der Änderung; fehlende Ordner darüber
+        gleich
+        mit."""
         if self.checkpoint:
             for p in paths:
                 self._neue_ordner(Path(p).parent)
                 self.checkpoint.save(p)
 
     def _neue_ordner(self, folder: Path):
-        """Den obersten noch fehlenden Ordner über folder für den Checkpoint vermerken (er wird gleich angelegt)."""
+        """Obersten noch fehlenden Ordner über folder für den Checkpoint vermerken."""
         top = None
         while not folder.exists() and folder.parent != folder:
             top, folder = folder, folder.parent
@@ -1220,8 +1204,7 @@ class Agent:
             self._sichern(top)
 
     def _confirm(self, title: str, text: str) -> str:
-        """Rückfrage – nach „Stopp“ gilt alles als abgelehnt (ein gestopptes Werkzeug läuft evtl. noch im
-        Hintergrund weiter und dürfte sonst danach noch etwas ändern)."""
+        """Rückfrage – nach „Stopp“ gilt alles als abgelehnt (ein gestopptes Werkzeug läuft evtl. noch weiter)."""
         if self.stop is not None and self.stop.is_set():
             return "no"
         answer = self.confirm(title, text)
@@ -1236,7 +1219,7 @@ class Agent:
         return answer in ("yes", "all")
 
     def _ask_every(self, name: str, raw_args: str) -> bool | None:
-        """Erlaubnis „Strikt“: vor jeder Aktion fragen (siehe QUIET_TOOLS/CONFIRMS_ITSELF). None = nicht gefragt."""
+        """„Strikt“: vor jeder Aktion fragen (siehe QUIET_TOOLS/CONFIRMS_ITSELF). None = nicht gefragt."""
         if (not self.ask_every or self.allow_all or name in QUIET_TOOLS
                 or (name in CONFIRMS_ITSELF and self.confirm_actions and self.always_ask)):
             return None
@@ -1524,9 +1507,9 @@ class Agent:
         return _process_output(self._run(_shell(command), d, timeout))
 
     def _run(self, argv: list[str], cwd: Path, timeout: float, env: dict | None = None) -> subprocess.CompletedProcess:
-        """Wie subprocess.run mit capture_output, aber „Stopp“ beendet den Prozess samt Unterprozessen sofort (sonst
-        lief die Antwort weiter, bis der Befehl fertig war oder das Zeitlimit kam). Hängt am Job-Objekt (endet mit
-        Monhip)."""
+        """Wie subprocess.run mit capture_output, aber „Stopp“ beendet den Prozess samt Unterprozessen sofort; endet
+        mit
+        Monhip."""
         p = plattform.popen(argv, bound=True, group=not plattform.WINDOWS, cwd=cwd, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env)
         _end_with_app(p)
@@ -1635,7 +1618,7 @@ class Agent:
         if win["hwnd"] not in self._controlled:
             what = f"„{win['title']}“ ({win['exe']})"
             plan = steuerung.summary(steps) if steps else tr('(nur ansehen)')
-            # immer fragen – auch nach „Alle erlauben“: Tastatur und Maus wirken auf ein fremdes Programm
+            # immer fragen, auch nach „Alle erlauben“: Tastatur und Maus wirken auf ein fremdes Programm
             if not self._ask_always(tr('Fenster bedienen?'), tr(
                     'Das Modell möchte das Fenster {0} mit Tastatur und Maus bedienen und Bilder davon sehen (bis zum '
                     'Ende dieser Antwort).\n\nBitte währenddessen nicht selbst tippen oder klicken – ein Klick in ein '
@@ -1706,8 +1689,9 @@ class Agent:
 
     @staticmethod
     def _host_tree(tree) -> tuple[str, str, list[tuple[str, int]]]:
-        """Antwort des Gastgebers auf „tree“ prüfen → (Art, Basis, [(Pfad, Größe)]). Die Pfade werden gleich zu
-        Dateinamen auf diesem Rechner – ein fremder Gastgeber dürfte sonst mit „../“ neben den Zielordner schreiben."""
+        """Antwort des Gastgebers auf „tree“ prüfen → (Art, Basis, [(Pfad, Größe)]) – ein fremder Gastgeber dürfte
+        sonst
+        mit „../“ neben den Zielordner schreiben."""
         def clean(raw, allow_dot=False) -> str:
             parts = raw.split("/") if isinstance(raw, str) else []
             if allow_dot and raw == ".":
@@ -1874,7 +1858,7 @@ class Agent:
         return self.expert_start(folder, focus)
 
     def tool_arbeitsstand_speichern(self, inhalt):
-        """Ohne Rückfrage (wie das Gedächtnis): nur eine Notiz der KI in den Daten von Monhip, keine Datei des Nutzers."""
+        """Ohne Rückfrage: nur eine Notiz der KI in Monhips Daten."""
         text = str(inhalt or "").strip()
         if not text:
             raise ToolError("Der Arbeitsstand ist leer.")
@@ -1882,7 +1866,7 @@ class Agent:
             raise ToolError(f"Zu lang ({len(text)} Zeichen, höchstens {NOTES_MAX}) – bitte knapper zusammenfassen.")
         return self.notes(text)
 
-    # Teamwork-Zusammenarbeit: ohne Rückfrage – nur Koordination im Raum, keine Aktion auf dem Rechner
+    # Teamwork-Zusammenarbeit ohne Rückfrage – nur Koordination im Raum
 
     def tool_aufgabe_anlegen(self, text, fuer=""):
         return self.room.task("add", text=text, owner=fuer)
@@ -1932,7 +1916,7 @@ class Agent:
         raw = os.path.expandvars(os.path.expanduser(str(ordner or ".").strip().strip('"')))
         try:
             root = self._path(raw)
-        except PermissionError:  # außerhalb der Freigaben (z. B. C:\): nur Namen und Größen, und nur nach Rückfrage
+        except PermissionError:  # außerhalb der Freigaben: nur Namen und Größen, nach Rückfrage
             root = Path(raw).resolve()
             if not Path(raw).is_absolute():
                 raise
@@ -2056,8 +2040,7 @@ class Agent:
                                 "Dateien geändert.")
             nr = earlier[0]["nr"]
         nr = int(str(nr).strip().lstrip("#[").rstrip("]"))
-        # Mit echtem Modell gesehen: zweimal dasselbe zurücksetzen, danach den eigenen Checkpoint – das holte die
-        # gerade zurückgenommenen Änderungen wieder zurück
+        # Gesehen: zweimal dasselbe zurücksetzen, dann den eigenen Checkpoint – das holte die Änderungen wieder zurück
         if nr in self._restored:
             return f"Der Stand vor Checkpoint [{nr}] ist in dieser Antwort schon wiederhergestellt – nichts weiter zu tun."
         if nr == own and self._restored:
@@ -2066,7 +2049,7 @@ class Agent:
                             "einer neuen Nachricht ausdrücklich möchte.")
         data = checkpoints.load(nr)
         for e in data.get("eintraege", []):
-            for key in ("pfad", "von"):  # nur, solange die Ordner noch freigegeben sind (von: Ursprung einer Verschiebung)
+            for key in ("pfad", "von"):  # nur, solange die Ordner noch freigegeben sind
                 if key in e:
                     self._path(e[key])
         if not self._ok(tr('Änderungen rückgängig machen?'), tr(
@@ -2126,9 +2109,9 @@ class Agent:
 
     def _ask_always(self, title: str, text: str) -> bool:
         """Wirkt nach außen (Datei verlässt den Rechner, Push, Pull Request) oder über die Freigaben hinaus: immer
-        fragen – auch ohne „Jede Aktion bestätigen“ und nach „Alle erlauben“; „Alle“ gilt hier nur für diese eine
-        Aktion. Ausnahmen: Teamwork-Erlaubnis „Alles erlauben“ (always_ask=False) und „Strikt“, wenn _ask_every
-        schon gefragt hat."""
+        fragen,
+        „Alle“ gilt nur für diese Aktion. Ausnahmen: Teamwork „Alles erlauben“ und „Strikt“, wenn schon gefragt
+        wurde."""
         if not self.always_ask or self._granted:
             return True
         return self._confirm(title, text) in ("yes", "all")
@@ -2373,7 +2356,7 @@ def result_ok(result: str | None) -> bool:
 
 
 def tool_budget(ctx: int) -> int:
-    """Wie viele Zeichen Werkzeug-Ergebnisse (samt langen Argumenten) vollständig mitgehen: ~40 % des Kontexts."""
+    """So viele Zeichen Werkzeug-Ergebnisse (samt langen Argumenten) gehen vollständig mit: ~40 % des Kontexts."""
     return int(max(4096, ctx) * 3 * 0.4)
 
 
@@ -2382,7 +2365,7 @@ def _shorten(text: str, what: str) -> str:
 
 
 def _shorten_args(raw: str) -> str:
-    """Lange Texte in den Argumenten eines älteren Werkzeug-Aufrufs kürzen (z. B. der Inhalt von write_file)."""
+    """Lange Texte in den Argumenten eines älteren Werkzeug-Aufrufs kürzen."""
     try:
         args = json.loads(raw)
     except ValueError:
@@ -2395,10 +2378,8 @@ def _shorten_args(raw: str) -> str:
 
 
 def compact(messages: list, budget: int) -> list:
-    """Kopie des Verlaufs für den Server: Vom Neuesten her gehen Werkzeug-Ergebnisse und Argumente von
-    Werkzeug-Aufrufen vollständig mit, bis budget Zeichen erreicht sind – ältere werden gekürzt (das neueste
-    Ergebnis nie). Gespeichert und angezeigt wird weiter alles; kurze Verläufe bleiben unverändert (der
-    Prompt-Zwischenspeicher von llama.cpp bleibt so gültig)."""
+    """Kopie des Verlaufs für den Server: vom Neuesten her gehen Ergebnisse und Argumente vollständig mit, bis budget
+    erreicht ist; ältere werden gekürzt (das neueste nie). Kurze Verläufe bleiben unverändert."""
     out, used, newest = list(messages), 0, True
     for i in range(len(out) - 1, -1, -1):
         m = out[i]
@@ -2421,8 +2402,8 @@ def compact(messages: list, budget: int) -> list:
 
 
 def cap_tools(messages: list, newest: int | None = None, older: int = 300) -> list:
-    """Nach „Kontext voll“: Werkzeug-Ergebnisse hart kürzen – ältere auf older Zeichen, das neueste auf newest
-    (None = unverändert) – und lange Argumente älterer Werkzeug-Aufrufe (der neueste bleibt)."""
+    """Nach „Kontext voll“: Werkzeug-Ergebnisse hart kürzen (ältere auf older, das neueste auf newest) und lange
+    Argumente älterer Aufrufe."""
     out = list(messages)
     tools = [i for i, m in enumerate(out) if m.get("role") == "tool"]
     for i in tools:
@@ -2443,9 +2424,8 @@ STOPPED = "Abgebrochen – vom Nutzer gestoppt."
 
 
 def _execute(agent: Agent, name: str, args: str, stop) -> str:
-    """Werkzeug in einem eigenen Thread ausführen und bei „Stopp“ sofort zurückkehren – sonst hielte z. B. eine
-    langsame Webseite oder prozess_ausgabe (wartet bis 30 s) die Antwort fest. Befehle beendet _run dabei selbst; was
-    sonst noch läuft, endet im Hintergrund, sein Ergebnis wird verworfen."""
+    """Werkzeug in eigenem Thread ausführen und bei „Stopp“ sofort zurückkehren; was weiterläuft, endet im Hintergrund,
+    sein Ergebnis wird verworfen."""
     box = {}
 
     def work():
@@ -2465,12 +2445,10 @@ def _execute(agent: Agent, name: str, args: str, stop) -> str:
 
 def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_event, max_steps=25,
                      budget: int | None = None, prepare=None, on_overflow=None):
-    """Chat-Schleife. Ohne Werkzeuge: eine Antwort. Mit: so lange, bis keine Werkzeuge mehr gerufen werden.
-    budget: siehe compact() – messages selbst behält alles (wird gespeichert). prepare(messages) → was vor jedem
-    Schritt ans Modell geht (Standard: compact). on_overflow(messages, gesendet, ContextFull) → kleinere Fassung
-    zum Wiederholen oder None, wenn der Server mitten in der Antwort „Kontext voll“ meldet. base_url darf auch eine
-    Funktion sein – dann gilt bei jedem Schritt ihr Ergebnis (das Sprachmodell kann mitten in der Antwort neu geladen
-    werden, z. B. nach bild_erzeugen, und hat dann einen anderen Port)."""
+    """Chat-Schleife: ohne Werkzeuge eine Antwort, mit Werkzeugen bis keine mehr gerufen werden. prepare(messages) →
+    was vor jedem Schritt ans Modell geht; on_overflow → kleinere Fassung bei „Kontext voll“ oder None. base_url
+    darf
+    eine Funktion sein (das Modell kann mitten in der Antwort neu geladen werden)."""
     url = base_url if callable(base_url) else (lambda: base_url)
     tools = agent.tools if agent else None
     if agent:

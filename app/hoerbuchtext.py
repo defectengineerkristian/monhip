@@ -1,19 +1,12 @@
-"""Hörbuch: aus einer PDF nur den Text holen, der vorgelesen werden soll – Werkzeug hoerbuch_erstellen.
-
-Grundlage sind die Zeilen jeder Seite mit ihrer Schriftgröße (pdftext.extract_lines). Daraus wird entfernt, was man
-nicht hören will: Kopf- und Fußzeilen (kehren oben bzw. unten auf vielen Seiten wieder, Zahlen zählen dabei nicht),
-Seitenzahlen, Inhaltsverzeichnis (Zeilen mit Punkten und Seitenzahl), Bild- und Tabellenunterschriften, Fußnoten
-(kleinere Schrift unten auf der Seite, Fußnotenzeichen im Text), Literaturverzeichnis, Register und Anhang am Ende.
-Getrennte Wörter am Zeilenende werden zusammengefügt, Zeilen zu Absätzen. Kapitel kommen aus Überschriften (größere
-Schrift oder „Kapitel 3 …“); ohne solche wird der Text in gleich lange Teile geschnitten. Abkürzungen wie „z. B.“
-werden ausgeschrieben, damit die Stimme sie flüssig liest.
-
-Alles hier ist reine Textverarbeitung ohne Tk, Netz oder Modell – gut testbar."""
+"""Hörbuch: aus einer PDF nur den vorzulesenden Text holen (Werkzeug hoerbuch_erstellen). Aus den Zeilen je Seite
+(pdftext.extract_lines) fallen Kopf- und Fußzeilen, Seitenzahlen, Inhaltsverzeichnis, Bild- und
+Tabellenunterschriften, Fußnoten und Anhänge weg; Trennungen werden zusammengefügt, Kapitel aus Überschriften
+gebildet (sonst gleich lange Teile), Abkürzungen ausgeschrieben. Reine Textverarbeitung – gut testbar."""
 
 import re
 from collections import Counter
 
-CHARS_PER_SECOND = 14.5      # so schnell liest eine ruhige Erzählstimme (deutsch) – für die geschätzte Dauer
+CHARS_PER_SECOND = 14.5  # Lesetempo einer ruhigen Erzählstimme – für die geschätzte Dauer
 PART_CHARS = 25_000          # ohne erkennbare Kapitel: etwa so lange Teile (rund eine halbe Stunde)
 MAX_CHAPTERS = 80            # mehr „Kapitel“ sind eher Zwischenüberschriften
 
@@ -33,7 +26,7 @@ _REF = re.compile(r"\s?\[\d+(?:\s*[,–-]\s*\d+)*\]")
 # Adresse → nur der Name der Seite; Satzzeichen dahinter bleiben stehen
 _URL = re.compile(r"(?:https?://(?:www\.)?|www\.)([^/\s?#]*[^/\s?#.,;:!?'\")\]])\S*?(?=[.,;:!?'\")\]]*(?:\s|$))")
 _SENTENCE_END = tuple('.!?:;"“”»«)…')
-_ABBREVIATIONS = [  # (Muster, ausgeschrieben) – nur deutsch; Qwen3-TTS liest Zahlen selbst richtig
+_ABBREVIATIONS = [  # (Muster, ausgeschrieben), nur deutsch; Zahlen liest Qwen3-TTS selbst
     (r"\bz\.\s?B\.", "zum Beispiel"), (r"\bd\.\s?h\.", "das heißt"), (r"\bu\.\s?a\.", "unter anderem"),
     (r"\bu\.\s?Ä\.", "und Ähnliches"), (r"\bo\.\s?Ä\.", "oder Ähnliches"), (r"\bz\.\s?T\.", "zum Teil"),
     (r"\bs\.\s?o\.", "siehe oben"), (r"\bs\.\s?u\.", "siehe unten"), (r"\bi\.\s?d\.\s?R\.", "in der Regel"),
@@ -62,8 +55,8 @@ def body_size(pages: list[list[tuple[str, float]]]) -> float:
 
 
 def running_lines(pages: list[list[tuple[str, float]]], edge: int = 2) -> set[str]:
-    """Kopf- und Fußzeilen: Zeilen, die oben oder unten (die ersten bzw. letzten edge Zeilen) auf vielen Seiten
-    wiederkehren – Seitenzahlen darin zählen nicht (Buchtitel, Kapitelname, „Seite 3 von 90“)."""
+    """Kopf- und Fußzeilen: Zeilen, die oben oder unten (je edge Zeilen) auf vielen Seiten wiederkehren – Seitenzahlen
+    zählen dabei nicht."""
     filled = [lines for lines in pages if len(lines) >= 3]
     seen: Counter = Counter()
     for lines in filled:
@@ -78,8 +71,8 @@ def _is_toc_page(lines: list[tuple[str, float]]) -> bool:
 
 
 def clean_line(text: str, language: str = "de") -> str:
-    """Eine Zeile Fließtext vorlesbar machen: Fußnotenzeichen, Verweise wie [3], weiche Trennstriche weg; Adressen nur
-    als Name der Seite; deutsche Abkürzungen ausgeschrieben."""
+    """Zeile vorlesbar machen: Fußnotenzeichen, Verweise und weiche Trennstriche weg, Adressen nur als Seitenname,
+    Abkürzungen ausgeschrieben."""
     t = text.replace("­", "").replace("ﬁ", "fi").replace("ﬂ", "fl")
     if language == "de":  # Einheiten vor dem Entfernen hochgestellter Fußnotenzeichen retten
         t = re.sub(r"\b(k|c|d)?m²", lambda m: " Quadrat" + {"k": "kilo", "c": "zenti", "d": "dezi"}.get(m.group(1), "")
@@ -96,8 +89,8 @@ def clean_line(text: str, language: str = "de") -> str:
 
 
 def _join(paragraph: str, line: str) -> str:
-    """Zeile an den Absatz hängen – mit Trennstrich am Ende: „Ver-“ + „ständnis“ → „Verständnis“, aber „E-“ + „Mail“
-    → „E-Mail“ und „Nord-“ + „und Süd“ → „Nord- und Süd“."""
+    """Zeile an den Absatz hängen; Trennstrich am Ende: „Ver-“ + „ständnis“ → „Verständnis“, aber „E-Mail“ und
+    „Nord- und Süd“ bleiben."""
     if not paragraph:
         return line
     if re.search(r"\w-$", paragraph):
@@ -111,12 +104,12 @@ def _join(paragraph: str, line: str) -> str:
 
 def prepare(pages: list[list[tuple[str, float]]], language: str = "de", title: str = "",
             first_page: int = 1) -> dict:
-    """Seiten (je [(Zeile, Schriftgröße)]) → {"title", "chapters": [{"title", "paragraphs", "pages"}], "removed":
-    {Art: Anzahl}, "chars"}. first_page: Nummer der ersten übergebenen Seite (bei einer Auswahl)."""
+    """Seiten ([(Zeile, Schriftgröße)]) → {"title", "chapters": [{"title", "paragraphs", "pages"}], "removed",
+    "chars"}. first_page: Nummer der ersten Seite (bei einer Auswahl)."""
     body = body_size(pages)
     running = running_lines(pages)
     removed: Counter = Counter()
-    # typische Länge einer vollen Zeile (übers ganze Buch – eine Seite mit wenig Text verzerrt sonst)
+    # typische Länge einer vollen Zeile (übers ganze Buch)
     lengths = sorted(len(t) for lines in pages for t, s in lines if abs(s - body) < 0.6 and len(t) > 20)
     typical = lengths[int(len(lengths) * 0.7)] if lengths else 60
     if not title:  # Buchtitel: größte Schrift auf den ersten beiden Seiten mit Text
@@ -179,8 +172,7 @@ def prepare(pages: list[list[tuple[str, float]]], language: str = "de", title: s
 
 
 def _chapters(blocks: list, language: str) -> list[dict]:
-    """Blöcke → Kapitel mit Absätzen. Zu viele „Kapitel“ (Zwischenüberschriften) → nur die großen; gar keine →
-    gleich lange Teile."""
+    """Blöcke → Kapitel mit Absätzen: zu viele „Kapitel“ → nur die großen; keine → gleich lange Teile."""
     heads = [b for b in blocks if b[0] == "head1"]
     if len(heads) > MAX_CHAPTERS:  # dann zählen nur ausdrückliche „Kapitel …“
         blocks = [("head1" if k == "head1" and _CHAPTER.match(t) else ("head2" if k == "head1" else k), t, p)
@@ -222,7 +214,7 @@ def _chapters(blocks: list, language: str) -> list[dict]:
         chapters.append(current)
     if len(chapters) == 1 and not chapters[0]["title"]:
         chapters = _split_parts(chapters[0])
-    # langer Text vor dem ersten Kapitel (Vorbemerkung o. Ä.) bekommt einen Namen; kurzer fällt in prepare weg
+    # langer Text vor dem ersten Kapitel bekommt einen Namen, kurzer fällt weg
     if len(chapters) > 1 and not chapters[0]["title"] and sum(len(p) for p in chapters[0]["paragraphs"]) >= 600:
         chapters[0]["title"] = "Vorab" if language == "de" else "Front matter"
     return chapters

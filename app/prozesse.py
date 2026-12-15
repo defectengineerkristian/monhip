@@ -1,6 +1,5 @@
-"""Hintergrund-Prozesse (prozess_starten, prozess_ausgabe, prozess_stoppen): Programme, die weiterlaufen sollen –
-Webserver, `npm run dev`, Beobachter –, statt wie run_command bis zum Ende zu warten. Sie gehören zur App, nicht
-zu einer Antwort: Sie laufen über Antworten hinweg und werden beim Beenden von Monhip gestoppt (stop_all)."""
+"""Hintergrund-Prozesse (prozess_starten, prozess_ausgabe, prozess_stoppen): Programme, die weiterlaufen sollen
+(Webserver, `npm run dev`). Sie gehören zur App, laufen über Antworten hinweg und enden mit Monhip (stop_all)."""
 
 import atexit
 import os
@@ -31,8 +30,7 @@ class Prozess:
         self.nr, self.name, self.cwd = nr, name, str(cwd)
         self.started = time.time()
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")  # Python-Ausgabe sofort sehen
-        # eigene Prozessgruppe (stop beendet auch die Unterprozesse); endet mit Monhip, auch nach einem Absturz –
-        # unter Windows samt Unterprozessen (Job-Objekt), unter Linux der Befehl selbst (bound)
+        # eigene Prozessgruppe (stop beendet Unterprozesse mit); endet mit Monhip, auch nach einem Absturz
         self.proc = plattform.popen(argv, bound=True, group=True, cwd=cwd, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
         _end_with_app(self.proc)
@@ -89,8 +87,7 @@ class Prozess:
         return ("…(ältere Ausgabe ausgelassen)\n" if skipped else "") + text
 
     def tail(self, chars: int = 6000) -> str:
-        """Das Ende der Ausgabe zum Ansehen (Fenster „Hintergrund-Prozesse“) – ändert nicht, was das Modell als neu
-        liest (read_new)."""
+        """Ende der Ausgabe zum Ansehen – ändert nicht, was das Modell als neu liest (read_new)."""
         with self._cond:
             data = bytes(self._buf[-chars * 4:])
         text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -146,8 +143,7 @@ def listing() -> str:
 
 
 def prompt_block() -> str:
-    """Für den System-Prompt: was gerade läuft (auch aus früheren Antworten) – ohne Laufzeit: Ändert sich der Prompt,
-    liest llama.cpp die ganze Unterhaltung neu ein (die Laufzeit zeigen prozess_ausgabe und line())."""
+    """Für den System-Prompt: was gerade läuft – ohne Laufzeit, damit der Prompt-Anfang stabil bleibt."""
     running = [p for p in _procs.values() if p.running()]
     if not running:
         return ""

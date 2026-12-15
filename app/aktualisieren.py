@@ -1,16 +1,9 @@
-"""Manuelle Updates (Einstellungen → Erweitert): die neueste Fassung auf GitHub suchen und einspielen – je nachdem,
-wie Monhip installiert ist (install_kind):
-
-- „setup“ – Windows mit dem Installer (installation.json im Programmordner): Monhip-Setup.exe der neuen Fassung laden
-  und starten; er bringt alles auf den neuen Stand.
-- „deb“ – Linux-Paket (Programm unter /opt/monhip): das neue .deb laden. Installieren braucht Administratorrechte –
-  über pkexec (Passwortabfrage des Systems), sonst mit dem angezeigten Befehl.
-- „git“ – ein Klon des Repositorys: git pull.
-- „files“ – sonst (z. B. macOS oder ein entpackter Ordner): app/ und Monhip.pyw durch die aus dem .deb des Releases
-  ersetzen. Die alten bleiben als app.vorher daneben; Chats, Modelle und Einstellungen werden nicht angefasst.
-
-Geladen wird nur, was GitHub mit einer SHA-256-Prüfsumme im Release ausweist (downloads.download prüft sie).
-"""
+"""Manuelle Updates (Einstellungen → Erweitert) von GitHub, je nach Installationsart (install_kind):
+- „setup“ (Windows-Installer): neue Monhip-Setup.exe laden und starten
+- „deb“ (Linux-Paket): .deb laden, Installieren über pkexec oder mit angezeigtem Befehl
+- „git“: git pull
+- „files“ (sonst): app/ und Monhip.pyw aus dem .deb ersetzen; die alten bleiben als app.vorher, Daten unberührt
+Geladen wird nur, was das Release mit SHA-256 ausweist."""
 
 import io
 import re
@@ -75,7 +68,7 @@ def latest(timeout: float = 20) -> dict:
 
 
 def asset_for(info: dict, kind: str) -> tuple[str, dict]:
-    """Welche Datei des Releases für diese Installationsart: der Installer (Windows) oder das .deb (alles andere)."""
+    """Datei des Releases für diese Installationsart: Installer (Windows) oder .deb (sonst)."""
     if kind == "setup":
         names = ["Monhip-Setup.exe"]
     else:
@@ -121,8 +114,8 @@ def _deb_data(deb: Path) -> tarfile.TarFile:
 
 
 def apply_files(deb: Path, code_dir: Path | None = None) -> str:
-    """„files“: app/ und Monhip.pyw aus dem .deb einspielen. Erst neben das Programm entpacken (app.neu), dann tauschen
-    – geht etwas schief, bleibt der alte Stand. → Hinweis für die Anzeige."""
+    """„files“: app/ und Monhip.pyw aus dem .deb – erst nach app.neu entpacken, dann tauschen (bei Fehlern bleibt der
+    alte Stand). → Hinweis für die Anzeige."""
     code_dir = Path(code_dir or plattform.CODE_DIR)
     stage = code_dir / "app.neu"
     shutil.rmtree(stage, ignore_errors=True)
@@ -170,7 +163,7 @@ def git_pull(code_dir: Path | None = None) -> str:
 
 
 def deb_command(deb: Path) -> list[str] | None:
-    """„deb“: so wird das Paket mit grafischer Passwortabfrage installiert (pkexec) – None, wenn das hier nicht geht."""
+    """„deb“: Befehl zum Installieren mit grafischer Passwortabfrage (pkexec) – None, wenn das nicht geht."""
     pkexec, apt = shutil.which("pkexec"), shutil.which("apt-get")
     return [pkexec, apt, "install", "-y", str(deb)] if pkexec and apt else None
 
@@ -186,10 +179,8 @@ def install_deb(deb: Path) -> str:
 
 
 def startup_state(cfg: dict, version: str) -> tuple[bool, bool]:
-    """Frage beim Start (config.json: update_prompt, update_seen_version) → (fragen?, cfg geändert?).
-    „Nein danke“ setzt update_prompt auf False – dann bleibt Monhip still, bis es aktualisiert wurde. Das zeigt die
-    Versionsnummer: Ist sie seit dem letzten Start eine andere (egal ob über Einstellungen → Erweitert, apt, git pull
-    oder den Installer), ist die Frage wieder an."""
+    """Frage beim Start (update_prompt, update_seen_version) → (fragen?, cfg geändert?). „Nein danke“ schweigt bis zur
+    nächsten Version – egal, wie aktualisiert wurde."""
     changed = False
     seen = str(cfg.get("update_seen_version") or "")
     if seen != version:

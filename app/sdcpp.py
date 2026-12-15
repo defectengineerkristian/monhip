@@ -1,10 +1,6 @@
-"""Bilder erzeugen mit stable-diffusion.cpp (github.com/leejet/stable-diffusion.cpp) – dem Gegenstück zu llama.cpp
-für Bilder: Programm von GitHub (server/sd-b<build>-<art>/), Modelldateien von Hugging Face (modelle/bild/<Modell>/).
-sd-server lädt das Modell einmal und hält es; Aufträge laufen über seine eigene Schnittstelle /sdcpp/v1 (abschicken,
-Fortschritt samt kleinem Vorschaubild abfragen, abbrechen).
-
-Linux: Fertige Programme gibt es für Ubuntu (Prozessor und Vulkan – Vulkan läuft auch auf NVIDIA mit dem proprietären
-Treiber; ein CUDA-Paket gibt es dort nicht). Ein sd-server aus dem PATH (Paketverwaltung, selbst gebaut) geht ebenso."""
+"""Bilder und Videos mit stable-diffusion.cpp: Programm von GitHub nach server/sd-b<build>-<art>/, Modelle von Hugging
+Face nach modelle/bild/<Modell>/. sd-server hält das Modell; Aufträge laufen über /sdcpp/v1 (abschicken,
+Fortschritt mit Vorschau, abbrechen). Linux: fertige Programme für Prozessor und Vulkan, sonst einer aus dem PATH."""
 
 from i18n import tr
 
@@ -37,15 +33,13 @@ _FOLDER_RE = re.compile(r"sd-b(\d+)-(.+)$")          # Ordner in server/: sd-b10
 _TAG_RE = re.compile(r"master-(\d+)-[0-9a-f]+$")      # Releases heißen „master-1060-0b3b98d“
 COMPUTE_MIB = 3500  # Grafikspeicher fürs Rechnen eines Bildes mit 1024 × 1024 (zusätzlich zu den Modelldateien)
 
-# Bildmodelle. Jedes besteht aus mehreren Dateien – Bildmodell (diffusion-model), Textverständnis (llm), VAE und
-# bei Qwen-Image zum Bearbeiten das Bildverständnis des Textmodells (llm_vision): Rolle (= Startoption von sd-server)
-# → (Hugging-Face-Repository, Pfad darin). Fehlende Dateien lädt Monhip vor dem Laden nach (plan/install).
-# "gb" = Download in GB, "align" = Bildseiten ein Vielfaches davon, "sigmas" = fester Zeitplan (Turbo-Modelle).
-# Bearbeiten (ref_images) können alle: FLUX.2 nimmt das Bild direkt, Qwen-Image auch über sein Bildverständnis.
+# Bildmodelle: Rolle (= Startoption von sd-server) → (Repository, Pfad); fehlende Dateien lädt plan/install.
+# "gb" = Download in GB, "align" = Vielfaches der Bildseiten, "sigmas" = fester Zeitplan (Turbo). Bearbeiten
+# (ref_images) können alle.
 _FLUX2_VAE = ("vae", "Comfy-Org/Flux-2-Klein-4B", "split_files/vae/flux2-vae.safetensors")
 _QWEN21 = "Comfy-Org/Qwen-Image-2.1"
 _QWEN3VL = "Qwen/Qwen3-VL-8B-Instruct-GGUF"
-MODELS = {  # das erste ist der Standard (DEFAULT_MODEL) und steht oben in der Auswahl
+MODELS = {  # das erste ist der Standard (DEFAULT_MODEL)
     "qwen-image-2.1-turbo": {
         "label": tr('Qwen-Image 2.1 Turbo – stark bei Text im Bild und beim Bearbeiten (14 GB, ab 16 GB '
                     'Grafikspeicher)'),
@@ -56,10 +50,10 @@ MODELS = {  # das erste ist der Standard (DEFAULT_MODEL) und steht oben in der A
                   ("llm_vision", _QWEN3VL, "mmproj-Qwen3VL-8B-Instruct-F16.gguf"),
                   ("vae", _QWEN21, "vae/qwen_image_2.1_vae_bf16.safetensors")],
         "steps": 8, "cfg": 1.0, "sampler": "euler", "gb": 14.1, "align": 32,
-        # Zeitplan des Turbo-Modells (in sd.cpp: --sigmas qwen-image-2.1-turbo) – bestimmt die 8 Schritte
+        # Zeitplan des Turbo-Modells (sd.cpp: --sigmas qwen-image-2.1-turbo) – bestimmt die 8 Schritte
         "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0],
-        # Ohne CUDA (Vulkan für AMD/Intel, ROCm, CPU, Linux-Builds) dieselben Gewichte als GGUF Q8_0: den int8-
-        # Rechenweg (convrot) gibt es ausgereift nur unter CUDA – auf AMD-Karten mit Vulkan kamen Bildfetzen heraus
+        # Ohne CUDA dieselben Gewichte als GGUF Q8_0: den int8-Rechenweg (convrot) gibt es ausgereift nur unter CUDA
+        # (auf AMD mit Vulkan kamen Bildfetzen heraus)
         "portable": {"diffusion-model": ("AtomicChat/Qwen-Image-2.1-Turbo-GGUF", "Qwen-Image-2.1-Turbo-Q8_0.gguf")},
         "license": tr('Qwen Research License – nur für nicht-kommerzielle Zwecke.'),
     },
@@ -85,10 +79,9 @@ MODELS = {  # das erste ist der Standard (DEFAULT_MODEL) und steht oben in der A
 DEFAULT_MODEL = "qwen-image-2.1-turbo"  # bietet auch der Windows-Installer an (ImageModel.cs)
 EDIT_AREA = 1024 * 1024  # Bearbeiten: Ergebnis mit etwa so vielen Pixeln, Seitenverhältnis wie die Vorlage
 
-# Videomodelle (Bereich „Medien“ → „Video erstellen“) – dieselbe Engine (sd-server, Auftrag über /sdcpp/v1/vid_gen),
-# aufgebaut wie die Bildmodelle; das Textverständnis heißt hier t5xxl. Dazu: Bilder je Sekunde (fps), Bildzahl immer
-# frame_step·n + 1 (bis max_frames) und die Formate (sizes, Seiten ein Vielfaches von 32). Das Video kommt als WebM;
-# Vorschaubild und Abspielen in Monhip übernimmt ffmpeg (wird mit dem Modell geladen, falls es fehlt).
+# Videomodelle – dieselbe Engine (/sdcpp/v1/vid_gen), aufgebaut wie die Bildmodelle (Textverständnis t5xxl). Dazu fps,
+# Bildzahl frame_step·n + 1 (bis max_frames) und Formate (Seiten Vielfaches von 32). Ergebnis WebM; Vorschau und
+# Abspielen über ffmpeg.
 _WAN22 = "QuantStack/Wan2.2-TI2V-5B-GGUF"
 VIDEO_MODELS = {  # das erste ist der Standard (DEFAULT_VIDEO_MODEL)
     "wan2.2-ti2v-5b": {
@@ -101,10 +94,10 @@ VIDEO_MODELS = {  # das erste ist der Standard (DEFAULT_VIDEO_MODEL)
                   ("vae", _WAN22, "VAE/Wan2.2_VAE.safetensors")],
         "steps": 20, "cfg": 5.0, "sampler": "euler", "flow_shift": 5.0, "gb": 12.9, "align": 32,
         "fps": 24, "frame_step": 4, "max_frames": 121,
-        "compute_mib": 8000,  # Rechnen eines Videos (viele Bilder auf einmal) – deutlich mehr als bei einem Bild
-        # Gewichte im Arbeitsspeicher, auf die Grafikkarte nur, solange sie gebraucht werden: sonst blieb das
-        # Textverständnis (knapp 6 GB) beim Zusammensetzen der Bilder (VAE) liegen, und das lief erst nach zwei
-        # Fehlversuchen in kleinen Kacheln
+        "compute_mib": 8000,  # Rechnen eines Videos – deutlich mehr als bei einem Bild
+        # Gewichte im Arbeitsspeicher, auf der Grafikkarte nur solange nötig – sonst blockierte das Textverständnis (~6
+        # GB)
+        # beim Zusammensetzen (VAE)
         "server_args": ["--offload-to-cpu"],
         "sizes": {"landscape": (1280, 704), "portrait": (704, 1280)},
         "license": tr('Apache 2.0 – die Videos dürfen auch kommerziell genutzt werden.'),
@@ -121,8 +114,8 @@ class Cancelled(RuntimeError):
 # ---------------------------------------------------------------- Installiert?
 
 def model_key(key: str | None) -> str:
-    """Gültiger Schlüssel: der gewählte, sonst der Standard – außer der fehlt noch und ein anderes Bildmodell ist
-    schon vollständig da (z. B. FLUX.2 aus v1.5.0, ohne dass je eines gewählt wurde): dann dieses."""
+    """Gültiger Schlüssel: der gewählte, sonst der Standard – außer der fehlt und ein anderes Bildmodell ist schon
+    vollständig da."""
     if key in MODELS:
         return key
     if not _present(DEFAULT_MODEL):
@@ -159,9 +152,8 @@ def _complete(m: dict, files) -> bool:
 
 
 def _files(key: str, kind: str | None = None) -> list[tuple[str, str, str]]:
-    """(Rolle, Repository, Pfad) der Dateien eines Bildmodells – passend zur Engine (kind, sonst die installierte). Das
-    int8-Format von Qwen-Image (convrot) rechnet ausgereift nur mit CUDA; mit Vulkan kamen auf AMD-Karten Bildfetzen
-    heraus. Ohne CUDA daher die Ersatzdateien aus "portable" (GGUF) – mit ROCm das int8-Modell, wenn es schon da ist."""
+    """(Rolle, Repository, Pfad) der Dateien eines Bildmodells für die Engine (kind, sonst die installierte). Ohne CUDA
+    die GGUF-Ersatzdateien aus "portable" (mit ROCm das int8-Modell, wenn es schon da ist)."""
     m = spec(key)
     alt = m.get("portable")
     if not alt:
@@ -173,8 +165,7 @@ def _files(key: str, kind: str | None = None) -> list[tuple[str, str, str]]:
 
 
 def engine_kind() -> str:
-    """Art der installierten Bild-Engine („cuda12“, „rocm“, „vulkan“, „cpu“); „“ = keine oder unbekannt (z. B.
-    sd-server aus dem PATH)."""
+    """Art der installierten Bild-Engine („cuda12“, „rocm“, „vulkan“, „cpu“); „“ = keine oder unbekannt."""
     exe = find_server()
     m = _FOLDER_RE.match(exe.parent.name) if exe else None
     return m.group(2) if m else ""
@@ -193,8 +184,8 @@ def model_ready(key: str) -> bool:
 
 
 def find_server(kind: str | None = None) -> Path | None:
-    """sd-server(.exe) – CUDA vor ROCm vor Vulkan vor CPU, neueste zuerst (kind: nur diese Art); ROCm unter Windows nur
-    mit vollständiger Laufzeit. Unter Linux sonst der aus dem PATH."""
+    """sd-server(.exe): CUDA vor ROCm vor Vulkan vor CPU, neueste zuerst (kind: nur diese Art); ROCm unter Windows nur
+    mit vollständiger Laufzeit; unter Linux sonst aus dem PATH."""
     return engines.find_program(SERVER_DIR, _FOLDER_RE, SERVER_EXE, kind=kind, usable=_usable)
 
 
@@ -236,15 +227,14 @@ def missing_gb(key: str) -> float:
 
 
 def edit_size(width: int, height: int, key: str | None = None, area: int = EDIT_AREA) -> tuple[int, int]:
-    """Größe des Ergebnisses beim Bearbeiten: Seitenverhältnis der Vorlage, etwa area Pixel, beide Seiten ein
-    Vielfaches von align des Modells (256 bis 2048)."""
+    """Größe beim Bearbeiten: Seitenverhältnis der Vorlage, etwa area Pixel, Seiten Vielfache von align (256–2048)."""
     align = MODELS[model_key(key)]["align"]
     f = (area / max(1, width * height)) ** 0.5
     return tuple(min(2048, max(256, round(side * f / align) * align)) for side in (width, height))
 
 
 def video_frames(seconds: float, key: str | None = None) -> int:
-    """Bildzahl für etwa seconds Sekunden: frame_step·n + 1 (so verlangt es das Modell), höchstens max_frames."""
+    """Bildzahl für etwa seconds Sekunden: frame_step·n + 1, höchstens max_frames."""
     m = VIDEO_MODELS[video_key(key)]
     n = max(1, round(seconds * m["fps"] / m["frame_step"]))
     return min(m["max_frames"], n * m["frame_step"] + 1)
@@ -267,10 +257,8 @@ def _rocm_available(version: str) -> bool:
 
 def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None,
           linux: bool = not plattform.WINDOWS, gpu: str = "", mac: bool = plattform.MAC) -> tuple[str, list[dict]]:
-    """Windows: NVIDIA mit Treiber für CUDA 12 → CUDA (dazu die Laufzeit cudart), sonst mit Grafikkarte Vulkan, sonst
-    Prozessor. RX 9070 XT unter Windows: ROCm; fehlende Laufzeitpakete werden im Download-Plan ergänzt.
-    Linux: mit Grafikkarte Vulkan, sonst Prozessor. Die Programme gibt es nur für x64 – und für macOS auf
-    Apple-Prozessoren (Metal), für Intel-Macs keine."""
+    """Windows: NVIDIA mit CUDA-12-Treiber → CUDA (samt cudart), RX 9070 XT → ROCm, sonst Vulkan bzw. Prozessor.
+    Linux: Vulkan bzw. Prozessor. Nur x64, dazu macOS auf Apple-Prozessoren (Metal)."""
     machine = platform.machine().lower()
     names = sorted(a["name"] for a in release.get("assets", []))
     assets = {a["name"]: a for a in release.get("assets", [])}
@@ -304,10 +292,8 @@ def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None,
 
 
 def plan(key: str = DEFAULT_MODEL, update: bool = True) -> dict:
-    """Was fehlt (Netzwerk – im Thread aufrufen): program = [(name, url, größe)] der Programm-Zips (leer, wenn das
-    neueste schon da ist), weights = [(name, url, größe, ziel)] der fehlenden Modelldateien, size = alles zusammen.
-    update=False: eine vorhandene Bild-Engine nicht aktualisieren, nur Fehlendes (beim Laden eines Modells).
-    Bei einem Videomodell kommt ffmpeg dazu, wenn es fehlt (ffmpeg = Archiv oder None, ffmpeg_target)."""
+    """Was fehlt (Netzwerk, im Thread): program, weights, size; bei Videomodellen ggf. ffmpeg. update=False: eine
+    vorhandene Bild-Engine nicht aktualisieren."""
     have = find_server()
     ffmpeg, ffmpeg_target = (hoerbuch.ffmpeg_download() if is_video(key) and not hoerbuch.find_ffmpeg()
                              else (None, None))
@@ -352,8 +338,8 @@ def plan(key: str = DEFAULT_MODEL, update: bool = True) -> dict:
 
 
 def install(p: dict, progress, cancel):
-    """Lädt, was plan() aufzählt: bei ROCm erst die passende AMD-Laufzeit, dann ggf. ffmpeg (Videos), das Programm
-    nach server/sd-b<build>-<art>/ (ältere derselben Art fliegen raus) und die Modelldateien."""
+    """Lädt, was plan() aufzählt: bei ROCm erst die AMD-Laufzeit, dann ggf. ffmpeg, das Programm (ältere derselben Art
+    fliegen raus) und die Modelldateien."""
     done = rocm_packages.install(p["runtime"], lambda d, _n: progress(d, p["size"]), cancel) if p.get("runtime") else 0
     if p.get("ffmpeg"):
         done = hoerbuch.install_ffmpeg(p["ffmpeg"], p["ffmpeg_target"], progress, cancel, done, p["size"])
@@ -361,7 +347,7 @@ def install(p: dict, progress, cancel):
 
 
 def _check_rocm(p: dict):
-    """Nach dem Entpacken, bevor ältere Engines weichen: ROCm-Version vermerken und die Laufzeit probeweise laden."""
+    """Nach dem Entpacken, bevor ältere Engines weichen: ROCm-Version vermerken, Laufzeit probeweise laden."""
     if not p.get("rocm_version"):
         return
     (p["target"] / rocm_runtime.VERSION_FILE).write_text(json.dumps({"version": p["rocm_version"]}), encoding="utf-8")
@@ -394,7 +380,7 @@ def _request(url: str, data: dict | None = None, timeout: float = 30) -> dict:
     body = json.dumps(data).encode("utf-8") if data is not None else None
     req = urllib.request.Request(url, data=body, method="POST" if data is not None else "GET",
                                  headers={"Content-Type": "application/json"})
-    try:  # nie über einen Proxy aus der Umgebung: der bekäme Beschreibungen und Bilder, und 127.0.0.1 erreichte er nicht
+    try:  # nie über einen Proxy der Umgebung: der bekäme Beschreibungen und Bilder (und 127.0.0.1 erreicht er nicht)
         with _local.open(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
@@ -412,9 +398,8 @@ def compatibility_mode(value) -> str:
 
 
 def _use_compatibility(key: str, exe: Path, mode: str) -> bool:
-    """Bestätigter Workaround für Farbrauschen mit Qwen, b1068/Vulkan und RX 9070 XT auf Windows.
-    Nur diese Kombination automatisch umstellen; andere Rechner können den Modus gezielt wählen.
-    Welcher der abgeschalteten Pfade den Fehler auslöst, ist noch nicht einzeln eingegrenzt."""
+    """Workaround für Farbrauschen mit Qwen, b1068/Vulkan und RX 9070 XT unter Windows – nur diese Kombination
+    automatisch; andere können den Modus gezielt wählen."""
     if key != "qwen-image-2.1-turbo" or mode == "normal":
         return False
     if mode == "compatible":
@@ -429,8 +414,8 @@ def _use_compatibility(key: str, exe: Path, mode: str) -> bool:
 
 
 class ImageServer(ManagedServer):
-    """sd-server: lädt das Bildmodell einmal und hält es bis stop() – wie backend.LlamaServer für Sprachmodelle.
-    get_compatibility() liefert die Einstellung „Qwen-Image: Rechenmodus“ (auto, normal, compatible)."""
+    """sd-server: lädt das Bildmodell einmal und hält es bis stop() (wie backend.LlamaServer). get_compatibility()
+    liefert „Qwen-Image: Rechenmodus“ (auto, normal, compatible)."""
 
     def __init__(self, log_cb, get_compatibility=None):
         super().__init__(log_cb)
@@ -457,7 +442,7 @@ class ImageServer(ManagedServer):
         """Startet sd-server mit dem Modell und blockiert, bis es geladen ist (im Thread aufrufen)."""
         key = _key(key)
         mode = compatibility_mode(self._get_compatibility())
-        # „Kompatibel“ bleibt als bestätigter Vulkan-Rückweg verfügbar, auch nach einer ROCm-Installation.
+        # „Kompatibel“ bleibt als Vulkan-Rückweg verfügbar, auch nach einer ROCm-Installation.
         exe = (find_server("vulkan") if key == "qwen-image-2.1-turbo" and mode == "compatible" else None) or find_server()
         if not exe or not model_ready(key):
             raise RuntimeError(tr('Bild-Engine oder Bild- bzw. Videomodell fehlt – bitte unter Einstellungen → Medien '
@@ -494,9 +479,8 @@ class ImageServer(ManagedServer):
             args = [str(exe), "--listen-ip", "127.0.0.1", "--listen-port", str(port)]
             for role, dest, _ in model_files(key):
                 args += [f"--{role}", str(dest)]
-            # Standardwerte für Aufträge; die Verteilung auf Grafikkarte und Arbeitsspeicher macht sd-server selbst
-            # nach dem freien Speicher („--auto-fit“ ist an). --eager-load: alle Gewichte schon beim Start laden – sonst
-            # „rechnet“ das erste Bild 20 s länger und das Laden zeigt keinen eigenen Stand
+            # Standardwerte; die Verteilung auf Grafikkarte und Arbeitsspeicher macht sd-server selbst (--auto-fit).
+            # --eager-load: alle Gewichte schon beim Start laden (sonst rechnet das erste Bild 20 s länger)
             args += ["--cfg-scale", str(m["cfg"]), "--steps", str(m["steps"]), "--sampling-method", m["sampler"],
                      "--eager-load"]
             if m.get("sigmas"):
@@ -504,8 +488,8 @@ class ImageServer(ManagedServer):
             args += m.get("server_args", [])
             env = {}
             if compatible:
-                # Exakt der lokal bestätigte Vergleichspfad 03: Entrauschen weiterhin auf der GPU,
-                # Decoder auf CPU, ohne die betroffenen Vulkan-Optimierungen und den Prefix-Cache.
+                # Bestätigter Vergleichspfad 03: Entrauschen auf der GPU, Decoder auf der CPU, ohne die betroffenen
+                # Vulkan-Optimierungen und den Prefix-Cache.
                 args += ["--backend", "vae=cpu", "--flash-attn", "off", "--conv-direct", "off",
                          "--model-args", "qwen_image_2_1_prefix_cache=false"]
                 env = {name: "1" for name in QWEN_VULKAN_COMPAT_ENV}
@@ -545,10 +529,8 @@ class ImageServer(ManagedServer):
 
     def generate(self, prompt: str, width: int, height: int, count: int, seed: int, stop: threading.Event,
                  on_progress=None, poll: float = 0.25, refs: list[bytes] | None = None) -> list[bytes]:
-        """Ein Auftrag mit count Bildern → PNG-Dateien als Bytes. on_progress(erledigt, gesamt, vorschau) mit den
-        Schritten über alle Bilder und – wenn es ein neues gibt – einem kleinen Vorschaubild (PNG-Bytes, sonst None).
-        refs = Vorlagen zum Bearbeiten (Bilddateien als Bytes), prompt sagt dann, was sich ändern soll.
-        stop bricht ab (Cancelled)."""
+        """Auftrag mit count Bildern → PNG-Bytes. on_progress(erledigt, gesamt, vorschau) über alle Bilder; refs =
+        Vorlagen zum Bearbeiten (prompt sagt, was sich ändert); stop bricht ab (Cancelled)."""
         m = MODELS[self.model or DEFAULT_MODEL]
         base = self.base_url
         sample = {"sample_steps": m["steps"], "sample_method": m["sampler"], "guidance": {"txt_cfg": m["cfg"]}}
@@ -599,10 +581,8 @@ class ImageServer(ManagedServer):
 
     def generate_video(self, prompt: str, width: int, height: int, frames: int, seed: int, stop: threading.Event,
                        on_progress=None, poll: float = 0.5, start_image: bytes | None = None) -> tuple[bytes, dict]:
-        """Ein Video (Videomodell geladen) → (WebM-Datei als Bytes, {"fps", "frames"}). start_image = erstes Bild
-        (PNG-Bytes, Video aus einem Bild). on_progress(erledigt, gesamt, vorschau, abschnitt): Schritte des Entrauschens
-        mit kleinem Vorschaubild (PNG-Bytes oder None); abschnitt "decode", sobald die Bilder entstehen (dauert bei
-        Videos merklich). stop bricht ab (Cancelled)."""
+        """Ein Video → (WebM-Bytes, {"fps", "frames"}). start_image: erstes Bild (PNG-Bytes). on_progress(erledigt,
+        gesamt, vorschau, abschnitt) – abschnitt "decode", sobald die Bilder entstehen; stop bricht ab (Cancelled)."""
         m = VIDEO_MODELS[video_key(self.model)]
         base = self.base_url
         sample = {"sample_steps": m["steps"], "sample_method": m["sampler"], "flow_shift": m["flow_shift"],

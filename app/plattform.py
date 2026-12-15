@@ -1,12 +1,6 @@
-"""Was je Betriebssystem anders ist – an einer Stelle, damit der übrige Code für Windows, Linux und macOS gleich bleibt.
-
-Windows verhält sich wie bisher (os.startfile, Papierkorb der Shell, taskkill, PowerShell). Unter Linux übernehmen
-die üblichen Programme: xdg-open, gio trash, bash, dbus-send; fehlt eines, nennt need() das Paket, das es bringt.
-macOS (aus dem Quellcode, ohne Installer): open, trash bzw. der Finder, caffeinate, ein LaunchAgent; Programme aus
-Homebrew findet which() auch, wenn Monhip aus dem Dock startet (dort fehlt /opt/homebrew/bin im PATH).
-Funktionen für einzelne Bereiche (Bilder, Mikrofon, PDF-Seiten …) liegen in ihren Modulen und fragen hier nur ab,
-auf welchem System sie laufen.
-"""
+"""Was je Betriebssystem anders ist – an einer Stelle, damit der übrige Code gleich bleibt. Linux nutzt xdg-open, gio
+trash, bash, dbus-send (need() nennt fehlende Pakete); macOS open, trash bzw. Finder, caffeinate, einen
+LaunchAgent, Homebrew-Programme findet which() auch beim Start aus dem Dock."""
 
 import ctypes
 import functools
@@ -29,15 +23,15 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 EXE = ".exe" if WINDOWS else ""
 CONSOLE_ENCODING = "oem" if WINDOWS else "utf-8"  # Ausgabe von Konsolenprogrammen („oem“ gibt es nur unter Windows)
-# Linux: die Schrift des Desktops (über fontconfig); macOS kennt „sans-serif“ nicht als Schriftname
+# Linux: Schrift des Desktops über fontconfig; macOS kennt „sans-serif“ nicht
 UI_FONT = "Segoe UI" if WINDOWS else "Helvetica Neue" if MAC else "sans-serif"
 MONO_FONT = "Consolas" if WINDOWS else "Menlo" if MAC else "monospace"
-# Bibliotheken neben einem heruntergeladenen Programm: Linux sucht sie über LD_LIBRARY_PATH, macOS über DYLD_LIBRARY_PATH
+# Bibliotheken neben einem geladenen Programm: Linux LD_LIBRARY_PATH, macOS DYLD_LIBRARY_PATH
 LIBRARY_VAR = "DYLD_LIBRARY_PATH" if MAC else "LD_LIBRARY_PATH"
-# Homebrew (Apple-Prozessor bzw. Intel): Programme dort fehlen im PATH, wenn Monhip aus Finder oder Dock startet
+# Homebrew: fehlt im PATH, wenn Monhip aus Finder oder Dock startet
 MAC_EXTRA_PATH = ("/opt/homebrew/bin", "/usr/local/bin")
 SHELL_LABEL = "PowerShell" if WINDOWS else "Bash"
-CAN_CONTROL = WINDOWS   # Programme bedienen (steuerung.py): Fenster und Eingaben gibt es nur über die Windows-API
+CAN_CONTROL = WINDOWS  # Programme bedienen (steuerung.py) gibt es nur über die Windows-API
 WAYLAND = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
 DEVNULL = subprocess.DEVNULL
 CODE_DIR = Path(__file__).resolve().parent.parent  # Monhip.pyw und app/
@@ -49,9 +43,8 @@ def data_home() -> Path:
 
 
 def _data_dir() -> Path:
-    """Wo Monhip seine Daten ablegt (config.json, modelle/, server/, chats/ …): wie bisher neben dem Programm –
-    außer MONHIP_DATA nennt einen Ordner (setzt das Linux-Paket: ~/.local/share/monhip) oder der Programmordner ist
-    unter Linux schreibgeschützt (installiert, z. B. /opt/monhip): dann ebenfalls ~/.local/share/monhip."""
+    """Datenordner (config.json, modelle/, chats/ …): neben dem Programm, außer MONHIP_DATA nennt einen oder der
+    Programmordner ist unter Linux schreibgeschützt – dann ~/.local/share/monhip."""
     env = os.environ.get("MONHIP_DATA", "").strip()
     if env:
         return Path(env).expanduser().resolve()
@@ -80,8 +73,8 @@ def which(*names: str) -> str | None:
 
 
 def add_library_dirs(env: dict, dirs: list[str]) -> dict:
-    """Ordner mit Bibliotheken (.so bzw. .dylib) vor die Suchpfade des Systems setzen – unter Windows nichts (dort
-    sucht das System DLLs ohnehin neben dem Programm). Ändert env und gibt es zurück."""
+    """Bibliotheksordner vor die Suchpfade setzen (unter Windows unnötig – DLLs werden neben dem Programm gesucht).
+    Ändert env und gibt es zurück."""
     if not WINDOWS:
         env[LIBRARY_VAR] = os.pathsep.join(list(dirs) + [p for p in [env.get(LIBRARY_VAR)] if p])
     return env
@@ -97,15 +90,13 @@ def need(*names: str, package: str) -> str:
 
 # ---------------------------------------------------------------- Prozesse
 
-# PowerShell beendet eine Zeichenkette in einfachen Anführungszeichen nicht nur an ', sondern auch an den
-# typografischen ‘ ’ ‚ ‛ (U+2018–U+201B)
+# PowerShell beendet einfach gequotete Zeichenketten auch an den typografischen ‘ ’ ‚ ‛ (U+2018–U+201B)
 _PS_QUOTES = {ord(c): c * 2 for c in "'\u2018\u2019\u201a\u201b"}
 
 
 def ps_quote(value) -> str:
-    """Wert als PowerShell-Zeichenkette in einfachen Anführungszeichen – alle Anführungszeichen-Arten verdoppelt (wie
-    PowerShells CodeGeneration.EscapeSingleQuotedStringContent). Nur ' zu verdoppeln reichte nicht: „Don’t.png“ brach
-    das Skript ab, und ein Dateiname wie „x’; Start-Process calc; ’.png“ hätte eigenen Code ausgeführt."""
+    """Wert als PowerShell-Zeichenkette in einfachen Anführungszeichen, alle Anführungszeichen-Arten verdoppelt – sonst
+    könnte ein Dateiname wie „x’; Start-Process calc; ’.png“ Code ausführen."""
     return "'" + str(value).translate(_PS_QUOTES) + "'"
 
 
@@ -155,8 +146,8 @@ def _spawn_loop():
 
 
 def _spawn(make):
-    """make() im dauerhaften Start-Thread ausführen. PR_SET_PDEATHSIG hängt am Thread, der den Prozess startet –
-    aus einem Arbeits-Thread gestartet endete llama-server sonst gleich nach dem Laden mit diesem Thread."""
+    """make() im dauerhaften Start-Thread ausführen: PR_SET_PDEATHSIG hängt am startenden Thread – aus einem
+    Arbeits-Thread endete llama-server sonst mit diesem."""
     global _spawn_thread
     with _spawn_lock:
         if _spawn_thread is None:
@@ -173,10 +164,8 @@ def _spawn(make):
 
 
 def popen(args, *, bound: bool = False, group: bool = False, **kw) -> subprocess.Popen:
-    """subprocess.Popen ohne Konsolenfenster.
-    group: eigene Prozessgruppe – kill_tree erreicht dann auch alles, was der Prozess selbst startet.
-    bound: unter Linux endet der Prozess mit Monhip, auch nach einem Absturz (unter Windows hängt ihn
-    backend._end_with_app an ein Job-Objekt – das bleibt wie bisher dort)."""
+    """subprocess.Popen ohne Konsolenfenster. group: eigene Prozessgruppe (kill_tree erreicht Unterprozesse); bound:
+    unter Linux endet der Prozess mit Monhip (Windows: Job-Objekt in backend._end_with_app)."""
     if WINDOWS:
         flags = kw.pop("creationflags", 0) | NO_WINDOW | (NEW_GROUP if group else 0)
         return subprocess.Popen(args, creationflags=flags, **kw)
@@ -214,7 +203,7 @@ def start_detached(cmd: list[str], cwd):
     """Programm unabhängig von Monhip starten (Neustart): läuft weiter, wenn Monhip endet."""
     if WINDOWS:
         flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        try:  # eigenes Job-Objekt des Startprogramms (falls vorhanden) verlassen, sonst endete der neue Prozess mit
+        try:  # Job-Objekt des Startprogramms verlassen, sonst endete der neue Prozess mit
             subprocess.Popen(cmd, cwd=cwd, creationflags=flags | 0x01000000, close_fds=True)  # BREAKAWAY_FROM_JOB
         except OSError:
             subprocess.Popen(cmd, cwd=cwd, creationflags=flags, close_fds=True)
@@ -234,7 +223,7 @@ def open_path(path):
 
 
 def show_in_folder(path):
-    """Den Ordner mit der Datei öffnen und sie dort markieren (Dateimanager, der das kann, sonst nur den Ordner)."""
+    """Ordner mit der Datei öffnen und sie markieren (sonst nur den Ordner)."""
     if WINDOWS:
         subprocess.Popen(f'explorer /select,"{path}"')
         return
@@ -288,13 +277,12 @@ def _recycle_windows(p: Path):
         raise OSError(f"Konnte {p} nicht in den Papierkorb verschieben (Code {rc}).")
 
 
-# Finder: Objekt in den Papierkorb legen („Zurücklegen“ geht danach) – der Pfad kommt als Argument, nie in den Text
+# Finder: in den Papierkorb (mit „Zurücklegen“) – der Pfad als Argument, nie im Text
 _FINDER_TRASH = ("on run argv", 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)', "end run")
 
 
 def _recycle_mac(p: Path):
-    """macOS: in den Papierkorb des Benutzers. Erst das Programm trash (ab macOS 15 eingebaut), dann der Finder (fragt
-    beim ersten Mal, ob Monhip ihn steuern darf), zuletzt selbst nach ~/.Trash verschieben (ohne „Zurücklegen“)."""
+    """macOS-Papierkorb: erst trash (ab macOS 15), dann der Finder, zuletzt selbst nach ~/.Trash."""
     p = Path(os.path.abspath(p))
     if not os.path.lexists(p):
         raise FileNotFoundError(f"{p} gibt es nicht.")
@@ -320,8 +308,7 @@ def _recycle_mac(p: Path):
 
 
 def trash_home(p: Path, base: Path | None = None):
-    """Papierkorb nach freedesktop.org (~/.local/share/Trash) ohne gio: Datei nach files/, Herkunft und Zeit in
-    info/<Name>.trashinfo – so stellen Dateimanager sie wieder her."""
+    """Papierkorb nach freedesktop.org ohne gio: Datei nach files/, Herkunft in info/<Name>.trashinfo."""
     p = Path(os.path.abspath(p))
     if not os.path.lexists(p):
         raise FileNotFoundError(f"{p} gibt es nicht.")
@@ -406,9 +393,8 @@ _awake: subprocess.Popen | bool | None = None
 
 
 def keep_awake(on: bool):
-    """Ruhezustand verhindern, solange on (der Bildschirm darf trotzdem ausgehen) – z. B. während die Rechenstation
-    freigegeben ist. Aus dem Tk-Thread aufrufen: Unter Windows gilt die Einstellung für den Thread, der sie setzt, und
-    der Tk-Thread lebt so lange wie Monhip. Linux: systemd-inhibit (fehlt es, bleibt es beim Verhalten des Systems)."""
+    """Ruhezustand verhindern, solange on (der Bildschirm darf ausgehen), z. B. für die Rechenstation. Aus dem Tk-Thread
+    aufrufen: unter Windows gilt es für den setzenden Thread. Linux: systemd-inhibit."""
     global _awake
     if bool(on) == bool(_awake):
         return
@@ -421,7 +407,7 @@ def keep_awake(on: bool):
             _awake = None
         return
     if on:
-        # Linux: systemd-inhibit; macOS: caffeinate -i (kein Ruhezustand) – mit -w endet es spätestens mit Monhip
+        # Linux: systemd-inhibit; macOS: caffeinate -i -w (endet spätestens mit Monhip)
         args = None
         if MAC and which("caffeinate"):
             args = [which("caffeinate"), "-i", "-w", str(os.getpid())]
@@ -488,7 +474,7 @@ def set_autostart(on: bool):
                     pass
         return
     f = _autostart_file()
-    if on and MAC:  # LaunchAgent: startet beim Anmelden einmal (RunAtLoad), ohne Neustart nach dem Beenden
+    if on and MAC:  # LaunchAgent: einmal beim Anmelden, kein Neustart nach dem Beenden
         import plistlib
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f, "wb") as out:
@@ -504,7 +490,7 @@ def set_autostart(on: bool):
 
 
 def downloads_dir() -> Path:
-    """Downloads-Ordner des Benutzers (Windows: auch wenn er verschoben wurde; Linux: XDG), sonst ~/Downloads."""
+    """Downloads-Ordner des Benutzers (auch verschoben bzw. XDG), sonst ~/Downloads."""
     if WINDOWS:
         try:
             import winreg

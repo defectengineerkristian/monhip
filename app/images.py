@@ -1,8 +1,6 @@
-"""Bilder für Modelle mit Bildverständnis: prüfen, Vorschau, data-URL, Zwischenablage, Bildschirmfoto.
-Vorschau und Zwischenablage unter Windows über PowerShell/System.Drawing, weil Tk kein JPG kann; unter Linux über
-Pillow (Paket python3-pil) bzw. ImageMagick, Bildschirmfotos mit dem, was der Desktop mitbringt (grim,
-gnome-screenshot, spectacle, scrot, ImageMagick).
-"""
+"""Bilder für Modelle mit Bildverständnis: prüfen, Vorschau, data-URL, Zwischenablage, Bildschirmfoto. Tk kann kein
+JPG – unter Windows hilft PowerShell/System.Drawing, unter Linux Pillow bzw. ImageMagick und die
+Bildschirmfoto-Programme des Desktops."""
 
 import base64
 import os
@@ -34,8 +32,8 @@ _MAGICK_CODERS = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".bmp": "bmp",
 
 
 def _magick_input(path) -> str:
-    """Eingabe für ImageMagick mit festem Format nach der Endung: Ohne erkennt es das Format am Inhalt – eine als .png
-    getarnte SVG-, MVG- oder MSL-Datei ginge so an Decoder, die Dateien lesen und Programme starten können."""
+    """ImageMagick-Eingabe mit festem Format nach der Endung – sonst ginge eine als .png getarnte SVG/MVG/MSL an
+    Decoder, die Dateien lesen und Programme starten können."""
     coder = _MAGICK_CODERS.get(Path(path).suffix.lower())
     if not coder:
         raise ValueError("Nur PNG-, JPG-, BMP- und GIF-Bilder.")
@@ -73,8 +71,8 @@ def check(path: Path):
 
 
 def read(path, thumb: Path, size: int) -> Document:
-    """Prüft ein Bild und legt unter thumb ein PNG-Vorschaubild (höchstens size × size Pixel) an.
-    Ergebnis: Document ohne Text, mit image = (Breite, Höhe)."""
+    """Prüft ein Bild und legt unter thumb eine PNG-Vorschau an (höchstens size × size). → Document mit image =
+    (Breite, Höhe)."""
     path = Path(path)
     check(path)
     thumb.parent.mkdir(parents=True, exist_ok=True)
@@ -106,9 +104,8 @@ try {{
 
 
 def fit(path: Path, target: Path, max_w: int, max_h: int) -> tuple[int, int]:
-    """Verkleinerte Kopie als PNG, die in max_w × max_h passt (nie vergrößert, gute Qualität) → (Breite, Höhe) der
-    Kopie. Für Vorschauen, die Tk selbst nur grob (jedes n-te Pixel) verkleinern könnte. Windows: System.Drawing,
-    Linux: Pillow oder ImageMagick."""
+    """Verkleinerte Kopie als PNG in max_w × max_h (nie vergrößert, gute Qualität – Tk kann nur grob verkleinern).
+    → (Breite, Höhe)"""
     target.parent.mkdir(parents=True, exist_ok=True)
     if not plattform.WINDOWS:
         image = pillow()
@@ -126,26 +123,57 @@ def fit(path: Path, target: Path, max_w: int, max_h: int) -> tuple[int, int]:
         subprocess.run([magick, _magick_input(path), "-thumbnail", f"{max_w}x{max_h}>", f"png:{target}"],
                        capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
         return png_size(target)
+    size = fit_many([(path, target, max_w, max_h)])[0]
+    if size is None:
+        raise ValueError("Das Bild lässt sich nicht öffnen – Datei beschädigt?")
+    return size
+
+
+def fit_many(jobs: list[tuple[Path, Path, int, int]]) -> list[tuple[int, int] | None]:
+    """fit() für viele Bilder [(Quelle, Ziel, max_w, max_h)] → je (Breite, Höhe) oder None. Unter Windows in einer
+    einzigen PowerShell – jeder Start kostet etwa 0,3 s."""
+    if not plattform.WINDOWS:
+        out = []
+        for path, target, max_w, max_h in jobs:
+            try:
+                out.append(fit(path, target, max_w, max_h))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                out.append(None)
+        return out
+    if not jobs:
+        return []
+    for _, target, _, _ in jobs:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    arr = lambda values: "@(" + ", ".join(values) + ")"
     out = powershell(f"""
 Add-Type -AssemblyName System.Drawing
-$img = [System.Drawing.Image]::FromFile({_ps_str(path)})
-try {{
-  $f = [Math]::Min(1.0, [Math]::Min({max_w} / $img.Width, {max_h} / $img.Height))
-  $tw = [Math]::Max(1, [int]($img.Width * $f)); $th = [Math]::Max(1, [int]($img.Height * $f))
-  $bmp = New-Object System.Drawing.Bitmap $tw, $th
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-  $g.DrawImage($img, 0, 0, $tw, $th)
-  $bmp.Save({_ps_str(target)}, [System.Drawing.Imaging.ImageFormat]::Png)
-  $g.Dispose(); $bmp.Dispose()
-  "$tw $th"
-}} finally {{ $img.Dispose() }}""")
-    try:
-        w, h = (int(x) for x in out.split()[-2:])
-    except ValueError:
-        raise ValueError("Das Bild lässt sich nicht öffnen – Datei beschädigt?") from None
-    return w, h
+$src = {arr(_ps_str(j[0]) for j in jobs)}
+$dst = {arr(_ps_str(j[1]) for j in jobs)}
+$mw = {arr(str(int(j[2])) for j in jobs)}
+$mh = {arr(str(int(j[3])) for j in jobs)}
+for ($i = 0; $i -lt $src.Count; $i++) {{
+  try {{
+    $img = [System.Drawing.Image]::FromFile($src[$i])
+    try {{
+      $f = [Math]::Min(1.0, [Math]::Min($mw[$i] / $img.Width, $mh[$i] / $img.Height))
+      $tw = [Math]::Max(1, [int]($img.Width * $f)); $th = [Math]::Max(1, [int]($img.Height * $f))
+      $bmp = New-Object System.Drawing.Bitmap $tw, $th
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+      $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+      $g.DrawImage($img, 0, 0, $tw, $th)
+      $bmp.Save($dst[$i], [System.Drawing.Imaging.ImageFormat]::Png)
+      $g.Dispose(); $bmp.Dispose()
+      "$i $tw $th"
+    }} finally {{ $img.Dispose() }}
+  }} catch {{ "$i -" }}
+}}""")
+    sizes: list[tuple[int, int] | None] = [None] * len(jobs)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and all(x.isdigit() for x in parts) and int(parts[0]) < len(jobs):
+            sizes[int(parts[0])] = (int(parts[1]), int(parts[2]))
+    return sizes
 
 
 def copy_image(path: Path):
@@ -160,7 +188,7 @@ def copy_image(path: Path):
             tool = ["xclip", "-selection", "clipboard", "-t", "image/png", "-i"]
         else:
             raise OSError("wl-copy oder xclip fehlt – bitte installieren (Paket wl-clipboard bzw. xclip).")
-        # beide bleiben im Hintergrund, bis jemand anderes etwas kopiert – nicht auf ihre Ausgabe warten
+        # beide bleiben im Hintergrund, bis jemand anderes kopiert – nicht auf sie warten
         subprocess.run(tool, input=Path(path).read_bytes(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=10)
         return
@@ -172,7 +200,7 @@ try {{ [System.Windows.Forms.Clipboard]::SetImage($img); 'ok' }} finally {{ $img
         raise OSError("Das Bild konnte nicht in die Zwischenablage gelegt werden.")
 
 
-# macOS: Bild (als PNG) in die Zwischenablage – der Pfad kommt als Argument, nie in den Skripttext
+# macOS: Bild (PNG) in die Zwischenablage – der Pfad als Argument, nie im Skripttext
 _MAC_CLIPBOARD = ("on run argv", "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)", "end run")
 
 
@@ -285,8 +313,8 @@ URL_CACHE_CHARS = 64 * 1024 * 1024
 
 
 def data_url(path: Path) -> str:
-    """Bild als data-URL für die OpenAI-kompatible Schnittstelle von llama-server (image_url). Zwischengespeichert:
-    Jeder Schritt einer Antwort schickt alle Bilder des Verlaufs erneut (ein Bildschirmfoto kodieren ~12 ms)."""
+    """Bild als data-URL für llama-server (image_url), zwischengespeichert: jeder Schritt einer Antwort schickt alle
+    Bilder des Verlaufs erneut."""
     st = path.stat()
     key = (str(path), st.st_mtime_ns, st.st_size)
     with _urls_lock:
@@ -302,8 +330,8 @@ def data_url(path: Path) -> str:
 
 
 def screenshot() -> tuple[Path, int, int]:
-    """Bildschirmfoto des Hauptbildschirms als PNG in TEMP_DIR. Ergebnis: (Pfad, Breite, Höhe).
-    SetProcessDPIAware, sonst nimmt PowerShell bei Windows-Skalierung nur einen Ausschnitt auf."""
+    """Bildschirmfoto des Hauptbildschirms als PNG in TEMP_DIR → (Pfad, Breite, Höhe). SetProcessDPIAware, sonst nimmt
+    PowerShell bei Skalierung nur einen Ausschnitt auf."""
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
     target = TEMP_DIR / datetime.now().strftime("Bildschirmfoto %Y-%m-%d %H-%M-%S.png")
     if not plattform.WINDOWS:
@@ -326,7 +354,7 @@ $g.Dispose(); $b.Dispose()
     return target, w, h
 
 
-# Linux: Programme für Bildschirmfotos (Name, Argumente vor der Zieldatei) – Wayland erlaubt nur die des Desktops
+# Linux: Programme für Bildschirmfotos (Wayland erlaubt nur die des Desktops)
 _SHOT_WAYLAND = (("grim", ()), ("gnome-screenshot", ("-f",)), ("spectacle", ("-b", "-n", "-o")))
 _SHOT_X11 = (("import", ("-window", "root")), ("scrot", ("-o",)), ("maim", ()), ("gnome-screenshot", ("-f",)),
              ("spectacle", ("-b", "-n", "-o")))

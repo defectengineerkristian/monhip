@@ -1,6 +1,5 @@
-"""Arbeitsplan (Werkzeug plan_setzen): Das Modell schreibt die Schritte einer längeren Aufgabe auf und hakt sie ab
-– so verliert auch ein kleines Modell über viele Werkzeug-Schritte nicht den Faden. Gespeichert wird nichts: Der
-Plan steht im Verlauf (agent.compact() lässt das neueste Werkzeug-Ergebnis immer vollständig)."""
+"""Arbeitsplan (Werkzeug plan_setzen): Das Modell notiert die Schritte einer längeren Aufgabe und hakt sie ab – so
+behält auch ein kleines Modell den Faden. Der Plan steht nur im Verlauf."""
 
 import json
 

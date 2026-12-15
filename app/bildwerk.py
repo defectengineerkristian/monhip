@@ -1,7 +1,5 @@
-"""Viele Bilder auf einmal bearbeiten (Werkzeug bilder_bearbeiten): verkleinern, umwandeln, drehen – über
-PowerShell und System.Drawing wie images.py, also ohne Zusatzpakete (unter Linux mit Pillow, Paket python3-pil).
-Die Ergebnisse kommen in einen eigenen Ordner, die Originale bleiben unverändert. Handyfotos werden vorher nach
-ihrer EXIF-Ausrichtung gedreht, sonst lägen sie nach dem Verkleinern quer."""
+"""Viele Bilder auf einmal bearbeiten (Werkzeug bilder_bearbeiten): verkleinern, umwandeln, drehen – über PowerShell
+und System.Drawing, unter Linux mit Pillow. Ergebnisse in einen eigenen Ordner; Handyfotos werden nach EXIF gedreht."""
 
 import fnmatch
 import os
@@ -29,8 +27,8 @@ def is_image(p: Path) -> bool:
 
 
 def collect(items, resolve) -> list[Path]:
-    """Bilder aus Dateien, Ordnern (alle Bilder darin, ohne Unterordner) und Mustern wie 'Urlaub/*.jpg'.
-    resolve(pfad) → Path in einem freigegebenen Ordner (Agent._path)."""
+    """Bilder aus Dateien, Ordnern (ohne Unterordner) und Mustern wie 'Urlaub/*.jpg'; resolve(pfad) → Path in einem
+    freigegebenen Ordner."""
     items = [items] if isinstance(items, str) else list(items or [])
     if not items:
         raise BildError("dateien ist leer – Bilder, Ordner oder Muster wie 'Fotos/*.jpg' angeben.")
@@ -173,7 +171,7 @@ def run(jobs, opts: dict) -> tuple[list[tuple[Path, Path, str]], list[str]]:
     jobs[0][1].parent.mkdir(parents=True, exist_ok=True)
     if not plattform.WINDOWS:
         return run_pillow(jobs, opts)
-    # als Datei mit BOM, damit Windows PowerShell 5.1 Umlaute in Pfaden richtig liest (Befehlszeile wäre zu kurz)
+    # als Datei mit BOM, damit PowerShell 5.1 Umlaute in Pfaden liest (die Befehlszeile wäre zu kurz)
     with tempfile.NamedTemporaryFile("w", suffix=".ps1", delete=False, encoding="utf-8-sig") as f:
         f.write(script(jobs, opts))
     try:
@@ -189,8 +187,8 @@ SAVE_FORMATS = {".jpg": "JPEG", ".png": "PNG", ".bmp": "BMP", ".gif": "GIF", ".t
 
 
 def run_pillow(jobs, opts: dict, image=None) -> tuple[list[tuple[Path, Path, str]], list[str]]:
-    """Wie run, aber mit Pillow (Linux): EXIF-Ausrichtung, drehen, verkleinern (Lanczos), Transparenz bei JPG/BMP
-    auf Weiß, JPG mit der gewünschten Qualität. EXIF-Daten werden – wie unter Windows – nicht übernommen."""
+    """Wie run, aber mit Pillow (Linux): EXIF-Ausrichtung, drehen, verkleinern (Lanczos), Transparenz bei JPG/BMP auf
+    Weiß; EXIF-Daten werden nicht übernommen."""
     if image is None:
         try:
             from PIL import Image as image

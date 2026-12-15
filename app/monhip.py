@@ -52,6 +52,7 @@ import teamwork_netz as room_net
 import sdcpp
 import spracherkennung as speech
 import sprachausgabe
+import web
 from agent import (TOOL_GROUPS, Agent, ToolError, date_line, describe_call, format_args, off_hint, result_ok,
                    run_conversation, time_label, tool_budget)
 from backend import (CATALOG, LlamaServer, catalog_files, find_mmproj, find_models, link_files, model_name,
@@ -63,6 +64,12 @@ from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, precise_t
 
 VERSION = "0.0.3"  # auf GitHub als Release „v0.0.3“ (danach richtet sich das Update im Installer)
 TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht: ihre Uhrzeit fürs Modell (_api_message)
+TOR_DOWNLOAD = "https://www.torproject.org/download/"  # „Tor Browser herunterladen“ (Einstellungen → Werkzeuge)
+
+
+def route_labels() -> dict[str, str]:
+    """Einstellung „Suchen über“ (web_route)."""
+    return {"direct": tr('DuckDuckGo (direkt)'), "tor": tr('DuckDuckGo über Tor (anonym)')}
 APP_DIR = plattform.DATA_DIR  # Daten: neben dem Programm (Code in app/), installiert unter Linux im Benutzerordner
 CONFIG_FILE = APP_DIR / "config.json"
 MODEL_DIR = APP_DIR / "modelle"  # wird immer durchsucht, Ziel für Downloads
@@ -121,6 +128,7 @@ DEFAULTS = {
     "agent_confirm": True,
     "web_enabled": True,
     "web_via_browser": True,       # mit eingerichtetem Browser: das Modell geht nur über ihn ins Netz (sichtbar)
+    "web_route": "direct",         # Suchen über: direct (DuckDuckGo direkt) | tor (über Tor, web.use_tor)
     "memory_enabled": True,
     "reminders_enabled": True,
     "screenshots_enabled": False,
@@ -194,6 +202,7 @@ class App:
         self.cfg = load_config()
         if not self.cfg["client_id"]:
             self.cfg["client_id"] = secrets.token_hex(8)
+        web.use_tor(self.cfg.get("web_route") == "tor")  # gilt für alle Internetzugriffe der KI, auch im Teamwork
         self.app_dir = APP_DIR
         self.mode = None                 # "chat" | "room" | "images", gesetzt durch set_mode()
         self._chat_title = tr('Neuer Chat')
@@ -706,9 +715,32 @@ class App:
         ttk.Checkbutton(web, text=tr('Internetzugriff (Websuche & Seiten lesen)'), variable=self.web_var).pack(
             anchor="w")
         self.web_browser_var = tk.BooleanVar(value=self.cfg["web_via_browser"])
-        ttk.Checkbutton(web, text=tr('Über den Browser in der Seitenleiste – du siehst mit und erledigst Anmeldungen '
-                                     'und Captchas (sonst im Hintergrund)'),
-                        variable=self.web_browser_var).pack(anchor="w", padx=(24, 0), pady=(4, 0))
+        self.web_browser_check = ttk.Checkbutton(
+            web, text=tr('Über den Browser in der Seitenleiste – du siehst mit und erledigst Anmeldungen und Captchas '
+                         '(sonst im Hintergrund)'), variable=self.web_browser_var)
+        self.web_browser_check.pack(anchor="w", padx=(24, 0), pady=(4, 0))
+        # Suchen über: direkt oder über Tor (web.use_tor) – mit Tor nie heimlich direkt, die Seitenleiste bleibt außen vor
+        route = ttk.Frame(web)
+        route.pack(anchor="w", padx=(24, 0), pady=(8, 0))
+        ttk.Label(route, text=tr('Suchen über')).pack(side=tk.LEFT)
+        labels = route_labels()
+        self.route_var = tk.StringVar(value=labels.get(self.cfg.get("web_route"), labels["direct"]))
+        combo = ttk.Combobox(route, textvariable=self.route_var, values=list(labels.values()), state="readonly",
+                             width=32)
+        combo.pack(side=tk.LEFT, padx=(8, 0))
+        combo.bind("<<ComboboxSelected>>", lambda e: self._on_route())
+        self.theme.register_combo(combo)
+        self.tor_row = ttk.Frame(web)
+        self.tor_status = tk.StringVar()
+        ttk.Label(self.tor_row, textvariable=self.tor_status, style="Muted.TLabel",
+                  wraplength=round(560 * self.ui_scale)).pack(anchor="w")
+        buttons = ttk.Frame(self.tor_row)
+        buttons.pack(anchor="w", pady=(4, 0))
+        ttk.Button(buttons, text=tr('Erneut prüfen'), command=self._check_tor, **icons.opts("refresh")).pack(
+            side=tk.LEFT)
+        ttk.Button(buttons, text=tr('Tor Browser herunterladen'), command=lambda: webbrowser.open(TOR_DOWNLOAD),
+                   **icons.opts("download")).pack(side=tk.LEFT, padx=(6, 0))
+        self._show_route()
         ttk.Separator(t).grid(row=3, column=0, columnspan=2, sticky="ew", pady=12)
         self.screen_var = tk.BooleanVar(value=self.cfg["screenshots_enabled"])
         ttk.Checkbutton(t, text=tr(
@@ -2879,6 +2911,48 @@ class App:
         for label in self._status_labels:
             label.configure(**(icons.opts("check", "ok", 14, disabled=None) if ok else {"image": ""}))
 
+    def _route(self) -> str:
+        """Einstellung „Suchen über“: "direct" oder "tor"."""
+        label = self.route_var.get() if hasattr(self, "route_var") else ""
+        return next((k for k, v in route_labels().items() if v == label), self.cfg.get("web_route", "direct"))
+
+    def _on_route(self):
+        """„Suchen über“ geändert: gilt sofort für alle Internetzugriffe der KI (web.use_tor)."""
+        self.cfg["web_route"] = self._route()
+        web.use_tor(self.cfg["web_route"] == "tor")
+        self.save_config()
+        self._show_route()
+
+    def _show_route(self):
+        """Mit Tor: die Browser-Seitenleiste nicht anbieten (sie ginge direkt ins Netz) und zeigen, ob Tor läuft."""
+        tor = self._route() == "tor"
+        self.web_browser_check.state(["disabled"] if tor else ["!disabled"])
+        if not tor:
+            self.tor_row.pack_forget()
+            return
+        if not self.tor_row.winfo_manager():
+            self.tor_row.pack(anchor="w", padx=(24, 0), pady=(4, 0))
+        self._check_tor()
+
+    def _check_tor(self):
+        """Läuft ein Tor (Tor Browser bzw. Dienst)? Im Hintergrund suchen, das Ergebnis unter der Auswahl zeigen."""
+        self.tor_status.set(tr('Suche Tor …'))
+
+        def done(port, _err):
+            if port == web.TOR_PORTS[0]:
+                text = tr('Tor Browser läuft – Suche, Seiten und Downloads der KI gehen über Tor. Lass ihn geöffnet, '
+                          'solange die KI im Internet sucht.')
+            elif port:
+                text = tr('Tor läuft (Port {0}) – Suche, Seiten und Downloads der KI gehen über Tor.', port)
+            else:
+                text = tr('Tor nicht gefunden – bitte den Tor Browser öffnen und geöffnet lassen. Bis dahin sucht die '
+                          'KI nicht im Internet (nie ohne Tor).')
+            self.tor_status.set(text + " " + tr('Die Browser-Seitenleiste nutzt die KI dabei nicht. Hinweis: '
+                                                'DuckDuckGo lässt automatische Suchen über Tor oft nicht zu – '
+                                                'Seiten lesen und Downloads gehen trotzdem.'))
+
+        self.background(web.find_tor, done)
+
     def _toggle_autostart(self):
         """Einstellungen → Darstellung: Monhip beim Anmelden starten (nur für diesen Benutzer)."""
         try:
@@ -2993,6 +3067,7 @@ class App:
         expert = (self.chat_data or {}).get("experte")
         library = experte.Library(Path(expert["quelle"])) if expert else None  # Experten-Chat: Dokumente durchsuchen
         net = self.group_vars["network"].get()  # Netzwerk ansehen (nur lesend, nur hier im Chat – nicht im Teamwork)
+        tor = web.tor_enabled()
         if not (files or commands or web_access or mem or rem or shots or control or library or net):
             return None
         return Agent(self._confirm_from_worker, files=files, commands=commands, workspace=self.ws_var.get(),
@@ -3001,8 +3076,9 @@ class App:
                      vision=self.server.vision, screenshot=self._screenshot_from_worker if shots else None,
                      expert=library, expert_start=self._expert_from_worker, git=self.git_var.get(),
                      groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
-                     browser=self.browser_tools if web_access and browser.available() else None,
-                     browser_only=self.web_browser_var.get(), audiobook=files, network=net)
+                     # über Tor nie die Seitenleiste: deren Browser ginge direkt ins Netz
+                     browser=self.browser_tools if web_access and browser.available() and not tor else None,
+                     browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net)
 
     def _system_prompt(self, agent: Agent | None) -> str:
         system = self.sys_text.get("1.0", tk.END).strip()
@@ -4036,6 +4112,7 @@ class App:
             "agent_confirm": self.confirm_var.get(),
             "web_enabled": self.web_var.get(),
             "web_via_browser": self.web_browser_var.get(),
+            "web_route": self._route(),
             "memory_enabled": self.memory_var.get(),
             "reminders_enabled": self.reminder_var.get(),
             "screenshots_enabled": self.screen_var.get(),

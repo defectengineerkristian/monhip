@@ -1,4 +1,9 @@
-"""Internetzugriff: Websuche (DuckDuckGo, ohne Schlüssel) und Seitenabruf als Text."""
+"""Internetzugriff: Websuche (DuckDuckGo, ohne Schlüssel) und Seitenabruf als Text – direkt oder über Tor.
+
+Über Tor (Einstellung „Suchen über“, use_tor): alle Anfragen der KI (Suche, Seiten, Downloads) gehen per SOCKS5 an einen
+laufenden Tor auf diesem Rechner – den Tor Browser, solange er geöffnet ist (Port 9150), oder Tor als Dienst (9050).
+Die Namen der Seiten löst Tor auf, nie der eigene Rechner (sonst sähe der Internetanbieter sie trotzdem), ein Proxy aus
+der Umgebung bleibt außen vor, und ohne erreichbaren Tor gibt es keine Verbindung – nie heimlich direkt."""
 
 import http.client
 import ipaddress
@@ -7,6 +12,7 @@ import re
 import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
@@ -78,6 +84,133 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_SafeRedirect, _PublicHTTPHandler, _PublicHTTPSHandler)
 
 
+# ---------------------------------------------------------------- Über Tor
+
+TOR_PORTS = (9150, 9050)  # Tor Browser (solange er offen ist), Tor als Dienst
+TOR_TIMEOUT = 60          # Tor baut erst Verbindungen über drei Rechner auf – länger warten als direkt
+TOR_CHECK_SECS = 30       # so lange gilt ein gefundener Tor-Port, bevor wieder gesucht wird
+TOR_MISSING = ("Tor ist nicht erreichbar – der Tor Browser muss geöffnet sein (oder Tor als Dienst laufen). In dieser "
+               "Einstellung sucht Monhip ohne Tor nicht.")
+_SOCKS_ERRORS = {1: "Fehler in Tor", 2: "nicht erlaubt", 3: "Netz nicht erreichbar", 4: "Rechner nicht erreichbar",
+                 5: "Verbindung abgelehnt", 6: "Zeit abgelaufen", 7: "Befehl unbekannt", 8: "Adressart unbekannt"}
+_tor = {"on": False, "port": None, "checked": 0.0}
+_tor_lock = threading.Lock()
+
+
+class TorError(OSError):
+    """Über Tor ging es nicht (Tor fehlt oder erreicht das Ziel nicht)."""
+
+
+def use_tor(on: bool):
+    """Einstellung „Suchen über“: True = alles über Tor. Zwischengespeicherte Seiten werden vergessen."""
+    with _tor_lock:
+        _tor.update(on=bool(on), port=None, checked=0.0)
+    with _pages_lock:
+        _pages.clear()
+
+
+def tor_enabled() -> bool:
+    return _tor["on"]
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    data = b""
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise TorError("Tor hat die Verbindung beendet.")
+        data += chunk
+    return data
+
+
+def find_tor(timeout: float = 2.0) -> int | None:
+    """Port eines laufenden Tor auf diesem Rechner (antwortet als SOCKS5 ohne Anmeldung) – None, wenn keiner läuft."""
+    for port in TOR_PORTS:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+                s.sendall(b"\x05\x01\x00")
+                if _recv_exact(s, 2) == b"\x05\x00":
+                    return port
+        except OSError:
+            continue
+    return None
+
+
+def _tor_port() -> int:
+    with _tor_lock:
+        if _tor["port"] and time.time() - _tor["checked"] < TOR_CHECK_SECS:
+            return _tor["port"]
+    port = find_tor()
+    if not port:
+        raise TorError(TOR_MISSING)
+    with _tor_lock:
+        _tor.update(port=port, checked=time.time())
+    return port
+
+
+def _socks_connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    """Statt socket.create_connection: über Tor (SOCKS5, Befehl CONNECT) zu address = (Name, Port). Der Name geht als
+    Name an Tor (Adressart 3) – aufgelöst wird er erst am Ende der Tor-Strecke, nicht hier."""
+    host, port = address
+    sock = socket.create_connection(("127.0.0.1", _tor_port()), timeout=timeout)
+    try:
+        sock.sendall(b"\x05\x01\x00")  # Version 5, eine Anmeldeart: keine
+        if _recv_exact(sock, 2) != b"\x05\x00":
+            raise TorError("Tor nimmt die Verbindung nicht an.")
+        name = host.encode("idna")
+        if not 0 < len(name) < 256:
+            raise TorError(f"Ungültiger Rechnername: {host}")
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + int(port).to_bytes(2, "big"))
+        head = _recv_exact(sock, 4)  # Version, Antwort, reserviert, Adressart der gebundenen Adresse
+        if head[0] != 5:
+            raise TorError("Tor antwortet nicht wie erwartet.")
+        if head[1] != 0:
+            raise TorError(f"Über Tor ist {host} nicht erreichbar ({_SOCKS_ERRORS.get(head[1], head[1])}).")
+        size = {1: 4, 4: 16}.get(head[3])
+        if size is None:
+            size = _recv_exact(sock, 1)[0]
+        _recv_exact(sock, size + 2)  # gebundene Adresse und Port – werden nicht gebraucht
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _via_tor(connection_class):
+    def make(*args, **kwargs):
+        conn = connection_class(*args, **kwargs)
+        conn._create_connection = _socks_connect
+        return conn
+    return make
+
+
+class _TorHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_via_tor(http.client.HTTPConnection), req)
+
+
+class _TorHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_via_tor(http.client.HTTPSConnection), req, context=self._context)
+
+
+# ProxyHandler({}): ein Proxy aus der Umgebung (HTTP_PROXY, Windows-Einstellung) bekäme sonst alles an Tor vorbei
+_tor_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SafeRedirect, _TorHTTPHandler,
+                                          _TorHTTPSHandler)
+
+
+def _open(req: urllib.request.Request, timeout: float):
+    """Anfrage öffnen – über Tor, wenn eingestellt, sonst direkt."""
+    if _tor["on"]:
+        try:
+            return _tor_opener.open(req, timeout=max(timeout, TOR_TIMEOUT))
+        except urllib.error.URLError as e:  # urllib verpackt den Fehler aus der Verbindung – Tors Meldung pur zeigen
+            if isinstance(e.reason, TorError):
+                raise e.reason from None
+            raise
+    return _opener.open(req, timeout=timeout)
+
+
 def _gunzip(raw: bytes, limit: int = UNPACKED_MAX) -> bytes:
     """gzip entpacken, aber höchstens limit Bytes – auch abgeschnittene Daten (PAGE_MAX) gehen, statt zu scheitern."""
     try:
@@ -89,7 +222,7 @@ def _gunzip(raw: bytes, limit: int = UNPACKED_MAX) -> bytes:
 def _get(url: str, data: bytes | None = None, headers: dict | None = None, timeout=20):
     h = {"User-Agent": UA, "Accept-Language": "de-DE,de;q=0.9,en;q=0.8", "Accept-Encoding": "gzip"}
     h.update(headers or {})
-    with _opener.open(urllib.request.Request(url, data=data, headers=h), timeout=timeout) as r:
+    with _open(urllib.request.Request(url, data=data, headers=h), timeout) as r:
         raw = r.read(PAGE_MAX)
         if r.headers.get("Content-Encoding") == "gzip":
             raw = _gunzip(raw)
@@ -135,6 +268,10 @@ def search_duckduckgo(query: str, n: int = 8) -> list[dict]:
     p.feed(html)
     out = [r for r in p.results if r["url"].startswith("http") and "duckduckgo.com/y.js" not in r["url"]]
     if not out and ("anomaly" in html.lower() or "captcha" in html.lower()):
+        if _tor["on"]:  # über Tor sperrt DuckDuckGo automatische Suchen meist – ehrlich sagen, nicht umgehen
+            raise RuntimeError("DuckDuckGo lässt automatische Suchen über Tor gerade nicht zu. Über Tor kann ich "
+                               "Seiten öffnen, deren Adresse du nennst, aber nicht suchen – zum Suchen in den "
+                               "Einstellungen „Suchen über“ auf „DuckDuckGo (direkt)“ stellen.")
         raise RuntimeError("DuckDuckGo blockiert gerade automatische Anfragen. Später erneut versuchen "
                            "oder über den Browser in der Seitenleiste suchen.")
     return out[:n]
@@ -184,10 +321,21 @@ class _TextExtractor(HTMLParser):
 
 
 def _check_public(url: str):
-    """Verhindert, dass Webseiten das Modell auf Geräte im eigenen Netzwerk lenken."""
+    """Verhindert, dass Webseiten das Modell auf Geräte im eigenen Netzwerk lenken. Über Tor ohne Namensauflösung hier
+    (die verriete die Seite am Tor vorbei): Tor selbst verbindet nie ins eigene Netz – abgewiesen werden nur Adressen,
+    die schon als solche privat sind, und lokale Namen."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Nur http(s)-Adressen sind erlaubt.")
+    if _tor["on"]:
+        host = parsed.hostname.rstrip(".").lower()
+        try:
+            private = _blocked(host)
+        except ValueError:  # ein Name, keine Adresse
+            private = host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".home.arpa"))
+        if private:
+            raise PermissionError(f"Zugriff auf lokale/private Adresse blockiert: {parsed.hostname}")
+        return
     for info in socket.getaddrinfo(parsed.hostname, None):
         if _blocked(info[4][0]):
             raise PermissionError(f"Zugriff auf lokale/private Adresse blockiert: {parsed.hostname}")
@@ -272,7 +420,7 @@ def download_info(url: str) -> dict:
     info = {"url": url, "name": file_name(urllib.parse.urlparse(url).path), "size": None, "type": ""}
     try:
         req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": UA})
-        with _opener.open(req, timeout=15) as r:
+        with _open(req, 15) as r:
             info["url"] = r.geturl()
             info["name"] = file_name(r.headers.get_filename() or urllib.parse.urlparse(r.geturl()).path)
             length = r.headers.get("Content-Length")
@@ -290,7 +438,7 @@ def download(url: str, target, max_bytes: int) -> tuple[int, str, str]:
     part = target.with_name(target.name + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "de-DE,de;q=0.9,en;q=0.8"})
     try:
-        with _opener.open(req, timeout=30) as r:
+        with _open(req, 30) as r:
             length = r.headers.get("Content-Length")
             if length and length.isdigit() and int(length) > max_bytes:
                 raise ValueError(f"Die Datei ist zu groß ({int(length) // 1048576} MB, höchstens "

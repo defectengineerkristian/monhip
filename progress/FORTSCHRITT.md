@@ -15,6 +15,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.0.3
+- 15.12.2026: Einstellung „Suchen über“: DuckDuckGo direkt oder über Tor (Tor Browser bzw. Tor-Dienst) – ohne
+  erreichbaren Tor geht die KI dann gar nicht ins Internet.
 - 15.12.2026: macOS (aus dem Quellcode, noch ungetestet): Downloads der Mac-Fassungen statt Linux, Papierkorb,
   Mitteilungen, Zwischenablage, Mikrofon, Rechtsklick, Netzwerk ansehen; unter Linux schließt die Aufnahme ihre Datei.
 - 15.12.2026: Installer und „Modell herunterladen“ bieten zusätzlich Qwen4-35B-A3B ohne Ablehnungen an (AtomicChat).

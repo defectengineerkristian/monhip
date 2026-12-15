@@ -9,7 +9,8 @@ from pathlib import Path
 import downloads
 import plattform
 
-_LABELS = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": "CPU", "sycl": "SYCL", "openvino": "OpenVINO"}
+_LABELS = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": "CPU", "sycl": "SYCL", "openvino": "OpenVINO",
+           "metal": "Metal"}
 
 
 def kind_rank(kind: str) -> int:

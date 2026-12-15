@@ -37,6 +37,15 @@ def precise_timer(on: bool):
 
 # Mausrad: Windows und macOS melden <MouseWheel> mit delta, X11 unter Tk 8.6 dagegen Taste 4 (hoch) bzw. 5 (runter)
 WHEEL_EVENTS = ("<MouseWheel>",) if sys.platform in ("win32", "darwin") else ("<MouseWheel>", "<Button-4>", "<Button-5>")
+# Rechtsklick (Kontextmenüs): Tk 8.6 meldet die rechte Maustaste unter macOS als Taste 2 (Tk 9 als 3); dort öffnet
+# auch Ctrl+Klick das Menü. Windows und Linux: Taste 3
+RIGHT_CLICK = ("<Button-2>", "<Button-3>", "<Control-Button-1>") if sys.platform == "darwin" else ("<Button-3>",)
+
+
+def bind_right_click(widget, callback, add: str | None = None):
+    """Kontextmenü an widget binden – auf allen Systemen mit der dort üblichen Maustaste."""
+    for event in RIGHT_CLICK:
+        widget.bind(event, callback, add)
 
 
 def wheel_delta(e) -> int:
@@ -569,7 +578,8 @@ class EditMenu:
         if register_menu:
             register_menu(self.menu)
         for cls in ("Text", "TEntry", "Entry"):
-            root.bind_class(cls, "<Button-3>", self._popup, add="+")
+            for event in RIGHT_CLICK:
+                root.bind_class(cls, event, self._popup, add="+")
 
     def _popup(self, e):
         w = e.widget

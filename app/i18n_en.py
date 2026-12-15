@@ -1412,4 +1412,9 @@ ENGLISH = {
     'Entlade das Sprachmodell für das Video …': 'Unloading the language model for the video …',
     'Lade das Videomodell …': 'Loading the video model …',
     'Erzeuge das Video (dauert einige Minuten) …': 'Generating the video (takes a few minutes) …',
+    'Dasselbe Modell ohne die üblichen Ablehnungen (von AtomicChat, Apache 2.0): Es beantwortet auch Fragen, die das Original verweigert. Q8_0 in zwei Teilen, mit Bildverständnis. Braucht ca. {0} GB Arbeits- und Grafikspeicher zusammen.': 'The same model without the usual refusals (by AtomicChat, Apache 2.0): it also answers questions the original declines. Q8_0 in two parts, with image understanding. Needs about {0} GB of RAM and graphics memory combined.',
+    'ffmpeg fehlt – unter macOS bitte mit Homebrew installieren: brew install ffmpeg': 'ffmpeg is missing – on macOS please install it with Homebrew: brew install ffmpeg',
+    'Auf GitHub wurde keine passende llama.cpp-Version für diesen Mac gefunden – mit Homebrew geht es auch: brew install llama.cpp (Monhip findet llama-server dann selbst).': 'No suitable llama.cpp version for this Mac was found on GitHub – Homebrew works too: brew install llama.cpp (Monhip then finds llama-server by itself).',
+    'whisper.cpp unter macOS bitte mit Homebrew installieren: brew install whisper-cpp – Monhip findet whisper-cli dann selbst.': 'On macOS, please install whisper.cpp with Homebrew: brew install whisper-cpp – Monhip then finds whisper-cli by itself.',
+    'Für die Aufnahme braucht Monhip unter macOS ffmpeg oder SoX – mit Homebrew: brew install ffmpeg': 'For recording on macOS, Monhip needs ffmpeg or SoX – with Homebrew: brew install ffmpeg',
 }

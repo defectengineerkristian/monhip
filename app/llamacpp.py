@@ -1,6 +1,7 @@
 """Eigener llama.cpp (unabhängig von LM Studio): installierte Versionen in server/ finden, Grafikkarte
 erkennen, passende llama-server-Version von github.com/ggml-org/llama.cpp laden – unter Windows die Zip-Dateien
-„bin-win-…“, unter Linux die tar.gz-Dateien „bin-ubuntu-…“ (laufen auch auf anderen aktuellen Distributionen)."""
+„bin-win-…“, unter Linux die tar.gz-Dateien „bin-ubuntu-…“ (laufen auch auf anderen aktuellen Distributionen), unter
+macOS „bin-macos-…“ (rechnet auf Apple-Prozessoren über Metal auf der Grafik)."""
 
 from i18n import tr
 
@@ -15,8 +16,8 @@ import plattform
 
 SERVER_DIR = plattform.DATA_DIR / "server"
 RELEASES_URL = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
-# Ordnername = Name der Zip- bzw. tar.gz-Datei (Linux-CPU ohne Art im Namen: dort „cpu“ ergänzt, siehe _folder)
-_FOLDER_RE = re.compile(r"llama-b(\d+)-bin-(?:win|ubuntu)-(.+)-(?:x64|arm64)$")
+# Ordnername = Name der Zip- bzw. tar.gz-Datei (Linux-CPU und macOS ohne Art im Namen: dort ergänzt, siehe _folder)
+_FOLDER_RE = re.compile(r"llama-b(\d+)-bin-(?:win|ubuntu|macos)-(.+)-(?:x64|arm64)$")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SERVER_EXE = plattform.exe("llama-server")
 
@@ -73,8 +74,20 @@ def _linux_gpus() -> list[str]:
     return names
 
 
+def _mac_gpu() -> str:
+    """macOS: Name der Grafik („Apple M2 Pro“, bei Intel-Macs etwa „AMD Radeon Pro 5500M“)."""
+    out = _run(["system_profiler", "SPDisplaysDataType"])
+    names = [line.split(":", 1)[1].strip() for line in out.splitlines() if line.strip().startswith("Chipset Model:")]
+    return names[0] if names else _run(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
+
+
 def detect_gpu() -> tuple[str, str, tuple[int, int] | None]:
-    """(Hersteller „nvidia“/„amd“/„intel“/„“, Name, höchste vom NVIDIA-Treiber unterstützte CUDA-Version)."""
+    """(Hersteller „nvidia“/„amd“/„intel“/„apple“/„“, Name, höchste vom NVIDIA-Treiber unterstützte CUDA-Version)."""
+    if plattform.MAC:
+        name = _mac_gpu()
+        vendor = next((v for v, keys in (("apple", ("apple",)), ("amd", ("amd", "radeon")), ("intel", ("intel",)))
+                       if any(k in name.lower() for k in keys)), "")
+        return vendor, name or tr("unbekannt"), None
     if plattform.WINDOWS:
         names = [n.strip() for n in _run(["powershell", "-NoProfile", "-Command",
                                           "(Get-CimInstance Win32_VideoController).Name"]).splitlines() if n.strip()]
@@ -93,11 +106,15 @@ def detect_gpu() -> tuple[str, str, tuple[int, int] | None]:
 # ---------------------------------------------------------------- Herunterladen
 
 def _pick_assets(release: dict, vendor: str, cuda: tuple[int, int] | None,
-                 linux: bool = not plattform.WINDOWS) -> tuple[str, list[dict]]:
-    """CUDA (höchste vom Treiber unterstützte, dazu die cudart-Datei), sonst Vulkan, sonst CPU."""
+                 linux: bool = not plattform.WINDOWS, mac: bool = plattform.MAC) -> tuple[str, list[dict]]:
+    """CUDA (höchste vom Treiber unterstützte, dazu die cudart-Datei), sonst Vulkan, sonst CPU. macOS: die eine
+    Fassung für den Prozessor (Apple: Metal, Intel: Prozessor) – als tar.gz, ältere Releases als zip."""
     arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
     tag = release["tag_name"]
     assets = {a["name"]: a for a in release.get("assets", [])}
+    if mac:
+        found = assets.get(f"llama-{tag}-bin-macos-{arch}.tar.gz") or assets.get(f"llama-{tag}-bin-macos-{arch}.zip")
+        return ("Metal" if arch == "arm64" else "CPU", [found]) if found else ("", [])
     system, ext = ("ubuntu", ".tar.gz") if linux else ("win", ".zip")
 
     def main(kind):
@@ -137,13 +154,19 @@ def plan() -> dict:
                     "size": sum(a["size"] for a in assets), "installed": (target / SERVER_EXE).is_file()}
     if plattform.WINDOWS:
         raise RuntimeError(tr('Auf GitHub wurde keine passende llama.cpp-Version für Windows gefunden.'))
+    if plattform.MAC:
+        raise RuntimeError(tr('Auf GitHub wurde keine passende llama.cpp-Version für diesen Mac gefunden – mit '
+                              'Homebrew geht es auch: brew install llama.cpp (Monhip findet llama-server dann selbst).'))
     raise RuntimeError(tr('Auf GitHub wurde keine passende llama.cpp-Version für Linux gefunden.'))
 
 
 def _folder(asset_name: str) -> str:
     """Ordner in server/ für eine Download-Datei: ihr Name ohne Endung; „llama-b1-bin-ubuntu-x64“ (Linux-CPU) wird zu
-    „llama-b1-bin-ubuntu-cpu-x64“, damit _FOLDER_RE die Art erkennt wie bei Windows („bin-win-cpu-x64“)."""
+    „llama-b1-bin-ubuntu-cpu-x64“, damit _FOLDER_RE die Art erkennt wie bei Windows („bin-win-cpu-x64“). macOS:
+    „bin-macos-arm64“ → „bin-macos-metal-arm64“, „bin-macos-x64“ → „bin-macos-cpu-x64“."""
     name = asset_name.removesuffix(".zip").removesuffix(".tar.gz")
+    name = re.sub(r"-bin-macos-arm64$", "-bin-macos-metal-arm64", name)
+    name = re.sub(r"-bin-macos-x64$", "-bin-macos-cpu-x64", name)
     return re.sub(r"-bin-ubuntu-(x64|arm64)$", r"-bin-ubuntu-cpu-\1", name)
 
 

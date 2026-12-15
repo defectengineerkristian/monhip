@@ -1,7 +1,9 @@
-"""Was je Betriebssystem anders ist – an einer Stelle, damit der übrige Code für Windows und Linux gleich bleibt.
+"""Was je Betriebssystem anders ist – an einer Stelle, damit der übrige Code für Windows, Linux und macOS gleich bleibt.
 
 Windows verhält sich wie bisher (os.startfile, Papierkorb der Shell, taskkill, PowerShell). Unter Linux übernehmen
 die üblichen Programme: xdg-open, gio trash, bash, dbus-send; fehlt eines, nennt need() das Paket, das es bringt.
+macOS (aus dem Quellcode, ohne Installer): open, trash bzw. der Finder, caffeinate, ein LaunchAgent; Programme aus
+Homebrew findet which() auch, wenn Monhip aus dem Dock startet (dort fehlt /opt/homebrew/bin im PATH).
 Funktionen für einzelne Bereiche (Bilder, Mikrofon, PDF-Seiten …) liegen in ihren Modulen und fragen hier nur ab,
 auf welchem System sie laufen.
 """
@@ -27,8 +29,13 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 EXE = ".exe" if WINDOWS else ""
 CONSOLE_ENCODING = "oem" if WINDOWS else "utf-8"  # Ausgabe von Konsolenprogrammen („oem“ gibt es nur unter Windows)
-UI_FONT = "Segoe UI" if WINDOWS else "sans-serif"  # Linux: die Schrift des Desktops (über fontconfig)
-MONO_FONT = "Consolas" if WINDOWS else "monospace"
+# Linux: die Schrift des Desktops (über fontconfig); macOS kennt „sans-serif“ nicht als Schriftname
+UI_FONT = "Segoe UI" if WINDOWS else "Helvetica Neue" if MAC else "sans-serif"
+MONO_FONT = "Consolas" if WINDOWS else "Menlo" if MAC else "monospace"
+# Bibliotheken neben einem heruntergeladenen Programm: Linux sucht sie über LD_LIBRARY_PATH, macOS über DYLD_LIBRARY_PATH
+LIBRARY_VAR = "DYLD_LIBRARY_PATH" if MAC else "LD_LIBRARY_PATH"
+# Homebrew (Apple-Prozessor bzw. Intel): Programme dort fehlen im PATH, wenn Monhip aus Finder oder Dock startet
+MAC_EXTRA_PATH = ("/opt/homebrew/bin", "/usr/local/bin")
 SHELL_LABEL = "PowerShell" if WINDOWS else "Bash"
 CAN_CONTROL = WINDOWS   # Programme bedienen (steuerung.py): Fenster und Eingaben gibt es nur über die Windows-API
 WAYLAND = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
@@ -62,12 +69,22 @@ def exe(name: str) -> str:
 
 
 def which(*names: str) -> str | None:
-    """Das erste der Programme, das im PATH liegt."""
+    """Das erste der Programme, das im PATH liegt (macOS: auch in den Ordnern von Homebrew)."""
     for name in names:
         found = shutil.which(name)
+        if not found and MAC:
+            found = shutil.which(name, path=os.pathsep.join(MAC_EXTRA_PATH))
         if found:
             return found
     return None
+
+
+def add_library_dirs(env: dict, dirs: list[str]) -> dict:
+    """Ordner mit Bibliotheken (.so bzw. .dylib) vor die Suchpfade des Systems setzen – unter Windows nichts (dort
+    sucht das System DLLs ohnehin neben dem Programm). Ändert env und gibt es zurück."""
+    if not WINDOWS:
+        env[LIBRARY_VAR] = os.pathsep.join(list(dirs) + [p for p in [env.get(LIBRARY_VAR)] if p])
+    return env
 
 
 def need(*names: str, package: str) -> str:
@@ -221,6 +238,9 @@ def show_in_folder(path):
     if WINDOWS:
         subprocess.Popen(f'explorer /select,"{path}"')
         return
+    if MAC:  # Finder öffnet den Ordner und markiert die Datei
+        subprocess.Popen(["open", "-R", str(path)], stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
+        return
     if LINUX and which("dbus-send"):  # org.freedesktop.FileManager1: Nautilus, Dolphin, Nemo, Caja, Thunar …
         try:
             r = subprocess.run(["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.FileManager1",
@@ -238,6 +258,9 @@ def recycle(p: Path):
     """Datei/Ordner in den Papierkorb verschieben (dort wiederherstellbar)."""
     if WINDOWS:
         _recycle_windows(p)
+        return
+    if MAC:
+        _recycle_mac(p)
         return
     gio = which("gio")
     if gio:
@@ -263,6 +286,37 @@ def _recycle_windows(p: Path):
     rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
     if rc or op.fAnyOperationsAborted:
         raise OSError(f"Konnte {p} nicht in den Papierkorb verschieben (Code {rc}).")
+
+
+# Finder: Objekt in den Papierkorb legen („Zurücklegen“ geht danach) – der Pfad kommt als Argument, nie in den Text
+_FINDER_TRASH = ("on run argv", 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)', "end run")
+
+
+def _recycle_mac(p: Path):
+    """macOS: in den Papierkorb des Benutzers. Erst das Programm trash (ab macOS 15 eingebaut), dann der Finder (fragt
+    beim ersten Mal, ob Monhip ihn steuern darf), zuletzt selbst nach ~/.Trash verschieben (ohne „Zurücklegen“)."""
+    p = Path(os.path.abspath(p))
+    if not os.path.lexists(p):
+        raise FileNotFoundError(f"{p} gibt es nicht.")
+    attempts = []
+    tool = which("trash")
+    if tool:
+        attempts.append([tool, str(p)])
+    attempts.append(["osascript", *(arg for line in _FINDER_TRASH for arg in ("-e", line)), str(p)])
+    for args in attempts:
+        try:
+            subprocess.run(args, capture_output=True, stdin=DEVNULL, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if not os.path.lexists(p):
+            return
+    trash = Path.home() / ".Trash"
+    trash.mkdir(exist_ok=True)
+    name, n = p.name, 1
+    while os.path.lexists(trash / name):
+        n += 1
+        name = f"{p.stem} {n}{p.suffix}"
+    shutil.move(str(p), str(trash / name))
 
 
 def trash_home(p: Path, base: Path | None = None):
@@ -367,11 +421,16 @@ def keep_awake(on: bool):
             _awake = None
         return
     if on:
-        tool = which("systemd-inhibit")
-        if tool:
+        # Linux: systemd-inhibit; macOS: caffeinate -i (kein Ruhezustand) – mit -w endet es spätestens mit Monhip
+        args = None
+        if MAC and which("caffeinate"):
+            args = [which("caffeinate"), "-i", "-w", str(os.getpid())]
+        elif which("systemd-inhibit"):
+            args = [which("systemd-inhibit"), "--what=sleep", "--who=Monhip", "--why=Rechenstation", "--mode=block",
+                    "sleep", "infinity"]
+        if args:
             try:
-                _awake = popen([tool, "--what=sleep", "--who=Monhip", "--why=Rechenstation", "--mode=block",
-                                "sleep", "infinity"], bound=True, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
+                _awake = popen(args, bound=True, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
             except OSError:
                 _awake = None
         return
@@ -394,7 +453,12 @@ def _autostart_command() -> list[str]:
     return [str(python), str(CODE_DIR / "Monhip.pyw")]
 
 
+MAC_AGENT = "de.monhip.autostart"  # LaunchAgent unter macOS (~/Library/LaunchAgents/<Name>.plist)
+
+
 def _autostart_file() -> Path:
+    if MAC:
+        return Path.home() / "Library" / "LaunchAgents" / f"{MAC_AGENT}.plist"
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "monhip.desktop"
 
 
@@ -424,7 +488,13 @@ def set_autostart(on: bool):
                     pass
         return
     f = _autostart_file()
-    if on:
+    if on and MAC:  # LaunchAgent: startet beim Anmelden einmal (RunAtLoad), ohne Neustart nach dem Beenden
+        import plistlib
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "wb") as out:
+            plistlib.dump({"Label": MAC_AGENT, "ProgramArguments": _autostart_command(), "RunAtLoad": True,
+                           "WorkingDirectory": str(CODE_DIR)}, out)
+    elif on:
         import shlex
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("[Desktop Entry]\nType=Application\nName=Monhip\nExec=" + shlex.join(_autostart_command())

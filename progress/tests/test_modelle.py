@@ -63,6 +63,19 @@ class Catalog(unittest.TestCase):
         self.assertEqual(files[0][0], "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/"
                                       "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf")
 
+    def test_uncensored_variant_in_its_own_folder(self):
+        """Die Fassung ohne Ablehnungen liegt in einem eigenen Ordner – ihr Bildverständnis (mmproj) findet Monhip
+        dort neben dem ersten Teil, und die Teile vermischen sich nicht mit denen des Originals."""
+        files = backend.catalog_files("qwen4-35b-a3b-uncensored", Path("modelle"))
+        self.assertEqual([d.as_posix() for _, d in files],
+                         [f"modelle/Qwen4-35B-A3B-Uncensored/Qwen4-35B-A3B-Uncensored-Q8_0-0000{i}-of-00002.gguf"
+                          for i in (1, 2)] + ["modelle/Qwen4-35B-A3B-Uncensored/mmproj-Qwen4-35B-A3B-F16.gguf"])
+        self.assertEqual(files[1][0], "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/"
+                                      "Qwen4-35B-A3B-Uncensored-Q8_0-00002-of-00002.gguf")
+        folders = [e["folder"] for e in backend.CATALOG.values()]
+        self.assertEqual(len(folders), len(set(folders)))
+        self.assertEqual(backend.model_name(files[0][1]), "Qwen4-35B-A3B-Uncensored-Q8_0")
+
     @unittest.skipUnless(INSTALLER_SRC.is_dir(), "Quellen der Installer nur auf dem Entwicklungsrechner")
     def test_same_as_windows_installer(self):
         """Der Installer (Model.cs) und Monhip (backend.CATALOG) bieten dieselben Modelle mit denselben Dateien an."""
@@ -75,7 +88,7 @@ class Catalog(unittest.TestCase):
             need = float(re.search(r"NeedGb = ([\d.]+)", block).group(1))
             installer[repo] = (folder, tuple(files), need)
         monhip = {e["repo"]: (e["folder"], tuple(e["files"]), float(e["need_gb"])) for e in backend.CATALOG.values()}
-        self.assertEqual(len(installer), 1)
+        self.assertEqual(len(installer), 2)  # Qwen4-35B-A3B und die Fassung ohne Ablehnungen (AtomicChat)
         self.assertEqual(installer, monhip)
 
     @unittest.skipUnless(INSTALLER_SRC.is_dir(), "Quellen der Installer nur auf dem Entwicklungsrechner")

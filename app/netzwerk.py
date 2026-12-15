@@ -4,7 +4,7 @@ Anmeldung am Router, keine festen Adressen.
 
 - dieser_pc: offene Verbindungen je Programm mit den Namen der Gegenstellen (Reverse-DNS) und die Datenmenge je
   Netzwerkkarte seit dem Start. Windows: Get-NetTCPConnection, Get-Process, Get-NetAdapterStatistics; Linux: ss und
-  /proc/net/dev (Programmnamen dort nur für eigene Prozesse).
+  /proc/net/dev (Programmnamen dort nur für eigene Prozesse); macOS: lsof, netstat -ib, arp -an, route (ebenso).
 - heimnetz: Geräte im eigenen Netz (das /24-Netz um die eigene Adresse): ein leeres UDP-Paket an jede Adresse bringt
   den Rechner dazu, per ARP nachzufragen – wer antwortet, steht danach in seiner Nachbartabelle (Windows: Get-NetNeighbor,
   Linux: /proc/net/arp). Namen über Reverse-DNS (die meisten Router kennen die Namen ihrer Geräte) und UPnP (Fernseher,
@@ -191,9 +191,71 @@ def parse_proc_net_route(text: str) -> str:
     return ""
 
 
+def parse_lsof(text: str) -> list[dict]:
+    """macOS: „lsof -nP -iTCP -sTCP:ESTABLISHED“ → [{"p", "ip", "port"}] (Programmnamen nur für eigene Prozesse)."""
+    out = []
+    for line in text.splitlines()[1:]:
+        cols = line.split()
+        peer = next((c.split("->", 1)[1] for c in cols if "->" in c), "")
+        m = re.match(r"^\[?(.+?)\]?:(\d+)$", peer)
+        if cols and m:
+            out.append({"p": cols[0].replace("\\x20", " "), "ip": m.group(1).removeprefix("::ffff:"),
+                        "port": int(m.group(2))})
+    return out
+
+
+def parse_netstat_ib(text: str) -> list[dict]:
+    """macOS: „netstat -ibn“ → Datenmenge je Netzwerkkarte (eine Zeile „<Link#…>“ je Karte; die Spalten werden von
+    rechts gezählt, weil „Address“ bei manchen Karten fehlt). Karten ohne Verkehr (viele virtuelle) fallen weg."""
+    out, seen = [], set()
+    for line in text.splitlines()[1:]:
+        cols = line.split()
+        if len(cols) < 9 or not cols[2].startswith("<Link#") or cols[0] in seen or cols[0].startswith("lo"):
+            continue
+        try:
+            rx, tx = int(cols[-5]), int(cols[-2])
+        except ValueError:
+            continue
+        seen.add(cols[0])
+        if rx or tx:
+            out.append({"name": cols[0], "rx": rx, "tx": tx})
+    return out
+
+
+def parse_arp_an(text: str) -> list[dict]:
+    """macOS (und BSD): „arp -an“ → Nachbarn mit Antwort – ohne „(incomplete)“, Rundruf und Multicast."""
+    out = []
+    for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on", text):
+        ip, mac = m.group(1), ":".join(part.zfill(2) for part in m.group(2).lower().split(":"))
+        if mac != "ff:ff:ff:ff:ff:ff" and not 224 <= int(ip.split(".")[0]) <= 239:
+            out.append({"ip": ip, "mac": mac, "state": "Reachable"})
+    return out
+
+
+def parse_route_get(text: str) -> str:
+    """macOS: Standard-Gateway aus „route -n get default“."""
+    m = re.search(r"gateway:\s*(\d+\.\d+\.\d+\.\d+)", text)
+    return m.group(1) if m else ""
+
+
+def _mac_view() -> dict:
+    data = {"c": [], "a": [], "gw": "", "n": [], "cat": []}
+    for key, args, parse in (("c", ["lsof", "-nP", "-iTCP", "-sTCP:ESTABLISHED"], parse_lsof),
+                             ("a", ["netstat", "-ibn"], parse_netstat_ib), ("n", ["arp", "-an"], parse_arp_an),
+                             ("gw", ["route", "-n", "get", "default"], parse_route_get)):
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+            data[key] = parse(r.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return data
+
+
 def local_view() -> dict:
     """Was dieses Benutzerkonto sieht: {"c": Verbindungen, "a": Netzwerkkarten, "gw": Gateway, "n": Nachbarn,
     "cat": Netzwerk-Kategorien (nur Windows)}."""
+    if plattform.MAC:
+        return _mac_view()
     if plattform.WINDOWS:
         try:
             return _powershell_json()

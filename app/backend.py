@@ -40,6 +40,14 @@ CATALOG = {
         "files": ("Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
                   "mmproj-F16.gguf"),
         "gb": 56.7, "need_gb": 64},
+    # dasselbe Modell ohne die üblichen Ablehnungen (AtomicChat, Apache 2.0) – im Hauptordner die Fassung v6; die
+    # freiwillige „Repair-LoRA“ daneben (kürzere Antworten) übergibt Monhip beim Laden nicht
+    "qwen4-35b-a3b-uncensored": {
+        "name": "Qwen4-35B-A3B Uncensored · Q8_0", "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+        "folder": "Qwen4-35B-A3B-Uncensored",
+        "files": ("Qwen4-35B-A3B-Uncensored-Q8_0-00001-of-00002.gguf",
+                  "Qwen4-35B-A3B-Uncensored-Q8_0-00002-of-00002.gguf", "mmproj-Qwen4-35B-A3B-F16.gguf"),
+        "gb": 56.7, "need_gb": 64},
 }
 
 
@@ -164,12 +172,13 @@ def _end_with_app(proc: subprocess.Popen) -> bool:
 
 
 def library_dirs(exe_dir: Path) -> list[str]:
-    """Linux: Ordner mit Bibliotheken für LD_LIBRARY_PATH – der von llama-server und direkte Unterordner mit .so-Dateien.
+    """Linux/macOS: Ordner mit Bibliotheken (plattform.add_library_dirs) – der des Programms und direkte Unterordner
+    mit .so- bzw. .dylib-Dateien.
     Monhip bis 02.11.2026 ließ die CUDA-Laufzeit beim Entpacken in cudart-llama-…/ liegen; so läuft auch eine solche
     Installation auf der Grafikkarte, ohne sie neu herunterzuladen."""
     dirs = [exe_dir]
     try:
-        dirs += sorted(d for d in exe_dir.iterdir() if d.is_dir() and any(d.glob("*.so*")))
+        dirs += sorted(d for d in exe_dir.iterdir() if d.is_dir() and (any(d.glob("*.so*")) or any(d.glob("*.dylib"))))
     except OSError:
         pass
     return [str(d) for d in dirs]
@@ -212,7 +221,7 @@ def fit_margin(mmproj: Path | None) -> int:
 
 class ManagedServer:
     """Gemeinsam für llama-server (LlamaServer) und sd-server (sdcpp.ImageServer): ein Programm im Hintergrund, das
-    ein Modell geladen hält. _spawn startet es (Programmordner im PATH, unter Linux auch LD_LIBRARY_PATH, Befehlszeile
+    ein Modell geladen hält. _spawn startet es (Programmordner im PATH, unter Linux/macOS auch der Bibliothekspfad, Befehlszeile
     ins Server-Log), _watch bindet es an Monhip und leitet seine Ausgabe ins Server-Log, stop beendet es."""
 
     def __init__(self, log_cb):
@@ -237,9 +246,8 @@ class ManagedServer:
         exe_dir = str(Path(exe).parent)
         environ["PATH"] = os.pathsep.join([exe_dir, environ.get("PATH", "")])
         environ.update(env or {})
-        if not plattform.WINDOWS:  # die .so-Dateien liegen neben dem Programm (Windows sucht DLLs dort selbst)
-            environ["LD_LIBRARY_PATH"] = os.pathsep.join(
-                library_dirs(Path(exe_dir)) + [p for p in [environ.get("LD_LIBRARY_PATH")] if p])
+        # die .so- bzw. .dylib-Dateien liegen neben dem Programm (Windows sucht DLLs dort selbst)
+        plattform.add_library_dirs(environ, library_dirs(Path(exe_dir)))
         if adjust:
             environ = adjust(environ)
         self.log_cb("> " + (subprocess.list2cmdline(args) if plattform.WINDOWS else shlex.join(args)) + "\n")

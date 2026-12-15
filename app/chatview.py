@@ -24,7 +24,7 @@ import icons
 import plattform
 from markdown_lite import ListLevels, classify, closes_fence, inline, is_separator_row, plain, split_row
 from themes import FAMILY, mix_hex
-from widgets import PopupMenu, bind_wheel, precise_timer, rounded, wheel_delta
+from widgets import PopupMenu, bind_right_click, bind_wheel, precise_timer, rounded, wheel_delta
 
 MONO = plattform.MONO_FONT
 MAX_COLUMN = 820          # maximale Breite der Chatspalte (Pixel bei 100 %)
@@ -142,7 +142,7 @@ class ChatView:
         self._readonly()
         t.bind("<Configure>", self._on_configure, add="+")
         bind_wheel(t, self._on_wheel)
-        t.bind("<Button-3>", self._on_context)
+        bind_right_click(t, self._on_context)
         t.bind("<ButtonPress-1>", lambda e: self._hide_quote_pop(), add="+")
         t.bind("<ButtonRelease-1>", self._on_release, add="+")
         t.tag_bind("clickable", "<Enter>", self._on_enter_click)
@@ -510,7 +510,7 @@ class ChatView:
             if files:
                 c = self._canvas("arrow")
                 self._bind_cards(c)
-                c.bind("<Button-3>", lambda e, c=c: self._on_file_menu(e, self._card_path(c)))
+                bind_right_click(c, lambda e, c=c: self._on_file_menu(e, self._card_path(c)))
                 self.bubbles.append((c, "files", files))
                 self._draw_files(c, files)
                 if text:
@@ -521,7 +521,7 @@ class ChatView:
                 first = False
             if text or not files:
                 c = self._canvas("arrow")
-                c.bind("<Button-3>", lambda e, s=text: self._on_bubble_menu(e, s))
+                bind_right_click(c, lambda e, s=text: self._on_bubble_menu(e, s))
                 self.bubbles.append((c, "bubble", text))
                 self._draw_bubble(c, text)
                 if actions is not None:
@@ -717,7 +717,7 @@ class ChatView:
                 hover.append(c)
             if text:
                 c = self._canvas("arrow")
-                c.bind("<Button-3>", lambda e, s=text: self._on_bubble_menu(e, s))
+                bind_right_click(c, lambda e, s=text: self._on_bubble_menu(e, s))
                 self.bubbles.append((c, "obubble", text))
                 self._draw_bubble(c, text, other=True)
                 self._embed(c, "other_a")

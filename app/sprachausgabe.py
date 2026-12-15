@@ -78,8 +78,8 @@ VOICES = {
 }
 DEFAULT_VOICES = {"de": "de_DE-thorsten-medium", "en": "en_US-amy-medium"}  # je Sprache der Oberfläche
 SPEEDS = {"slow": 1.2, "normal": 1.0, "fast": 0.85}  # --length_scale: größer = langsamer
-# Linux: Programme zum Abspielen (Name, Argumente vor der Datei)
-PLAYERS = (("pw-play", ()), ("paplay", ()), ("aplay", ("-q",)))
+# Linux und macOS: Programme zum Abspielen (Name, Argumente vor der Datei) – afplay ist in macOS eingebaut
+PLAYERS = (("pw-play", ()), ("paplay", ()), ("aplay", ("-q",)), ("afplay", ()))
 
 
 def voice_key(name: str | None, language: str = "de") -> str:
@@ -133,15 +133,16 @@ def describe(key: str) -> str:
 
 # ---------------------------------------------------------------- Herunterladen
 
-def asset_name(windows: bool | None = None, machine: str | None = None) -> str | None:
+def asset_name(windows: bool | None = None, machine: str | None = None, mac: bool | None = None) -> str | None:
     """Name des fertigen Programms auf GitHub – None, wenn es für diesen Prozessor keines gibt."""
     if plattform.WINDOWS if windows is None else windows:
         return "piper_windows_amd64.zip"  # läuft auf Windows für ARM über die x64-Emulation
     machine = (platform.machine() if machine is None else machine).lower()
+    system = "macos" if (plattform.MAC if mac is None else mac) else "linux"
     if machine in ("x86_64", "amd64"):
-        return "piper_linux_x86_64.tar.gz"
+        return "piper_macos_x64.tar.gz" if system == "macos" else "piper_linux_x86_64.tar.gz"
     if machine in ("aarch64", "arm64"):
-        return "piper_linux_aarch64.tar.gz"
+        return f"piper_{system}_aarch64.tar.gz"
     return None
 
 
@@ -357,9 +358,7 @@ class _Piper:
         args = [str(exe), "--model", _arg_path(VOICE_DIR / f"{voice}.onnx"), "--output_dir", _arg_path(folder),
                 "--length_scale", f"{speed:g}", "--sentence_silence", "0.25"]
         env = os.environ.copy()
-        if not plattform.WINDOWS:  # die .so-Dateien liegen neben dem Programm
-            env["LD_LIBRARY_PATH"] = os.pathsep.join(
-                library_dirs(exe.parent) + [p for p in [env.get("LD_LIBRARY_PATH")] if p])
+        plattform.add_library_dirs(env, library_dirs(exe.parent))  # .so/.dylib neben dem Programm
         self.proc = plattform.popen(args, bound=True, cwd=str(exe.parent), env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         _end_with_app(self.proc)

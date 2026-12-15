@@ -1,8 +1,8 @@
 # Monhip
 
-A desktop app for local AI on Windows and Linux, in English or German: chat with GGUF
-models, work with files and documents, create images, videos and 3D models, and collaborate in
-Teamwork rooms. Everything runs on your own computer.
+A desktop app for local AI on Windows and Linux (macOS from source, experimental), in English or German:
+chat with GGUF models, work with files and documents, create images, videos and 3D models, and
+collaborate in Teamwork rooms. Everything runs on your own computer.
 
 ## Features
 
@@ -34,6 +34,7 @@ Teamwork rooms. Everything runs on your own computer.
 
 - **Windows:** `Monhip-Setup.exe`
 - **Debian/Ubuntu:** `sudo apt install ./monhip_<version>_all.deb`
+- **macOS:** no installer yet – run it from source (see below).
 
 Both are available under [Releases](https://github.com/defectengineerkristian/monhip/releases)
 and in [`installer/`](installer/). Updates: *Settings → Advanced → Check for updates* (handy on Linux
@@ -56,6 +57,14 @@ sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 me
     poppler-utils libnotify-bin xclip wl-clipboard tkdnd pipewire-bin alsa-utils
 ```
 
+On macOS, use Python from [python.org](https://www.python.org/downloads/macos/) (it includes Tkinter). Monhip
+downloads llama.cpp and the image engine for Apple Silicon itself; a few extras come from
+[Homebrew](https://brew.sh):
+
+```sh
+brew install ffmpeg whisper-cpp poppler   # videos, audiobooks and the microphone · speech recognition · scanned PDFs
+```
+
 ## First steps
 
 1. **Settings → Models:** click **Download / update llama.cpp**, then **Download…** for a
@@ -75,4 +84,6 @@ sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 me
   (the browser then opens in its own window).
 - Linux: install `whisper-cli` yourself for speech recognition; controlling other
   applications is only available on Windows.
+- macOS: experimental and not yet tested on a real Mac. Not available there: 3D models (no engine for macOS),
+  controlling other applications, drag and drop of files. Image and video generation need Apple Silicon.
 - Changes: [development notes (German)](progress/FORTSCHRITT.md).

@@ -6,6 +6,7 @@ setup(root, theme, ui_scale) einmal in App.__init__; ohne setup fallen die Meldu
 
 from i18n import error_text, tr
 
+import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -153,7 +154,8 @@ def _show(kind: str, title: str, message: str, parent: tk.Misc | None, extra: di
     win.bind("<Return>", lambda e: default.invoke())
     win.bind("<Escape>", lambda e: close(False))
     win.protocol("WM_DELETE_WINDOW", lambda: close(False))
-    win.bind("<Control-c>", lambda e: (win.clipboard_clear(), win.clipboard_append(message)))
+    for key in ("<Control-c>", "<Command-c>") if sys.platform == "darwin" else ("<Control-c>",):  # macOS: auch ⌘C
+        win.bind(key, lambda e: (win.clipboard_clear(), win.clipboard_append(message)))
     if winsound:
         try:
             winsound.MessageBeep(sound)

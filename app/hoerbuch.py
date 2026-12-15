@@ -119,7 +119,10 @@ def _cuda_names(major: int) -> list[str]:
 def backend_of(exe: Path) -> str:
     m = _FOLDER_RE.match(exe.parent.name)
     kind = m.group(2) if m else ""
-    return "cuda" if kind.startswith("cuda") else "vulkan" if kind.startswith("vulkan") else "cpu"
+    for name in ("cuda", "vulkan", "metal"):  # Metal: macOS auf Apple-Prozessoren
+        if kind.startswith(name):
+            return name
+    return "cpu"
 
 
 def model_path(voice: str) -> Path:
@@ -159,7 +162,12 @@ def _version(tag: str) -> int:
 
 def _pick(assets: dict, vendor: str, cuda) -> tuple[str, dict | None]:
     """Passende Fassung von audio.cpp: Windows – CUDA (höchstens die vom Treiber unterstützte), sonst Prozessor;
-    Linux – Vulkan (NVIDIA, AMD, Intel), sonst Prozessor."""
+    Linux – Vulkan (NVIDIA, AMD, Intel), sonst Prozessor; macOS – Metal (Apple-Prozessor) bzw. Prozessor (Intel)."""
+    if plattform.MAC:
+        apple = platform.machine().lower() == "arm64"
+        ending = "macos-arm64-metal.tar.gz" if apple else "macos-x64-cpu.tar.gz"
+        name = next((n for n in assets if n.endswith(ending)), None)
+        return ("metal" if apple else "cpu", assets[name]) if name else ("", None)
     if plattform.WINDOWS:
         if vendor == "nvidia":
             found = sorted(((int(m.group(1)), int(m.group(2))), n) for n in assets
@@ -259,7 +267,9 @@ def install(p: dict, progress, cancel):
 
 def ffmpeg_download() -> tuple[tuple, Path]:
     """Neuestes ffmpeg (LGPL) auf GitHub (Netzwerk – im Thread): ((name, url, größe, sha), Zielordner). Braucht auch der
-    Bereich „Medien“ für Videos (Vorschaubild, Abspielen)."""
+    Bereich „Medien“ für Videos (Vorschaubild, Abspielen). Für macOS gibt es dort keine fertigen Pakete."""
+    if plattform.MAC:
+        raise RuntimeError(tr('ffmpeg fehlt – unter macOS bitte mit Homebrew installieren: brew install ffmpeg'))
     rel = downloads.get_json(FFMPEG_URL)
     want = (r"ffmpeg-n(\d+)\.(\d+)-latest-win64-lgpl-[\d.]+\.zip$" if plattform.WINDOWS else
             r"ffmpeg-n(\d+)\.(\d+)-latest-linux(?:arm)?64-lgpl-[\d.]+\.tar\.xz$")
@@ -369,10 +379,7 @@ def _wav_seconds(path: Path) -> float:
 def _environment(exe: Path) -> dict:
     env = os.environ.copy()
     env["PATH"] = os.pathsep.join([str(exe.parent), env.get("PATH", "")])
-    if not plattform.WINDOWS:
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(
-            library_dirs(exe.parent) + [p for p in [env.get("LD_LIBRARY_PATH")] if p])
-    return env
+    return plattform.add_library_dirs(env, library_dirs(exe.parent))
 
 
 def voice_args(voice: str, language: str) -> list[str]:

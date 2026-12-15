@@ -121,6 +121,9 @@ def plan(model: str = DEFAULT_MODEL) -> dict:
 def _plan_linux(model: str) -> dict:
     """Linux: nur das Modell laden – whisper-cli muss schon da sein (fertige Programme gibt es nur für Windows)."""
     exe = find_cli()
+    if not exe and plattform.MAC:
+        raise RuntimeError(tr('whisper.cpp unter macOS bitte mit Homebrew installieren: brew install whisper-cpp – '
+                              'Monhip findet whisper-cli dann selbst.'))
     if not exe:
         raise RuntimeError(tr(
             'whisper.cpp gibt es für Linux nicht als fertiges Programm. Installiere whisper-cli über die '
@@ -176,6 +179,12 @@ def transcribe(audio: Path, model: str = DEFAULT_MODEL, language: str = "de", gp
 RECORDERS = (("pw-record", ("--rate", "16000", "--channels", "1", "--format", "s16")),
              ("parecord", ("--rate=16000", "--channels=1", "--format=s16le", "--file-format=wav")),
              ("arecord", ("-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav")))
+# macOS hat kein Aufnahmeprogramm an Bord: ffmpeg (Gerät „:0“ = Standardmikrofon über AVFoundation) oder rec aus SoX
+# (beide über Homebrew) – beide schreiben die Datei nach SIGINT sauber zu Ende. macOS fragt beim ersten Mal, ob Python
+# das Mikrofon benutzen darf.
+MAC_RECORDERS = (("ffmpeg", ("-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":0", "-ar", "16000",
+                             "-ac", "1", "-sample_fmt", "s16", "-y")),
+                 ("rec", ("-q", "-r", "16000", "-c", "1", "-b", "16")))
 
 
 class Recorder:
@@ -251,15 +260,20 @@ class LinuxRecorder(Recorder):
 
     def start(self):
         self.cancel()
-        for name, args in RECORDERS:
+        for name, args in MAC_RECORDERS if plattform.MAC else RECORDERS:
             exe = plattform.which(name)
             if exe:
                 break
         else:
+            if plattform.MAC:
+                raise RuntimeError(tr('Für die Aufnahme braucht Monhip unter macOS ffmpeg oder SoX – mit Homebrew: '
+                                      'brew install ffmpeg'))
             raise RuntimeError(tr('Für die Aufnahme fehlt pw-record, parecord oder arecord (Paket pipewire-bin, '
                                   'pulseaudio-utils bzw. alsa-utils).'))
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
-        self._file = Path(tempfile.mkstemp(prefix="aufnahme-", suffix=".wav", dir=TEMP_DIR)[1])
+        fd, name = tempfile.mkstemp(prefix="aufnahme-", suffix=".wav", dir=TEMP_DIR)
+        os.close(fd)  # nur den Namen reservieren – sonst blieb je Aufnahme eine Datei offen (das Programm schreibt selbst)
+        self._file = Path(name)
         try:
             self._proc = plattform.popen([exe, *args, str(self._file)], bound=True, stdin=subprocess.DEVNULL,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

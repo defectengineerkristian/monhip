@@ -59,7 +59,7 @@ from backend import (CATALOG, LlamaServer, catalog_files, find_mmproj, find_mode
 from chatview import ChatView
 from teamwork import RoomMode
 from themes import FAMILY, THEMES, ThemeManager, label_to_key, mix_hex
-from widgets import EditMenu, ModeSwitch, PopupMenu, precise_timer, rounded, scrolled
+from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, precise_timer, rounded, scrolled
 
 VERSION = "0.0.3"  # auf GitHub als Release „v0.0.3“ (danach richtet sich das Update im Installer)
 TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht: ihre Uhrzeit fürs Modell (_api_message)
@@ -286,7 +286,8 @@ class App:
         self.refresh_chat_list()
         self.new_chat()
         self.set_mode(self.cfg.get("mode", "chat"))
-        root.bind("<Control-n>", lambda e: self.images.new_image() if self.mode == "images" else self.new_chat())
+        for key in ("<Control-n>", "<Command-n>") if plattform.MAC else ("<Control-n>",):  # macOS: auch ⌘N
+            root.bind(key, lambda e: self.images.new_image() if self.mode == "images" else self.new_chat())
         root.after(300, lambda: filedrop.enable_drop(root, self._on_drop))
         self.root.after(50, self._poll_events)
         self.root.after(3000, self._check_reminders)  # auch verpasste vom letzten Mal
@@ -363,7 +364,7 @@ class App:
         tree.bind("<Motion>", self._on_tree_hover)
         tree.bind("<Leave>", self._on_tree_leave)
         tree.bind("<Button-1>", self._on_tree_click)
-        tree.bind("<Button-3>", self._on_tree_menu)
+        bind_right_click(tree, self._on_tree_menu)
         tree.bind("<F2>", lambda e: self.rename_chat(self._current_tree_chat()))
         tree.bind("<Delete>", lambda e: self.delete_chat(self._current_tree_chat()))
         self.chat_tree = tree
@@ -3904,6 +3905,10 @@ class App:
                 'Mixture-of-Experts mit Bildverständnis: Je Schritt sind nur 3 Mrd. Parameter aktiv, deshalb schnell – auch '
                 'wenn ein Teil im Arbeitsspeicher liegt. Q8_0 ist nahezu verlustfrei, in zwei Teilen. Braucht ca. {0} GB '
                 'Arbeits- und Grafikspeicher zusammen.', CATALOG["qwen4-35b-a3b"]["need_gb"]),
+            "qwen4-35b-a3b-uncensored": tr(
+                'Dasselbe Modell ohne die üblichen Ablehnungen (von AtomicChat, Apache 2.0): Es beantwortet auch Fragen, '
+                'die das Original verweigert. Q8_0 in zwei Teilen, mit Bildverständnis. Braucht ca. {0} GB Arbeits- und '
+                'Grafikspeicher zusammen.', CATALOG["qwen4-35b-a3b-uncensored"]["need_gb"]),
         }
         choices = {f"{e['name']}  ({e['gb']:.0f} GB)": key for key, e in CATALOG.items()}
         own = tr('Eigener Direktlink …')

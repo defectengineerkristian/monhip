@@ -266,18 +266,23 @@ def _rocm_available(version: str) -> bool:
 
 
 def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None,
-          linux: bool = not plattform.WINDOWS, gpu: str = "") -> tuple[str, list[dict]]:
+          linux: bool = not plattform.WINDOWS, gpu: str = "", mac: bool = plattform.MAC) -> tuple[str, list[dict]]:
     """Windows: NVIDIA mit Treiber für CUDA 12 → CUDA (dazu die Laufzeit cudart), sonst mit Grafikkarte Vulkan, sonst
     Prozessor. RX 9070 XT unter Windows: ROCm; fehlende Laufzeitpakete werden im Download-Plan ergänzt.
-    Linux: mit Grafikkarte Vulkan, sonst Prozessor. Die Programme gibt es nur für x64."""
-    if platform.machine().lower() not in ("amd64", "x86_64", "x64"):
-        return "", []
+    Linux: mit Grafikkarte Vulkan, sonst Prozessor. Die Programme gibt es nur für x64 – und für macOS auf
+    Apple-Prozessoren (Metal), für Intel-Macs keine."""
+    machine = platform.machine().lower()
     names = sorted(a["name"] for a in release.get("assets", []))
     assets = {a["name"]: a for a in release.get("assets", [])}
 
     def find(pattern: str) -> dict | None:
         return next((assets[n] for n in names if re.fullmatch(pattern, n)), None)
 
+    if mac:
+        found = find(r"sd-master-[0-9a-f]+-bin-Darwin-macOS-[\d.]+-arm64\.zip") if machine == "arm64" else None
+        return ("metal", [found]) if found else ("", [])
+    if machine not in ("amd64", "x86_64", "x64"):
+        return "", []
     if linux:
         vulkan = find(r"sd-master-[0-9a-f]+-bin-Linux-Ubuntu-[\d.]+-x86_64-vulkan\.zip")
         cpu = find(r"sd-master-[0-9a-f]+-bin-Linux-Ubuntu-[\d.]+-x86_64\.zip")

@@ -115,8 +115,7 @@ def _environment(exe: Path) -> dict:
     env = os.environ.copy()
     env["PATH"] = os.pathsep.join([str(exe.parent), env.get("PATH", "")])
     if not plattform.WINDOWS:
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(
-            library_dirs(exe.parent) + [p for p in [env.get("LD_LIBRARY_PATH")] if p])
+        plattform.add_library_dirs(env, library_dirs(exe.parent))
     elif exe.parent.name.endswith("-rocm"):
         env = rocm_runtime.environment(exe, env)
     return env

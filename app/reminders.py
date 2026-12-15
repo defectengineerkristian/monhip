@@ -116,6 +116,8 @@ def notify(title: str, text: str, reminder: bool = True) -> bool:
     """Windows-Benachrichtigung (unten rechts). reminder: mit Erinnerungston, bleibt stehen, bis man sie wegklickt –
     sonst eine gewöhnliche, die nach ein paar Sekunden ins Info-Center wandert (z. B. „Antwort fertig“). Blockiert
     ~1 s – im Thread aufrufen."""
+    if plattform.MAC:
+        return _notify_mac(title, text, reminder)
     if not plattform.WINDOWS:
         return _notify_linux(title, text, reminder)
     visual = (f"<visual><binding template='ToastGeneric'><text>{escape(title)}</text>"
@@ -132,6 +134,19 @@ $xml.LoadXml({plattform.ps_quote(xml)})
     [Windows.UI.Notifications.ToastNotification]::new($xml))
 'ok'""")
     return out.endswith("ok")
+
+
+def _notify_mac(title: str, text: str, reminder: bool = True) -> bool:
+    """macOS: Mitteilung über osascript (eingebaut); eine Erinnerung mit Ton. Titel und Text kommen als Argumente –
+    nie in den Skripttext, sonst könnte ein Anführungszeichen darin eigenen Code ausführen."""
+    script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)"
+              + (' sound name "Glass"' if reminder else ""), "end run"]
+    try:
+        r = subprocess.run(["osascript", *(arg for line in script for arg in ("-e", line)), title, text],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
 
 
 def _notify_linux(title: str, text: str, reminder: bool = True) -> bool:

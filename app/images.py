@@ -5,6 +5,8 @@ gnome-screenshot, spectacle, scrot, ImageMagick).
 """
 
 import base64
+import os
+import re
 import struct
 import subprocess
 import tempfile
@@ -116,6 +118,8 @@ def fit(path: Path, target: Path, max_w: int, max_h: int) -> tuple[int, int]:
             small.thumbnail((max_w, max_h), getattr(image, "Resampling", image).LANCZOS)
             small.save(target, "PNG")
             return small.size
+        if plattform.MAC and plattform.which("sips"):
+            return _sips_png(path, target, max_w, max_h)
         magick = plattform.which("magick", "convert")
         if not magick:
             raise ValueError("Für Bilder braucht Monhip unter Linux Pillow (Paket python3-pil) oder ImageMagick.")
@@ -146,6 +150,9 @@ try {{
 
 def copy_image(path: Path):
     """Bild in die Zwischenablage legen (zum Einfügen in andere Programme). Nicht im Tk-Thread aufrufen."""
+    if plattform.MAC:
+        _copy_image_mac(Path(path))
+        return
     if not plattform.WINDOWS:
         if plattform.WAYLAND and plattform.which("wl-copy"):
             tool = ["wl-copy", "--type", "image/png"]
@@ -163,6 +170,49 @@ $img = [System.Drawing.Image]::FromFile({_ps_str(path)})
 try {{ [System.Windows.Forms.Clipboard]::SetImage($img); 'ok' }} finally {{ $img.Dispose() }}""")
     if not out.endswith("ok"):
         raise OSError("Das Bild konnte nicht in die Zwischenablage gelegt werden.")
+
+
+# macOS: Bild (als PNG) in die Zwischenablage – der Pfad kommt als Argument, nie in den Skripttext
+_MAC_CLIPBOARD = ("on run argv", "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)", "end run")
+
+
+def _copy_image_mac(path: Path):
+    png, tmp = path, None
+    if path.suffix.lower() != ".png":  # die Zwischenablage bekommt PNG – andere Formate erst umwandeln
+        TEMP_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = png = TEMP_DIR / f"zwischenablage-{os.getpid()}.png"
+        _sips_png(path, png, 100000, 100000)
+    try:
+        r = subprocess.run(["osascript", *(a for line in _MAC_CLIPBOARD for a in ("-e", line)), str(png)],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+    if r.returncode != 0:
+        raise OSError("Das Bild konnte nicht in die Zwischenablage gelegt werden.")
+
+
+def _sips_size(path: Path) -> tuple[int, int]:
+    """macOS: Breite und Höhe eines Bildes über sips (eingebaut)."""
+    r = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(path)], capture_output=True, text=True,
+                       timeout=60, stdin=subprocess.DEVNULL)
+    w, h = re.search(r"pixelWidth:\s*(\d+)", r.stdout), re.search(r"pixelHeight:\s*(\d+)", r.stdout)
+    if r.returncode != 0 or not w or not h:
+        raise ValueError("Das Bild lässt sich nicht öffnen – Datei beschädigt?")
+    return int(w.group(1)), int(h.group(1))
+
+
+def _sips_png(path: Path, target: Path, max_w: int, max_h: int) -> tuple[int, int]:
+    """macOS ohne Pillow: verkleinerte PNG-Kopie mit sips (nie vergrößert) → (Breite, Höhe) der Kopie."""
+    w, h = _sips_size(path)
+    f = min(1.0, max_w / max(1, w), max_h / max(1, h))
+    tw, th = max(1, round(w * f)), max(1, round(h * f))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["sips", "-s", "format", "png", "-z", str(th), str(tw), str(path), "--out", str(target)],
+                   capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    if not target.is_file():
+        raise ValueError("Das Bild lässt sich nicht öffnen – Datei beschädigt?")
+    return png_size(target)
 
 
 def pillow():
@@ -186,6 +236,13 @@ def _thumbnail(path: Path, thumb: Path, size: int) -> tuple[int, int]:
             small.save(thumb, "PNG")
             return w, h
         except (OSError, ValueError, image.DecompressionBombError):
+            raise ValueError("Das Bild lässt sich nicht öffnen – Datei beschädigt?") from None
+    if plattform.MAC and plattform.which("sips"):  # macOS ohne Pillow: sips ist eingebaut
+        try:
+            size_before = _sips_size(path)
+            _sips_png(path, thumb, size, size)
+            return size_before
+        except (OSError, subprocess.SubprocessError):
             raise ValueError("Das Bild lässt sich nicht öffnen – Datei beschädigt?") from None
     magick = plattform.which("magick", "convert")
     if not magick:
@@ -273,6 +330,7 @@ $g.Dispose(); $b.Dispose()
 _SHOT_WAYLAND = (("grim", ()), ("gnome-screenshot", ("-f",)), ("spectacle", ("-b", "-n", "-o")))
 _SHOT_X11 = (("import", ("-window", "root")), ("scrot", ("-o",)), ("maim", ()), ("gnome-screenshot", ("-f",)),
              ("spectacle", ("-b", "-n", "-o")))
+_SHOT_MAC = (("screencapture", ("-x",)),)  # eingebaut; -x ohne Auslöseton (fragt einmal nach „Bildschirmaufnahme“)
 
 
 def _screenshot_linux(target: Path) -> tuple[Path, int, int]:
@@ -286,7 +344,7 @@ def _screenshot_linux(target: Path) -> tuple[Path, int, int]:
             return target, shot.width, shot.height
         except (OSError, ImportError):
             pass
-    tools = _SHOT_WAYLAND if plattform.WAYLAND else _SHOT_X11
+    tools = _SHOT_MAC if plattform.MAC else _SHOT_WAYLAND if plattform.WAYLAND else _SHOT_X11
     for name, args in tools:
         exe = plattform.which(name)
         if not exe:

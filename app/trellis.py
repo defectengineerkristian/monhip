@@ -129,11 +129,12 @@ def compute_capability() -> tuple[int, int] | None:
 
 
 def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None, cc: tuple[int, int] | None,
-          linux: bool = not plattform.WINDOWS) -> tuple[str, dict | None]:
+          linux: bool = not plattform.WINDOWS, mac: bool = plattform.MAC) -> tuple[str, dict | None]:
     """Passendes Paket eines Releases → (Art, Asset). CUDA nur, wenn der Treiber die CUDA-Version des Pakets kann und
     die Karte zu den mitgebauten passt: „cuda“ (CUDA 13, ab Turing 7.5), „cuda12“ (CUDA 12.9, Pascal/Volta 6.0–7.0) –
-    sonst Vulkan (läuft auch auf NVIDIA). Programme gibt es nur für x64."""
-    if platform.machine().lower() not in ("amd64", "x86_64", "x64"):
+    sonst Vulkan (läuft auch auf NVIDIA). Programme gibt es nur für Windows und Linux auf x64 (nicht für macOS – auf
+    einem Intel-Mac wäre sonst die Linux-Fassung gewählt worden)."""
+    if mac or platform.machine().lower() not in ("amd64", "x86_64", "x64"):
         return "", None
     ending = "linux-x64.tar.gz" if linux else "windows-x64.zip"
     assets = {a.get("name"): a for a in release.get("assets", [])}
@@ -228,8 +229,7 @@ def generate(key: str, image: Path, out: Path, resolution: int, seed: int, stop:
             "--require-gpu"]  # ohne Grafikkarte lieber gleich eine Meldung als stundenlanges Rechnen
     env = os.environ.copy()
     env["PATH"] = os.pathsep.join([str(exe.parent), env.get("PATH", "")])
-    if not plattform.WINDOWS:
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(library_dirs(exe.parent) + [p for p in [env.get("LD_LIBRARY_PATH")] if p])
+    plattform.add_library_dirs(env, library_dirs(exe.parent))
     if log:
         log("> " + (subprocess.list2cmdline(args) if plattform.WINDOWS else shlex.join(args)) + "\n")
     proc = plattform.popen(args, bound=True, env=env, cwd=str(out.parent), stdout=subprocess.PIPE,

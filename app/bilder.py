@@ -55,7 +55,7 @@ import trellis
 import videos
 from backend import model_name
 from themes import FAMILY
-from widgets import Glide, PopupMenu
+from widgets import Glide, PopupMenu, bind_right_click
 
 THUMB = 56                      # Vorschaubilder der Galerie (Pixel bei 100 %)
 SOURCE_THUMB = 44               # Vorlage beim Bearbeiten (Höhe in Pixeln bei 100 %)
@@ -299,7 +299,7 @@ class ImageMode:
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         tree.bind("<<TreeviewSelect>>", self._on_select)
         tree.bind("<Double-Button-1>", lambda e: self.open_file(self._item_at(e.y)))
-        tree.bind("<Button-3>", self._on_menu)
+        bind_right_click(tree, self._on_menu)
         tree.bind("<Delete>", lambda e: self.delete(self._selected()))
         self.tree = tree
 

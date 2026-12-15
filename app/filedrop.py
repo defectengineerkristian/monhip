@@ -223,7 +223,10 @@ def _enable_drop_tkdnd(window: tk.Misc, callback) -> bool:
 
 
 def _tool(write: bool = False) -> list[str] | None:
-    """Programm für die Zwischenablage: Wayland wl-paste/wl-copy, sonst xclip (über XWayland geht es auch dort)."""
+    """Programm für die Zwischenablage: Wayland wl-paste/wl-copy, sonst xclip (über XWayland geht es auch dort);
+    macOS: pbcopy/pbpaste (eingebaut, nur Text)."""
+    if plattform.MAC:
+        return ["pbcopy"] if write else ["pbpaste"]
     if plattform.WAYLAND and plattform.which("wl-copy" if write else "wl-paste"):
         return ["wl-copy"] if write else ["wl-paste", "--no-newline"]
     if plattform.which("xclip"):
@@ -236,7 +239,10 @@ def _read(target: str | None) -> bytes | None:
     tool = _tool()
     if not tool:
         return None
-    if target:
+    if tool[0] == "pbpaste":  # macOS: pbpaste kennt nur Text – Bilder und Dateilisten gibt es so nicht
+        if target and not target.startswith("text/plain") and target != "UTF8_STRING":
+            return None
+    elif target:
         tool += ["--type", target] if tool[0] == "wl-paste" else ["-t", target]
     try:
         r = subprocess.run(tool, capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
@@ -264,7 +270,7 @@ def _targets(widget: tk.Misc | None) -> list[str]:
         except tk.TclError:
             return []
     tool = _tool()
-    if not tool:
+    if not tool or tool[0] == "pbpaste":  # pbpaste kann die Formate nicht auflisten
         return []
     args = ["wl-paste", "--list-types"] if tool[0] == "wl-paste" else tool + ["-t", "TARGETS"]
     try:

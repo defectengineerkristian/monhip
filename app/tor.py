@@ -20,7 +20,6 @@ import time
 from pathlib import Path
 
 import downloads
-import engines
 import llamacpp
 import plattform
 import web
@@ -50,12 +49,23 @@ def bundle_platform(machine: str | None = None, windows: bool | None = None, mac
 
 
 def find_exe() -> Path | None:
-    """Monhips eigenes Tor (server/tor-b…-expert/), sonst eines aus dem PATH (Linux-Paket, Homebrew)."""
-    exe = engines.find_program(SERVER_DIR, _FOLDER_RE, TOR_EXE, kind="expert") if SERVER_DIR.is_dir() else None
-    if exe:
-        return exe
-    found = None if plattform.WINDOWS else plattform.which("tor")
-    return Path(found) if found else None
+    """Monhips eigenes Tor (server/tor-b…-expert/tor/), sonst eines aus dem PATH (Linux-Paket, Homebrew). Das Paket
+    bleibt, wie es ist: Unter Linux und macOS heißen Programm und Ordner beide „tor“ – hochziehen ginge dort nicht."""
+    found = []
+    for folder in SERVER_DIR.glob("tor-b*-expert") if SERVER_DIR.is_dir() else []:
+        m = _FOLDER_RE.fullmatch(folder.name)
+        exe = folder / "tor" / TOR_EXE
+        if m and exe.is_file():
+            found.append((int(m.group(1)), exe))
+    if found:
+        return max(found)[1]
+    system = None if plattform.WINDOWS else plattform.which("tor")
+    return Path(system) if system else None
+
+
+def _own_folder(exe: Path) -> re.Match | None:
+    """Versionsordner von Monhips eigenem Tor (server/tor-b…-expert/), None bei einem Tor aus dem System."""
+    return _FOLDER_RE.fullmatch(exe.parent.parent.name) if exe.parent.name == "tor" else None
 
 
 def _build(version: str) -> int:
@@ -83,25 +93,25 @@ def plan() -> dict:
             size = downloads.head_size(url)
             target = SERVER_DIR / f"tor-b{_build(version)}-expert"
             return {"tag": version, "kind": "expert", "target": target, "program": [(name, url, size, m.group(1))],
-                    "size": size, "installed": (target / TOR_EXE).is_file()}
+                    "size": size, "installed": (target / "tor" / TOR_EXE).is_file()}
     raise RuntimeError(tr('Auf torproject.org wurde kein passendes Tor für dieses System gefunden.'))
 
 
 def install(p: dict, progress, cancel) -> Path:
-    """Lädt plan() (Prüfsumme) und entpackt es nach server/tor-b<Version>-expert/: das Programm samt Bibliotheken
-    oben, data/ (geoip) daneben. Ältere Fassungen fliegen raus."""
+    """Lädt plan() (Prüfsumme) und entpackt es nach server/tor-b<Version>-expert/ – wie im Paket: das Programm samt
+    Bibliotheken in tor/, die geoip-Dateien in data/. Ältere Fassungen fliegen raus."""
     SERVER_DIR.mkdir(parents=True, exist_ok=True)
     downloads.clean_leftovers(SERVER_DIR)
-    downloads.install_zips(p["program"], p["target"], TOR_EXE, progress, cancel, total=p["size"])
+    downloads.install_zips(p["program"], p["target"], f"tor/{TOR_EXE}", progress, cancel, total=p["size"])
     downloads.remove_older(p["target"], _FOLDER_RE)
-    return p["target"] / TOR_EXE
+    return p["target"] / "tor" / TOR_EXE
 
 
 def describe() -> str:
     exe = find_exe()
     if not exe:
         return tr('Tor ist noch nicht eingerichtet.')
-    m = _FOLDER_RE.match(exe.parent.name)
+    m = _own_folder(exe)
     if not m:
         return tr('Tor aus dem System ({0})', exe)
     build = int(m.group(1))
@@ -134,8 +144,8 @@ class TorProcess:
                 "--Log", "notice stdout", "--ClientOnly", "1",
                 "--__OwningControllerProcess", str(os.getpid())]  # endet, sobald Monhip nicht mehr läuft
         for option, name in (("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")):
-            path = exe.parent / "data" / name
-            if path.is_file():
+            path = exe.parent.parent / "data" / name  # server/tor-b…-expert/data/ neben tor/
+            if _own_folder(exe) and path.is_file():
                 args += [option, str(path)]
         env = plattform.add_library_dirs(os.environ.copy(), [str(exe.parent)])
         self.log_cb("> " + (subprocess.list2cmdline(args) if plattform.WINDOWS else shlex.join(args)) + "\n")

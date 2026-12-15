@@ -72,7 +72,9 @@ class InApp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import i18n
-        cls.dir = tempfile.TemporaryDirectory()
+        # Vorschaubilder macht PowerShell im Hintergrund (images.fit) – hält es ein Bild beim Aufräumen noch offen,
+        # lehnt Windows das Löschen ab; dann bleibt der Testordner eben liegen
+        cls.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         data = Path(cls.dir.name)
         config_file = data / "config.json"
         config_file.write_text(json.dumps({"ui_language": "de"}), encoding="utf-8")

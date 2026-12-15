@@ -296,32 +296,50 @@ class OwnTor(unittest.TestCase):
         self.assertEqual(p["program"], [(name, f"{self.tor.DIST_URL}16.0.4/{name}", 23887396, sha)])
         self.assertEqual(p["target"].name, "tor-b160004-expert")
 
-    def test_install_puts_the_program_on_top_and_keeps_geoip(self):
+    def _install(self, exe: str) -> Path:
+        """Ein nachgestelltes Paket wie das echte (tor/ mit Programm und Bibliotheken, data/ mit geoip) einrichten."""
         import tarfile
-        exe = self.tor.TOR_EXE
         archive = self.dir / "bundle.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
-            for member, data in ((f"tor/{exe}", b"tor-programm"), ("tor/libevent.dll", b"lib"),
+            for member, data in ((f"tor/{exe}", b"tor-programm"), ("tor/libevent.so", b"lib"),
                                  ("data/geoip", b"geo"), ("data/geoip6", b"geo6")):
                 info = tarfile.TarInfo(member)
                 info.size = len(data)
-                info.mode = 0o755
+                info.mode = 0o644  # Ausführrechte setzt install()
                 tar.addfile(info, __import__("io").BytesIO(data))
-        target = self.dir / "server" / "tor-b160004-expert"
-        p = {"program": [("bundle.tar.gz", archive.as_uri(), archive.stat().st_size, None)], "target": target,
-             "size": archive.stat().st_size}
+        p = {"program": [("bundle.tar.gz", archive.as_uri(), archive.stat().st_size, None)],
+             "target": self.dir / "server" / "tor-b160004-expert", "size": archive.stat().st_size}
 
         def fake_download(url, dest, progress, cancel, done=0, total=0, **kw):
             Path(dest).write_bytes(archive.read_bytes())
             return done + archive.stat().st_size
 
         with mock.patch.object(self.tor.downloads, "download", side_effect=fake_download):
-            path = self.tor.install(p, lambda *a: None, threading.Event())
-        self.assertEqual(path.read_bytes(), b"tor-programm")
-        self.assertTrue((target / "data" / "geoip").is_file())
-        with mock.patch.object(self.tor.plattform, "which", return_value=None):
-            self.assertEqual(self.tor.find_exe(), path)
-        self.assertEqual(self.tor.describe(), "Tor 16.0.4")
+            return self.tor.install(p, lambda *a: None, threading.Event())
+
+    def test_install_keeps_the_package_layout(self):
+        # Unter Linux und macOS heißen Programm und Ordner beide „tor“ (tor/tor) – genau das ging früher schief
+        for exe in sorted({self.tor.TOR_EXE, "tor"}):
+            with self.subTest(exe=exe), mock.patch.object(self.tor, "TOR_EXE", exe):
+                target = self.dir / "server" / "tor-b160004-expert"
+                path = self._install(exe)
+                self.assertEqual(path, target / "tor" / exe)
+                self.assertEqual(path.read_bytes(), b"tor-programm")
+                self.assertTrue((target / "tor" / "libevent.so").is_file())  # Bibliotheken neben dem Programm
+                self.assertTrue((target / "data" / "geoip").is_file())
+                if os.name != "nt":
+                    self.assertTrue(os.access(path, os.X_OK))
+                with mock.patch.object(self.tor.plattform, "which", return_value=None):
+                    self.assertEqual(self.tor.find_exe(), path)
+                self.assertEqual(self.tor.describe(), "Tor 16.0.4")
+                __import__("shutil").rmtree(self.dir / "server")
+
+    def _own_exe(self) -> Path:
+        """Programmdatei eines eingerichteten Tors: server/tor-b160004-expert/tor/tor(.exe)."""
+        exe = self.dir / "server" / "tor-b160004-expert" / "tor" / self.tor.TOR_EXE
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        return exe
 
     def _fake_tor(self, lines, exit_code=None):
         proc = mock.Mock()
@@ -331,11 +349,10 @@ class OwnTor(unittest.TestCase):
         return proc
 
     def test_start_waits_for_the_tor_network_and_registers_the_port(self):
-        exe = self.dir / "server" / "tor-b160004-expert" / self.tor.TOR_EXE
-        exe.parent.mkdir(parents=True)
-        exe.write_bytes(b"")
-        (exe.parent / "data").mkdir()
-        (exe.parent / "data" / "geoip").write_bytes(b"")
+        exe = self._own_exe()
+        data = exe.parent.parent / "data"  # neben tor/, wie im Paket
+        data.mkdir()
+        (data / "geoip").write_bytes(b"")
         proc = self._fake_tor([b"[notice] Bootstrapped 50% (loading_descriptors)\n",
                                b"[notice] Bootstrapped 100% (done): Done\n"])
         logs = []
@@ -346,7 +363,8 @@ class OwnTor(unittest.TestCase):
         args = popen.call_args.args[0]
         self.assertEqual(args[args.index("--SocksPort") + 1], f"127.0.0.1:{port}")  # nur von diesem Rechner aus
         self.assertEqual(args[args.index("--__OwningControllerProcess") + 1], str(os.getpid()))  # endet mit Monhip
-        self.assertEqual(args[args.index("--GeoIPFile") + 1], str(exe.parent / "data" / "geoip"))
+        self.assertEqual(args[args.index("--GeoIPFile") + 1], str(data / "geoip"))
+        self.assertEqual(popen.call_args.kwargs["cwd"], str(exe.parent))  # Bibliotheken liegen neben dem Programm
         self.assertEqual(web._tor["own"], port)
         self.assertTrue(any("Bootstrapped 100%" in line for line in logs))
         proc.poll.return_value = None
@@ -355,9 +373,7 @@ class OwnTor(unittest.TestCase):
         self.assertIsNone(web._tor["own"])
 
     def test_start_reports_when_tor_quits(self):
-        exe = self.dir / "server" / "tor-b160004-expert" / self.tor.TOR_EXE
-        exe.parent.mkdir(parents=True)
-        exe.write_bytes(b"")
+        self._own_exe()
         proc = self._fake_tor([b"[err] Could not bind to 127.0.0.1\n"], exit_code=1)
         with mock.patch.object(self.tor.plattform, "popen", return_value=proc), \
                 mock.patch.object(self.tor, "_end_with_app"):

@@ -93,8 +93,14 @@ TOR_MISSING = ("Tor ist nicht erreichbar – der Tor Browser muss geöffnet sein
                "Einstellung sucht Monhip ohne Tor nicht.")
 _SOCKS_ERRORS = {1: "Fehler in Tor", 2: "nicht erlaubt", 3: "Netz nicht erreichbar", 4: "Rechner nicht erreichbar",
                  5: "Verbindung abgelehnt", 6: "Zeit abgelaufen", 7: "Befehl unbekannt", 8: "Adressart unbekannt"}
-_tor = {"on": False, "port": None, "checked": 0.0}
+_tor = {"on": False, "port": None, "checked": 0.0, "own": None}  # own: Port von Monhips eigenem Tor (tor.py)
 _tor_lock = threading.Lock()
+
+
+def set_own_tor(port: int | None):
+    """Monhips eigenes Tor läuft auf port (tor.TorProcess) bzw. nicht mehr (None) – es kommt vor den festen Ports."""
+    with _tor_lock:
+        _tor.update(own=port, port=None, checked=0.0)
 
 
 class TorError(OSError):
@@ -124,8 +130,10 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
 
 
 def find_tor(timeout: float = 2.0) -> int | None:
-    """Port eines laufenden Tor auf diesem Rechner (antwortet als SOCKS5 ohne Anmeldung) – None, wenn keiner läuft."""
-    for port in TOR_PORTS:
+    """Port eines laufenden Tor auf diesem Rechner (antwortet als SOCKS5 ohne Anmeldung) – None, wenn keiner läuft.
+    Zuerst Monhips eigenes Tor, dann Tor Browser und Tor-Dienst."""
+    own = _tor["own"]
+    for port in ([own] if own else []) + [p for p in TOR_PORTS if p != own]:
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
                 s.sendall(b"\x05\x01\x00")

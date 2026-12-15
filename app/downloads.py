@@ -24,6 +24,12 @@ def get_json(url: str, timeout: float = 30):
         return json.load(r)
 
 
+def get_text(url: str, timeout: float = 30, limit: int = 2 * 1024 * 1024) -> str:
+    """Kleine Textseite (Verzeichnisliste, Prüfsummen-Liste) – höchstens limit Bytes."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+        return r.read(limit).decode("utf-8", "replace")
+
+
 def head_size(url: str) -> int:
     """Dateigröße per HEAD (Hugging Face meldet sie bei Weiterleitungen in x-linked-size)."""
     req = urllib.request.Request(url, method="HEAD", headers=UA)

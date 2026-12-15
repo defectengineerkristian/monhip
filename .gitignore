@@ -22,3 +22,6 @@ __pycache__/
 
 # Browser in der Seitenleiste: Anmeldungen und Cookies
 /browser/
+
+# Tor („Suchen über Tor“): Verzeichnis der Tor-Rechner von Monhips eigenem Tor
+/tor/

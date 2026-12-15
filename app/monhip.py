@@ -52,6 +52,7 @@ import teamwork_netz as room_net
 import sdcpp
 import spracherkennung as speech
 import sprachausgabe
+import tor
 import web
 from agent import (TOOL_GROUPS, Agent, ToolError, date_line, describe_call, format_args, off_hint, result_ok,
                    run_conversation, time_label, tool_budget)
@@ -64,9 +65,6 @@ from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, precise_t
 
 VERSION = "0.0.3"  # auf GitHub als Release „v0.0.3“ (danach richtet sich das Update im Installer)
 TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht: ihre Uhrzeit fürs Modell (_api_message)
-TOR_DOWNLOAD = "https://www.torproject.org/download/"  # „Tor Browser herunterladen“ (Einstellungen → Werkzeuge)
-
-
 def route_labels() -> dict[str, str]:
     """Einstellung „Suchen über“ (web_route)."""
     return {"direct": tr('DuckDuckGo (direkt)'), "tor": tr('DuckDuckGo über Tor (anonym)')}
@@ -203,6 +201,8 @@ class App:
         if not self.cfg["client_id"]:
             self.cfg["client_id"] = secrets.token_hex(8)
         web.use_tor(self.cfg.get("web_route") == "tor")  # gilt für alle Internetzugriffe der KI, auch im Teamwork
+        self.tor_proc = tor.TorProcess(lambda t: self.events.put(("log", t)))  # Monhips eigenes Tor (bei Bedarf)
+        self._tor_job: threading.Event | None = None  # läuft gerade das Einrichten bzw. Starten von Tor?
         self.app_dir = APP_DIR
         self.mode = None                 # "chat" | "room" | "images", gesetzt durch set_mode()
         self._chat_title = tr('Neuer Chat')
@@ -720,7 +720,7 @@ class App:
                          '(sonst im Hintergrund)'), variable=self.web_browser_var)
         self.web_browser_check.pack(anchor="w", padx=(24, 0), pady=(4, 0))
         # Suchen über: direkt oder über Tor (web.use_tor) – mit Tor nie heimlich direkt, die Seitenleiste bleibt außen vor
-        route = ttk.Frame(web)
+        route = self._route_frame = ttk.Frame(web)
         route.pack(anchor="w", padx=(24, 0), pady=(8, 0))
         ttk.Label(route, text=tr('Suchen über')).pack(side=tk.LEFT)
         labels = route_labels()
@@ -734,13 +734,14 @@ class App:
         self.tor_status = tk.StringVar()
         ttk.Label(self.tor_row, textvariable=self.tor_status, style="Muted.TLabel",
                   wraplength=round(560 * self.ui_scale)).pack(anchor="w")
-        buttons = ttk.Frame(self.tor_row)
-        buttons.pack(anchor="w", pady=(4, 0))
-        ttk.Button(buttons, text=tr('Erneut prüfen'), command=self._check_tor, **icons.opts("refresh")).pack(
-            side=tk.LEFT)
-        ttk.Button(buttons, text=tr('Tor Browser herunterladen'), command=lambda: webbrowser.open(TOR_DOWNLOAD),
-                   **icons.opts("download")).pack(side=tk.LEFT, padx=(6, 0))
-        self._show_route()
+        self.tor_btn = ttk.Button(self.tor_row, text=tr('Erneut prüfen'), command=lambda: self._ensure_tor(ask=True),
+                                  **icons.opts("refresh"))
+        self.tor_btn.pack(anchor="w", pady=(4, 0))
+        # warum es (wieder) „direkt“ ist – nach einem abgelehnten oder gescheiterten Tor-Modus
+        self._route_note = tk.StringVar()
+        self._route_note_label = ttk.Label(web, textvariable=self._route_note, style="Muted.TLabel",
+                                           wraplength=round(560 * self.ui_scale))
+        self._show_route(ask=False)  # beim Start: ein eingerichtetes Tor gleich starten, aber nichts fragen
         ttk.Separator(t).grid(row=3, column=0, columnspan=2, sticky="ew", pady=12)
         self.screen_var = tk.BooleanVar(value=self.cfg["screenshots_enabled"])
         ttk.Checkbutton(t, text=tr(
@@ -2918,40 +2919,131 @@ class App:
 
     def _on_route(self):
         """„Suchen über“ geändert: gilt sofort für alle Internetzugriffe der KI (web.use_tor)."""
-        self.cfg["web_route"] = self._route()
-        web.use_tor(self.cfg["web_route"] == "tor")
-        self.save_config()
-        self._show_route()
+        self._route_note_label.pack_forget()
+        self._set_route(self._route())
+        self._show_route(ask=True)
 
-    def _show_route(self):
-        """Mit Tor: die Browser-Seitenleiste nicht anbieten (sie ginge direkt ins Netz) und zeigen, ob Tor läuft."""
-        tor = self._route() == "tor"
-        self.web_browser_check.state(["disabled"] if tor else ["!disabled"])
-        if not tor:
+    def _set_route(self, key: str):
+        self.route_var.set(route_labels()[key])
+        self.cfg["web_route"] = key
+        web.use_tor(key == "tor")
+        if key != "tor":  # Monhips eigenes Tor wird nicht mehr gebraucht
+            if self._tor_job:
+                self._tor_job.set()
+            threading.Thread(target=self.tor_proc.stop, daemon=True).start()
+        self.save_config()
+
+    def _show_route(self, ask: bool):
+        """Mit Tor: die Browser-Seitenleiste nicht anbieten (sie ginge direkt ins Netz) und Tor bereitmachen."""
+        tor_on = self._route() == "tor"
+        self.web_browser_check.state(["disabled"] if tor_on else ["!disabled"])
+        if not tor_on:
             self.tor_row.pack_forget()
             return
         if not self.tor_row.winfo_manager():
-            self.tor_row.pack(anchor="w", padx=(24, 0), pady=(4, 0))
-        self._check_tor()
+            self.tor_row.pack(anchor="w", padx=(24, 0), pady=(4, 0), after=self._route_frame)
+        self._ensure_tor(ask)
 
-    def _check_tor(self):
-        """Läuft ein Tor (Tor Browser bzw. Dienst)? Im Hintergrund suchen, das Ergebnis unter der Auswahl zeigen."""
+    def _ensure_tor(self, ask: bool):
+        """Tor-Modus: Läuft schon ein Tor (Tor Browser, Dienst, Monhips eigenes)? Sonst Monhips Tor starten – ist keines
+        eingerichtet, fragen (ask) und es herunterladen, dann starten. Abgelehnt: zurück auf „direkt“."""
+        if self._tor_job and not self._tor_job.is_set():
+            return  # läuft schon (Einrichten bzw. Starten)
         self.tor_status.set(tr('Suche Tor …'))
+        self.tor_btn.configure(state=tk.DISABLED)
 
-        def done(port, _err):
-            if port == web.TOR_PORTS[0]:
-                text = tr('Tor Browser läuft – Suche, Seiten und Downloads der KI gehen über Tor. Lass ihn geöffnet, '
-                          'solange die KI im Internet sucht.')
-            elif port:
-                text = tr('Tor läuft (Port {0}) – Suche, Seiten und Downloads der KI gehen über Tor.', port)
+        def found(port, _err):
+            self.tor_btn.configure(state=tk.NORMAL)
+            if self._route() != "tor":
+                return
+            if port:
+                self._show_tor(port)
+            elif tor.find_exe():
+                self._start_tor()
+            elif ask:
+                self._offer_tor()
             else:
-                text = tr('Tor nicht gefunden – bitte den Tor Browser öffnen und geöffnet lassen. Bis dahin sucht die '
-                          'KI nicht im Internet (nie ohne Tor).')
-            self.tor_status.set(text + " " + tr('Die Browser-Seitenleiste nutzt die KI dabei nicht. Hinweis: '
-                                                'DuckDuckGo lässt automatische Suchen über Tor oft nicht zu – '
-                                                'Seiten lesen und Downloads gehen trotzdem.'))
+                self._show_tor(None)
 
-        self.background(web.find_tor, done)
+        self.background(web.find_tor, found)
+
+    def _start_tor(self):
+        """Monhips eigenes Tor im Hintergrund starten (das Verbinden mit dem Tor-Netz dauert ein paar Sekunden)."""
+        job = self._tor_job = threading.Event()
+        self.tor_status.set(tr('Starte Tor und verbinde mit dem Tor-Netz …'))
+
+        def started(port, err):
+            if job.is_set() or self._route() != "tor":
+                return
+            job.set()
+            if err:
+                self.tor_status.set(tr('Tor ließ sich nicht starten: {0} – bis dahin geht die KI nicht ins Internet. '
+                                       '„Erneut prüfen“ versucht es noch einmal.', err))
+            else:
+                self._show_tor(port)
+
+        self.background(lambda: self.tor_proc.start(job), started)
+
+    def _offer_tor(self):
+        """Kein Tor da: das offizielle Tor suchen, fragen, ob Monhip es einrichten soll, laden – dann starten."""
+        job = self._tor_job = threading.Event()
+        self.tor_status.set(tr('Suche das offizielle Tor auf torproject.org …'))
+
+        def progress(done, total):
+            if not job.is_set():
+                self.tor_status.set(tr('Lade Tor … {0:.0f} % ({1:.0f} von {2:.0f} MB)', done * 100 / max(1, total),
+                                       done / 1024 ** 2, total / 1024 ** 2))
+
+        def installed(_exe, err):
+            if job.is_set() or self._route() != "tor":
+                return
+            job.set()
+            if err:
+                self._route_back(tr('Tor ließ sich nicht einrichten: {0}', err))
+            else:
+                self._start_tor()
+
+        def planned(plan, err):
+            if job.is_set() or self._route() != "tor":
+                return
+            if err:
+                job.set()
+                self._route_back(tr('Tor ließ sich nicht finden: {0}', err))
+                return
+            if not dialogs.askyesno(tr('Tor einrichten'), tr(
+                    'Für „Suchen über Tor“ braucht Monhip das Programm Tor – gerade läuft keines (auch kein Tor '
+                    'Browser).\n\nSoll Monhip das offizielle Tor jetzt herunterladen und im Hintergrund starten? Es '
+                    'läuft nur, solange Monhip läuft.\n\nTor {0} von torproject.org: {1:.0f} MB\n{2}',
+                    plan["tag"], plan["size"] / 1024 ** 2, tor.LICENSE), parent=self.settings_win):
+                job.set()
+                self._route_back(tr('Ohne Tor bleibt es bei „DuckDuckGo (direkt)“.'))
+                return
+            self.tor_status.set(tr('Lade Tor … 0 %'))
+            self.background(lambda: tor.install(plan, lambda d, n: self.ui(progress, d, n), job), installed)
+
+        self.background(tor.plan, planned)
+
+    def _route_back(self, why: str):
+        """Tor-Modus ging nicht (abgelehnt, Fehler): zurück auf direkt – mit Begründung unter der Auswahl."""
+        self._set_route("direct")
+        self._show_route(ask=False)
+        self._route_note.set(why)
+        self._route_note_label.pack(anchor="w", padx=(24, 0), pady=(4, 0), after=self._route_frame)
+
+    def _show_tor(self, port: int | None):
+        if port and port == self.tor_proc.port:
+            text = tr('Tor läuft (von Monhip gestartet) – Suche, Seiten und Downloads der KI gehen über Tor.')
+        elif port == web.TOR_PORTS[0]:
+            text = tr('Tor Browser läuft – Suche, Seiten und Downloads der KI gehen über Tor. Lass ihn geöffnet, '
+                      'solange die KI im Internet sucht.')
+        elif port:
+            text = tr('Tor läuft (Port {0}) – Suche, Seiten und Downloads der KI gehen über Tor.', port)
+        else:
+            text = tr('Tor nicht gefunden – „Erneut prüfen“ richtet es ein. Bis dahin geht die KI nicht ins Internet '
+                      '(nie ohne Tor).')
+        self.tor_status.set(text + " " + tr('Die Browser-Seitenleiste nutzt die KI dabei nicht. Hinweis: '
+                                            'DuckDuckGo lässt automatische Suchen über Tor oft nicht zu – '
+                                            'Seiten lesen und Downloads gehen trotzdem.'))
 
     def _toggle_autostart(self):
         """Einstellungen → Darstellung: Monhip beim Anmelden starten (nur für diesen Benutzer)."""
@@ -4136,6 +4228,9 @@ class App:
         self.save_config()
         self.root.withdraw()  # sofort weg – Server beenden und Raum schließen dauert evtl. ein paar Sekunden
         self.stop_event.set()
+        if self._tor_job:  # Einrichten bzw. Starten von Tor abbrechen
+            self._tor_job.set()
+        self.tor_proc.stop()  # Monhips eigenes Tor (endet sonst spätestens mit Monhip von selbst)
         if self.expert_job:  # fertige Dateien sind gespeichert, beim nächsten Mal geht es dort weiter
             self.expert_job.stop_event.set()
         for cancel in self._downloads.values():

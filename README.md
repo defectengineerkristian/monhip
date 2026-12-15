@@ -80,8 +80,9 @@ brew install ffmpeg whisper-cpp poppler   # videos, audiobooks and the microphon
 - AMD graphics: if Qwen-Image shows color noise, choose **Compatible (slower)** under
   **Settings → Media → Qwen Image: compute mode**.
 - Search via Tor: **Settings → Tools → Search via → DuckDuckGo via Tor**. The AI's searches, pages and downloads
-  then go through Tor Browser (keep it open) or a Tor service – without Tor, nothing goes out. DuckDuckGo often
-  refuses automated searches via Tor; reading pages and downloads still work.
+  then go through Tor – an open Tor Browser or a Tor service, otherwise Monhip offers to download the official Tor
+  from torproject.org (not part of the installer) and runs it in the background while Monhip runs. Without Tor,
+  nothing goes out. DuckDuckGo often refuses automated searches via Tor; reading pages and downloads still work.
 - Browser: needs the add-on library pywebview. On Windows, click **Set up browser** in the
   browser panel; on Linux, run `sudo apt install python3-webview gir1.2-webkit2-4.1`
   (the browser then opens in its own window).

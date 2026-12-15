@@ -15,6 +15,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.0.3
+- 15.12.2026: Läuft kein Tor, bietet Monhip im Tor-Modus an, das offizielle Tor selbst zu laden und im Hintergrund zu
+  starten (nur im Programm, nicht im Installer); es endet mit Monhip.
 - 15.12.2026: Einstellung „Suchen über“: DuckDuckGo direkt oder über Tor (Tor Browser bzw. Tor-Dienst) – ohne
   erreichbaren Tor geht die KI dann gar nicht ins Internet.
 - 15.12.2026: macOS (aus dem Quellcode, noch ungetestet): Downloads der Mac-Fassungen statt Linux, Papierkorb,

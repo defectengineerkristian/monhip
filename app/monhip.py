@@ -1097,9 +1097,7 @@ class App:
         notes = aktualisieren.notes_text(info.get("notes", ""))
         yes, _ = dialogs.ask_with_option(
             tr('Update verfügbar'),
-            tr('Monhip v{0} ist da (installiert: v{1}).', info["version"], VERSION) + (f"\n\n{notes}" if notes else "")
-            + "\n\n" + tr('Bei „Nein danke“ fragt Monhip beim Start erst wieder, nachdem du aktualisiert hast – '
-                          'jederzeit unter Einstellungen → Erweitert.'),
+            tr('Monhip v{0} ist da (installiert: v{1}).', info["version"], VERSION) + (f"\n\n{notes}" if notes else ""),
             "", yes=tr('Jetzt aktualisieren'), no=tr('Nein danke'), parent=self.root)
         if yes:
             self.run_update(confirm=False)

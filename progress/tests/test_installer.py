@@ -18,8 +18,7 @@ INSTALLER = REPO / "installer"
 VERSION = re.search(r'^VERSION = "([^"]+)"', (REPO / "app" / "monhip.py").read_text(encoding="utf-8"), re.M).group(1)
 
 
-def read_deb(path: Path) -> tuple[str, dict[str, str]]:
-    """(control, {Pfad: Rechte als Text}) eines .deb – ar-Archiv mit control.tar.xz und data.tar.xz."""
+def _ar_members(path: Path) -> dict[str, bytes]:
     data, pos, members = path.read_bytes(), 8, {}
     assert data[:8] == b"!<arch>\n", "kein ar-Archiv"
     while pos < len(data):
@@ -27,6 +26,19 @@ def read_deb(path: Path) -> tuple[str, dict[str, str]]:
         size = int(head[48:58])
         members[head[:16].decode("ascii").strip().rstrip("/")] = data[pos + 60:pos + 60 + size]
         pos += 60 + size + (size & 1)
+    return members
+
+
+def deb_code(path: Path) -> dict[str, bytes]:
+    """Programmdateien eines .deb: {Pfad unter /opt/monhip: Inhalt}."""
+    with tarfile.open(fileobj=io.BytesIO(_ar_members(path)["data.tar.xz"]), mode="r:xz") as t:
+        return {i.name.split("/opt/monhip/", 1)[1]: t.extractfile(i).read() for i in t.getmembers()
+                if i.isfile() and "/opt/monhip/" in i.name}
+
+
+def read_deb(path: Path) -> tuple[str, dict[str, str]]:
+    """(control, {Pfad: Rechte als Text}) eines .deb – ar-Archiv mit control.tar.xz und data.tar.xz."""
+    members = _ar_members(path)
     with tarfile.open(fileobj=io.BytesIO(members["control.tar.xz"]), mode="r:xz") as t:
         control = t.extractfile("./control").read().decode("utf-8")
     with tarfile.open(fileobj=io.BytesIO(members["data.tar.xz"]), mode="r:xz") as t:
@@ -49,6 +61,14 @@ class ReleaseFiles(unittest.TestCase):
         control, files = read_deb(INSTALLER / debs[0])
         self.assertIn(f"Version: {VERSION}\n", control)
         self.assertIn("/opt/monhip/Monhip.pyw", files)
+
+    def test_linux_package_has_the_current_code(self):
+        """Gebaut vor den letzten Änderungen, bekäme ein Linux-Update einen alten Stand."""
+        packed = deb_code(INSTALLER / f"monhip_{VERSION}_all.deb")
+        norm = lambda data: data.replace(b"\r\n", b"\n")
+        stale = [p.name for p in [*sorted((REPO / "app").glob("*.py")), REPO / "Monhip.pyw"]
+                 if norm(packed.get(p.relative_to(REPO).as_posix(), b"")) != norm(p.read_bytes())]
+        self.assertEqual(stale, [], "das .deb ist älter als der Code – installer/linux/build_deb.py neu ausführen")
 
 
 @unittest.skipUnless((INSTALLER / "linux" / "build_deb.py").is_file(), "Quellen der Installer nur auf dem Entwicklungsrechner")

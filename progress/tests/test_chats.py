@@ -76,6 +76,34 @@ class SaveSoon(unittest.TestCase):
             chats.flush(c["id"])
         self.assertEqual(self.on_disk(c["id"])["title"], "Test")
 
+    def test_list_shows_the_state_that_is_being_written(self):
+        """Zwischen „nicht mehr wartend“ und „in der Datei“: die Liste zeigt trotzdem den neuen Stand."""
+        old = chat_with(1, "alt")
+        old["experte"] = {"quelle": "x"}
+        chats.save(old)
+        entered, release = threading.Event(), threading.Event()
+        write = chats._write
+
+        def slow_write(data):
+            entered.set()
+            release.wait(10)
+            write(data)
+
+        with mock.patch.object(chats, "_write", slow_write):
+            old["title"] = "neu"
+            old.pop("experte")
+            new = chat_with(1, "frisch")
+            chats.save_soon(old)
+            self.assertTrue(entered.wait(10))  # der Schreib-Thread steckt mitten im Schreiben von „old“
+            chats.save_soon(new)
+            listed = {e["id"]: e for e in chats.list_all()}
+            self.assertEqual((listed[old["id"]]["title"], listed[old["id"]]["expert"]), ("neu", False))
+            self.assertIn(new["id"], listed)
+            self.assertTrue(chats.exists(new["id"]))
+            release.set()
+            chats.flush()
+        self.assertEqual(self.on_disk(old["id"])["title"], "neu")
+
     def test_later_changes_do_not_reach_the_written_copy(self):
         c = chat_with(1)
         with chats._write_lock:  # Schreib-Thread wartet

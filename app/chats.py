@@ -40,7 +40,7 @@ _pending_lock = threading.Lock()
 _wake = threading.Event()
 _write_lock = threading.Lock()
 _writer: threading.Thread | None = None
-_writing: str | None = None  # dieser Chat wird gerade geschrieben
+_writing: tuple[str, dict] | None = None  # (Chat-ID, Stand), der gerade geschrieben wird
 
 
 def _copy(value):
@@ -79,7 +79,7 @@ def _write_pending(chat_id: str):
         item = _pending.pop(chat_id, None)
         if item is None:
             return
-        _writing = chat_id
+        _writing = (chat_id, item[0])  # bis die Datei da ist, zeigt list_all diesen Stand
     data, on_error = item
     try:
         _write(data)
@@ -136,7 +136,7 @@ def flush(chat_id: str | None = None):
     """Wartende Stände jetzt schreiben (einen Chat oder alle, z. B. beim Beenden). Für einen Chat, der weder wartet
     noch gerade geschrieben wird, sofort zurück – ein anderer, langer Chat hält dann nicht auf."""
     with _pending_lock:
-        if chat_id is not None and chat_id not in _pending and _writing != chat_id:
+        if chat_id is not None and chat_id not in _pending and not (_writing and _writing[0] == chat_id):
             return
     with _write_lock:
         with _pending_lock:
@@ -186,7 +186,7 @@ def thumb_path(image: Path) -> Path:
 
 def exists(chat_id: str) -> bool:
     with _pending_lock:
-        if chat_id in _pending:
+        if chat_id in _pending or (_writing and _writing[0] == chat_id):
             return True
     return _file(chat_id).is_file()
 
@@ -209,8 +209,19 @@ def _meta(f: Path) -> dict:
             "expert": expert}
 
 
+def _unwritten() -> dict[str, dict]:
+    """Stände, die noch nicht in ihrer Datei stehen (wartend oder gerade im Schreiben) → {Chat-ID: Eintrag}."""
+    with _pending_lock:
+        items = [(cid, d) for cid, (d, _e) in _pending.items()]
+        if _writing and _writing[0] not in _pending:  # ein wartender Stand ist neuer
+            items.append(_writing)
+    return {cid: {"id": cid, "title": d.get("title") or "Chat", "updated": d.get("updated", ""),
+                  "expert": bool(d.get("experte"))} for cid, d in items}
+
+
 def list_all() -> list[dict]:
     """Alle Chats (id, title, updated), neueste zuerst."""
+    waiting = _unwritten()  # vor dem Lesen der Dateien: was danach fertig geschrieben wird, steht dann in der Datei
     out, seen = [], set()
     for f in CHAT_DIR.glob("*.json") if CHAT_DIR.is_dir() else []:
         try:
@@ -225,9 +236,7 @@ def list_all() -> list[dict]:
         out.append(cached[1])
     for gone in set(_index) - seen:
         del _index[gone]
-    with _pending_lock:  # noch nicht geschrieben: schon mit neuem Titel und Zeitstempel zeigen
-        waiting = {cid: {"id": cid, "title": d.get("title") or "Chat", "updated": d.get("updated", ""),
-                         "expert": bool(d.get("experte"))} for cid, (d, _e) in _pending.items()}
+    # noch nicht geschrieben: schon mit neuem Titel und Zeitstempel zeigen
     out = [c for c in out if c["id"] not in waiting] + list(waiting.values())
     return sorted(out, key=lambda c: c["updated"], reverse=True)
 

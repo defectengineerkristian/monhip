@@ -121,6 +121,8 @@ class ModelleMixin:
             self.save_config()
             self.refresh_models()
 
+    # ---------------------------------------------------------------- Modellordner-Dialog
+
     def open_sources(self):
         """Ordner (und Einzeldateien), in denen zusätzlich nach Modellen gesucht wird."""
         if self.sources_win and self.sources_win.winfo_exists():
@@ -224,6 +226,8 @@ class ModelleMixin:
         self.save_config()
         self.refresh_models()
 
+    # ---------------------------------------------------------------- Backend (llama.cpp) und Downloads
+
     def _on_server_selected(self, _e=None):
         if self.server_var.get().startswith(tr('Eigene')):
             if plattform.WINDOWS:
@@ -323,6 +327,8 @@ class ModelleMixin:
             self.srv_status.set(tr('llama.cpp {0} ({1}) installiert – Modelle können jetzt geladen werden.', plan['tag'], plan['kind']))
 
         self._download_flow(self.srv_btn, self.srv_status, llamacpp.plan, offer, llamacpp.install, finished, confirm)
+
+    # ---------------------------------------------------------------- Laden / Entladen
 
     def _set_load_buttons(self, state):
         for b in (self.load_btn, self.load_btn2):
@@ -484,6 +490,8 @@ class ModelleMixin:
         self.images.model_changed()
         self._estimate_context()
 
+    # ---------------------------------------------------------------- Rechenstand langer Chats (rechenstand.py)
+
     def _kv_toggled(self):
         self.server.slot_dir = rechenstand.DIR if self.kv_var.get() else None
 
@@ -531,6 +539,8 @@ class ModelleMixin:
             self._kv_chat = chat_id
         self._append_log(tr('Rechenstand des Chats wiederhergestellt ({0} Tokens).\n', n))
 
+    # ---------------------------------------------------------------- Kontextgröße
+
     def _ctx_value(self) -> int:
         """Kontext in Tokens: der des geladenen Modells, sonst die Einstellung."""
         if self.server.n_ctx:
@@ -539,6 +549,8 @@ class ModelleMixin:
             return int(self.ctx_var.get())
         except ValueError:
             return DEFAULTS["ctx"]
+
+    # ---------------------------------------------------------------- Modell herunterladen
 
     def open_download(self):
         if self.dl_win and self.dl_win.winfo_exists():

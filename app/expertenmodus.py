@@ -1,5 +1,7 @@
-"""Experten-Modus: einen Dokumentenordner auswerten lassen (experte.py) und im Chat damit arbeiten – Auswahl,
-Fortschritt, Pausieren und Löschen der Auswertung. Teil von monhip.App (ExpertenModusMixin)."""
+"""Experten-Modus: einen Dokumentenordner auswerten lassen (experte.py) und im Chat damit arbeiten. In der Seitenleiste
+eine eigene Unterkategorie „EXPERTEN-MODUS“ unter den Chats (wie TEAMWORK und RECHENSTATION unter Netzwerk): „Neuer
+Experten-Chat“ und die Liste der Experten-Chats. Unter der Eingabe Fortschritt, Pausieren und Löschen der Auswertung.
+Teil von monhip.App (ExpertenModusMixin)."""
 
 from i18n import tr
 
@@ -12,7 +14,11 @@ from tkinter import filedialog, ttk
 import chats
 import dialogs
 import experte
+import icons
 from themes import FAMILY
+from widgets import PopupMenu
+
+EXPERT_ROWS = 5  # so viele Experten-Chats zeigt die Liste ohne Bildlauf
 
 
 class ExpertenModusMixin:
@@ -23,13 +29,45 @@ class ExpertenModusMixin:
         expert = (self.chat_data or {}).get("experte")
         return experte.Library(Path(expert["quelle"])) if expert and expert.get("quelle") else None
 
-    def _toggle_expert(self):
-        """Häkchen „Experten-Modus“: an → Ordner wählen und Auswertung starten, aus → Chat wieder normal."""
-        ok = self._expert_on() if self.expert_var.get() else self._expert_off()
-        if not ok:  # abgebrochen: Häkchen zurück
-            self.expert_var.set(not self.expert_var.get())
+    # ---------------------------------------------------------------- Seitenleiste: Unterkategorie „EXPERTEN-MODUS“
 
-    def _expert_on(self) -> bool:
+    def _build_expert_section(self, parent: ttk.Frame):
+        """Abschnitt unten in der Chat-Leiste: Überschrift, „Neuer Experten-Chat“, darunter die Experten-Chats (eine
+        eigene Liste wie die Chatliste) bzw. ein kurzer Hinweis, solange es keine gibt. Unten eingepackt, damit die
+        Chatliste darüber den übrigen Platz bekommt."""
+        box = ttk.Frame(parent, style="Sidebar.TFrame", padding=(8, 6, 2, 8))
+        box.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Label(box, text=tr('EXPERTEN-MODUS'), style="Sidebar.TLabel").pack(anchor="w", pady=(6, 2))
+        ttk.Button(box, text=tr('Neuer Experten-Chat'), style="Sidebar.TButton", command=self.new_expert_chat,
+                   **icons.opts("folder", lower=1)).pack(fill=tk.X, padx=(0, 6))
+        self.expert_hint = ttk.Label(box, text=tr('Einen Ordner mit Dokumenten auswerten lassen und Fragen dazu '
+                                                  'stellen.'), style="SidebarMuted.TLabel",
+                                     wraplength=round(220 * self.ui_scale))
+        self.expert_list = ttk.Frame(box, style="Sidebar.TFrame")
+        self.expert_tree = self._make_chat_tree(self.expert_list, height=1)
+
+        menu = PopupMenu(self.root, self.ui_scale)
+        menu.add_command(label=tr('Umbenennen…'), command=lambda: self.rename_chat(self._ctx_item))
+        menu.add_command(label=tr('Experten-Modus beenden'), command=lambda: self._end_expert_mode(self._ctx_item))
+        menu.add_command(label=tr('Löschen'), command=lambda: self.delete_chat(self._ctx_item))
+        self.theme.register_menu(menu)
+        self.expert_menu = menu
+
+    def _show_expert_list(self, count: int):
+        """Liste der Experten-Chats so hoch wie nötig (höchstens EXPERT_ROWS Zeilen), ohne Einträge der Hinweis."""
+        if count:
+            self.expert_hint.pack_forget()
+            self.expert_tree.configure(height=min(count, EXPERT_ROWS))
+            if not self.expert_list.winfo_manager():
+                self.expert_list.pack(fill=tk.X, pady=(4, 0))
+        else:
+            self.expert_list.pack_forget()
+            self.expert_hint.pack(anchor="w", padx=(10, 6), pady=(4, 0))
+
+    # ---------------------------------------------------------------- Experten-Chat beginnen und beenden
+
+    def _expert_ready(self) -> bool:
+        """Kann eine Auswertung beginnen? Sonst ein Hinweis, warum nicht."""
         if self.busy:
             dialogs.showinfo(tr('Experten-Modus'), tr('Bitte warten, bis die laufende Antwort fertig ist.'))
             return False
@@ -43,20 +81,38 @@ class ExpertenModusMixin:
                 'Fenster stoppen.',
                 self.expert_job.source.name))
             return False
+        return True
+
+    def new_expert_chat(self):
+        """„Neuer Experten-Chat“: Ordner wählen und auswerten lassen – in einem neuen Chat, der wie der Ordner heißt."""
+        if not self._expert_ready():
+            return
         choice = self._expert_dialog()
         if not choice:
-            return False
+            return
         folder, focus = choice
-        if self.chat_data is None:  # neuer Chat: heißt wie der Ordner
-            self.chat_data = chats.new_chat()
-            self.chat_data["title"] = folder.name or str(folder)
-            self._set_title(self.chat_data["title"])
+        self.new_chat()
+        self.chat_data = chats.new_chat()
+        self.chat_data["title"] = folder.name or str(folder)
+        self._set_title(self.chat_data["title"])
         self.chat_data["experte"] = {"quelle": str(folder), "schwerpunkt": focus}
         self._save_chat()
-        if not self.history:
-            self._show_placeholder()
+        self._show_placeholder()
         self._start_expert_job()
-        return True
+
+    def _end_expert_mode(self, chat_id: str | None):
+        """Menü eines Experten-Chats: wieder ein normaler Chat (die Auswertung bleibt erhalten) – dazu wird er
+        geöffnet."""
+        if not chat_id:
+            return
+        if not (self.chat_data and self.chat_data["id"] == chat_id):
+            if self.busy:
+                dialogs.showinfo(tr('Experten-Modus'), tr('Bitte warten, bis die laufende Antwort fertig ist.'))
+                return
+            self.open_chat(chat_id)
+            if not (self.chat_data and self.chat_data["id"] == chat_id):
+                return
+        self._expert_off()
 
     def _expert_off(self) -> bool:
         cfg = (self.chat_data or {}).get("experte")
@@ -131,6 +187,8 @@ class ExpertenModusMixin:
         dialogs.present(win, self.root, modal=True, focus=entry)
         return (folder, result["focus"]) if "focus" in result else None
 
+    # ---------------------------------------------------------------- Auswertung und Leiste unter der Eingabe
+
     def _start_expert_job(self, cfg: dict | None = None):
         """Auswertung für den Experten-Chat starten bzw. fortsetzen (fertige Dokumente werden übersprungen)."""
         cfg = cfg or (self.chat_data or {}).get("experte")
@@ -150,6 +208,7 @@ class ExpertenModusMixin:
             job.pause_chat.set()
         job.start()
         self._update_expert_row()
+        self.refresh_chat_list()  # „· wertet aus …“ beim Experten-Chat
 
     def _expert_event(self, job, kind: str, data):
         """Fortschritt der Auswertung (aus dem Job-Thread über self.ui)."""
@@ -188,7 +247,7 @@ class ExpertenModusMixin:
                 note = str(data)
             else:
                 extras = [f"{data[k]} {label}" for k, label in (("scan", tr('Scans ohne Bildverständnis nicht gelesen')),
-                                                                 ("fehler", tr('nicht lesbar')), (tr('leer'), tr('ohne Text')))
+                                                                 ("fehler", tr('nicht lesbar')), ("leer", tr('ohne Text')))
                           if data.get(k)]
                 note = ((tr(
                     'Auswertung abgeschlossen: {0} von {1} Dokumenten in „{2}“ ausgewertet',
@@ -206,6 +265,7 @@ class ExpertenModusMixin:
                                  note, self._expert_t0)
             if self.chat_data and self.chat_data["id"] == self._expert_job_chat and not self.busy:
                 self.view.note(note, "warn" if kind == "fatal" else "note")
+            self.refresh_chat_list()  # „· wertet aus …“ wieder weg
         self._update_expert_row()
 
     @staticmethod
@@ -217,17 +277,17 @@ class ExpertenModusMixin:
                 else tr(' · noch ca. {0} Min.', max(1, round(eta / 60))))
 
     def _update_expert_row(self):
-        """Leiste unten links: Häkchen nach dem Chat, Fortschritt bzw. Stand, passende Verweise."""
-        if self.mode == "room":
+        """Leiste unten links (nur bei einem Experten-Chat oder einer laufenden Auswertung): Fortschritt bzw. Stand,
+        passende Verweise."""
+        cfg = (self.chat_data or {}).get("experte")
+        job = self.expert_job
+        if self.mode == "room" or not (cfg or job):
             self.expert_bar.pack_forget()
             return
-        if not self.expert_bar.winfo_ismapped():
+        if not self.expert_bar.winfo_manager():
             self.expert_bar.pack(side=tk.LEFT)
-        cfg = (self.chat_data or {}).get("experte")
-        self.expert_var.set(bool(cfg))
         for w in self.expert_links.winfo_children():
             w.destroy()
-        job = self.expert_job
         if job:
             # Zusatz erst hier: ein schon unterwegs befindlicher Fortschritt überschreibt ihn sonst
             pause = (tr(' · angehalten') if self._expert_paused else tr(' · wird angehalten …')) if job.pause_user.is_set() else ""

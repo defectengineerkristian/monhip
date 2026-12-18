@@ -449,6 +449,8 @@ class EinstellungenMixin:
         self.theme.register_text(self.log)
         self._build_updates(updates)
 
+    # ---------------------------------------------------------------- Manuelle Updates (aktualisieren.py)
+
     def _build_updates(self, f: ttk.Frame):
         """Einstellungen → Erweitert: neueste Fassung suchen und einspielen (vor allem Linux und macOS)."""
         ttk.Separator(f).pack(fill=tk.X, pady=(0, 10))
@@ -714,14 +716,18 @@ class EinstellungenMixin:
         if getattr(self, "_settings_placed", False):  # andere Reiterbreite
             self._fit_settings()
         muted = theme.get("muted", "#777777")
-        self.chat_tree.tag_configure("group", foreground=muted)
+        for tree in self._chat_trees():
+            tree.tag_configure("group", foreground=muted)
         self._meter_cache.clear()
         self._draw_meter()
-        self._fix_meter_height()  # das Häkchen kann je Design anders hoch sein
-        self.chat_tree.tag_configure("hover", background=theme.get("side_hover", "#e8e8e8"))
+        self._fix_meter_height()  # die Zeile unter der Eingabe kann je Design anders hoch sein
+        for tree in self._chat_trees():
+            tree.tag_configure("hover", background=theme.get("side_hover", "#e8e8e8"))
         self.cfg["theme"] = self.theme.key
         if save:
             self.save_config()
+
+    # ---------------------------------------------------------------- Konfiguration speichern
 
     def save_config(self):
         server = self._selected_server()
@@ -772,6 +778,8 @@ class EinstellungenMixin:
             konfig.CONFIG_FILE.write_text(json.dumps(self.cfg, indent=2, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
+
+    # ---------------------------------------------------------------- Freigegebene Ordner
 
     def _update_group_boxes(self):
         """Werkzeuggruppen ohne ihre Voraussetzung (Dateien, Befehle, Internet) gesperrt zeigen."""
@@ -832,6 +840,8 @@ class EinstellungenMixin:
         self._fill_folders()
         self.save_config()
 
+    # ---------------------------------------------------------------- Gedächtnis & Erinnerungen
+
     def _listbox(self, parent, **kw) -> tuple[ttk.Frame, tk.Listbox]:
         frame, lst = scrolled(parent, tk.Listbox, **{"activestyle": "none", "exportselection": False,
                                                      "font": (FAMILY, 9), **kw})
@@ -872,6 +882,8 @@ class EinstellungenMixin:
         if item:
             reminders.remove(item["id"])
             self._fill_memory()
+
+    # ---------------------------------------------------------------- Suchen über: direkt oder über Tor (tor.py)
 
     def _route(self) -> str:
         """Einstellung „Suchen über“: "direct" oder "tor"."""

@@ -140,7 +140,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._menu_item = None           # Chat mit offenem Menü
         self._dots: set = set()          # Chats, bei denen „•••“ steht
         self._ctx_item = None
-        self._tree_rows = None
+        self._tree_rows = self._expert_rows = None  # zuletzt gezeigte Zeilen der beiden Chatlisten (_fill_tree)
         self.sources_win = None
         self.dl_win = None
 
@@ -247,19 +247,34 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.room_side.grid(row=0, column=0, sticky="nsew")
         self.image_side.grid(row=0, column=0, sticky="nsew")
 
+        # Unterkategorien wie unter „Netzwerk“: CHATS oben, EXPERTEN-MODUS unten (expertenmodus.py); die Chatliste
+        # füllt den Platz dazwischen – deshalb wird der Experten-Abschnitt vor ihr eingepackt
         top = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         top.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(top, text=tr('CHATS'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
         ttk.Button(top, text=tr('Neuer Chat'), style="Sidebar.TButton", command=self.new_chat,
                    **icons.opts("add", lower=1)).pack(fill=tk.X)
+        self._build_expert_section(self.chat_side)
 
         lf = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 0, 2, 0))
         lf.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        # Spalte „menu“: „•••“ öffnet das Menü
-        tree = ttk.Treeview(lf, columns=("menu",), show="tree", selectmode="browse", style="Sidebar.Treeview")
+        self.chat_tree = self._make_chat_tree(lf)
+
+        menu = PopupMenu(self.root, self.ui_scale)
+        menu.add_command(label=tr('Umbenennen…'), command=lambda: self.rename_chat(self._ctx_item))
+        menu.add_command(label=tr('Löschen'), command=lambda: self.delete_chat(self._ctx_item))
+        self.theme.register_menu(menu)
+        self.chat_menu = menu
+
+    def _make_chat_tree(self, parent: ttk.Frame, **kw) -> ttk.Treeview:
+        """Liste von Chats in der Seitenleiste (normale Chats bzw. Experten-Chats) samt Bildlaufleiste. Spalte
+        „menu“: „•••“ öffnet das Menü."""
+        tree = ttk.Treeview(parent, columns=("menu",), show="tree", selectmode="browse", style="Sidebar.Treeview",
+                            **kw)
         tree.column("#0", width=160, stretch=True)
         tree.column("menu", width=round(30 * self.ui_scale), minwidth=round(30 * self.ui_scale), stretch=False,
                     anchor="center")
-        sb = ttk.Scrollbar(lf, orient=tk.VERTICAL, command=tree.yview, style="Sidebar.Vertical.TScrollbar")
+        sb = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=tree.yview, style="Sidebar.Vertical.TScrollbar")
         tree.configure(yscrollcommand=sb.set)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -269,15 +284,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         tree.bind("<Leave>", self._on_tree_leave)
         tree.bind("<Button-1>", self._on_tree_click)
         bind_right_click(tree, self._on_tree_menu)
-        tree.bind("<F2>", lambda e: self.rename_chat(self._current_tree_chat()))
-        tree.bind("<Delete>", lambda e: self.delete_chat(self._current_tree_chat()))
-        self.chat_tree = tree
-
-        menu = PopupMenu(self.root, self.ui_scale)
-        menu.add_command(label=tr('Umbenennen…'), command=lambda: self.rename_chat(self._ctx_item))
-        menu.add_command(label=tr('Löschen'), command=lambda: self.delete_chat(self._ctx_item))
-        self.theme.register_menu(menu)
-        self.chat_menu = menu
+        tree.bind("<F2>", lambda e: self.rename_chat(self._current_tree_chat(e.widget)))
+        tree.bind("<Delete>", lambda e: self.delete_chat(self._current_tree_chat(e.widget)))
+        return tree
 
     # ================================================================ Oberfläche: Chatbereich
 
@@ -336,15 +345,12 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.proc_link = ttk.Label(meter, style="Muted.TLabel", font=(FAMILY, 8, "underline"), cursor="hand2")
         self.proc_link.bind("<Button-1>", lambda e: self.open_processes())
         self._proc_count, self.proc_win = 0, None
-        # Experten-Modus (nur im Chat): Häkchen, Fortschritt, „Pausieren · Stoppen“ bzw. „Fortsetzen“
+        # Experten-Modus (nur im Chat, nur bei einem Experten-Chat oder einer laufenden Auswertung): Stand bzw.
+        # Fortschritt, „Pausieren · Stoppen“ bzw. „Fortsetzen“ – _update_expert_row
         self.expert_bar = ttk.Frame(meter)
-        self.expert_bar.pack(side=tk.LEFT)
-        self.expert_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(self.expert_bar, text=tr('Experten-Modus'), variable=self.expert_var,
-                        command=self._toggle_expert).pack(side=tk.LEFT)
         self.expert_status = tk.StringVar()
         ttk.Label(self.expert_bar, textvariable=self.expert_status, style="Muted.TLabel", font=(FAMILY, 8)).pack(
-            side=tk.LEFT, padx=(10, 0))
+            side=tk.LEFT)
         self.expert_links = ttk.Frame(self.expert_bar)
         self.expert_links.pack(side=tk.LEFT)
         inp = ttk.Frame(main, padding=(18, 6, 18, 4))
@@ -509,49 +515,72 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         """Chatfarben des aktuellen Designs (für RoomMode, z. B. Namensfarben)."""
         return THEMES[self.theme.key]["chat"]
 
-    # ---------------------------------------------------------------- Manuelle Updates (aktualisieren.py)
-
     # ================================================================ Chatliste
 
     def refresh_chat_list(self):
-        """Chatliste mit Datumsgruppen – neu aufgebaut nur, wenn sich Reihenfolge, Titel oder Gruppen ändern."""
-        rows, last = [], None
+        """Chatliste mit Datumsgruppen, Experten-Chats in ihrer eigenen Liste (Abschnitt „EXPERTEN-MODUS“) – neu
+        aufgebaut nur, wenn sich Reihenfolge, Titel oder Gruppen ändern."""
+        rows, experts, last = [], [], None
+        running = self._expert_job_chat if self.expert_job else None  # wird gerade ausgewertet
         for c in chats.list_all():
+            if c.get("expert"):
+                experts.append((c["id"], "  " + c["title"] + (tr(' · wertet aus …') if c["id"] == running else ""),
+                                "chat"))
+                continue
             group = chats.group_label(c["updated"])
             if group != last:
                 rows.append((f"grp:{group}", "  " + group.upper(), "group"))
                 last = group
-            rows.append((c["id"], (tr('  Experte · ') if c.get("expert") else "  ") + c["title"], "chat"))
-        if rows != self._tree_rows:
-            tree = self.chat_tree
-            self._tree_rows, self._hover, self._dots = rows, None, set()
-            tree.delete(*tree.get_children())
-            for iid, text, tag in rows:
-                tree.insert("", tk.END, iid=iid, text=text, tags=(tag,))
+            rows.append((c["id"], "  " + c["title"], "chat"))
+        self._fill_tree(self.chat_tree, rows, "_tree_rows")
+        if self._fill_tree(self.expert_tree, experts, "_expert_rows"):
+            self._show_expert_list(len(experts))
         self._sync_tree_selection()
+
+    def _fill_tree(self, tree: ttk.Treeview, rows: list, attr: str) -> bool:
+        """Liste neu füllen, falls sich rows geändert hat (gemerkt in self.<attr>) → ob neu gefüllt."""
+        if rows == getattr(self, attr):
+            return False
+        setattr(self, attr, rows)
+        gone = set(tree.get_children())
+        self._dots -= gone
+        if self._hover in gone:
+            self._hover = None
+        tree.delete(*gone)
+        for iid, text, tag in rows:
+            tree.insert("", tk.END, iid=iid, text=text, tags=(tag,))
+        return True
+
+    def _chat_trees(self) -> tuple[ttk.Treeview, ttk.Treeview]:
+        return self.chat_tree, self.expert_tree
+
+    def _tree_of(self, item) -> ttk.Treeview | None:
+        """Die Liste, in der der Chat item steht (normale Chats oder Experten-Chats)."""
+        return next((t for t in self._chat_trees() if item and t.exists(item)), None)
 
     def _sync_tree_selection(self):
         cid = self.chat_data["id"] if self.chat_data else None
-        if cid and self.chat_tree.exists(cid):
-            if self.chat_tree.selection() != (cid,):
-                self.chat_tree.selection_set(cid)
-            self.chat_tree.see(cid)
-        elif self.chat_tree.selection():
-            self.chat_tree.selection_remove(*self.chat_tree.selection())
+        for tree in self._chat_trees():
+            if cid and tree.exists(cid):
+                if tree.selection() != (cid,):
+                    tree.selection_set(cid)
+                tree.see(cid)
+            elif tree.selection():
+                tree.selection_remove(*tree.selection())
         self._update_dots()
 
     def _set_title(self, title: str):
         self._chat_title = title
         self.update_title()
 
-    def _current_tree_chat(self):
-        sel = self.chat_tree.selection()
+    def _current_tree_chat(self, tree: ttk.Treeview | None = None):
+        sel = (tree or self.chat_tree).selection()
         return sel[0] if sel and not sel[0].startswith("grp:") else None
 
-    def _on_chat_select(self, _e=None):
+    def _on_chat_select(self, e=None):
         self._set_hover(None)
         self._update_dots()
-        sel = self.chat_tree.selection()
+        sel = (e.widget if e is not None else self.chat_tree).selection()
         if not sel:
             return
         item = sel[0]
@@ -567,18 +596,19 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.open_chat(item)
 
     def _set_hover(self, item):
-        tree = self.chat_tree
         if item == self._hover:
             return
-        if self._hover and tree.exists(self._hover):
-            tree.item(self._hover, tags=[t for t in tree.item(self._hover, "tags") if t != "hover"])
+        old = self._tree_of(self._hover)
+        if old:
+            old.item(self._hover, tags=[t for t in old.item(self._hover, "tags") if t != "hover"])
         self._hover = None
-        if item and not item.startswith("grp:") and item not in tree.selection():
+        tree = self._tree_of(item)
+        if tree and not item.startswith("grp:") and item not in tree.selection():
             tree.item(item, tags=list(tree.item(item, "tags")) + ["hover"])
             self._hover = item
 
     def _on_tree_hover(self, e):
-        row = self.chat_tree.identify_row(e.y) or None
+        row = e.widget.identify_row(e.y) or None
         self._set_hover(row)
         if row != self._pointer:
             self._pointer = row
@@ -591,19 +621,20 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     def _update_dots(self):
         """„⋯“ beim geöffneten Chat, beim Chat unter der Maus und beim Chat mit offenem Menü anzeigen."""
-        tree = self.chat_tree
-        want = {i for i in (self._pointer, self._menu_item, *tree.selection())
-                if i and not i.startswith("grp:") and tree.exists(i)}
+        selected = [i for tree in self._chat_trees() for i in tree.selection()]
+        want = {i for i in (self._pointer, self._menu_item, *selected)
+                if i and not i.startswith("grp:") and self._tree_of(i)}
         for i in self._dots - want:
-            if tree.exists(i):
+            tree = self._tree_of(i)
+            if tree:
                 tree.set(i, "menu", "")
         for i in want - self._dots:
-            tree.set(i, "menu", "•••")
+            self._tree_of(i).set(i, "menu", "•••")
         self._dots = want
 
     def _on_tree_click(self, e):
         """Klick auf „⋯“ öffnet das Menü, ohne den Chat zu wechseln."""
-        tree = self.chat_tree
+        tree = e.widget
         item = tree.identify_row(e.y)
         if tree.identify_column(e.x) != "#1" or not item or item.startswith("grp:"):
             return None
@@ -612,18 +643,19 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return "break"
 
     def _on_tree_menu(self, e):
-        item = self.chat_tree.identify_row(e.y)
+        item = e.widget.identify_row(e.y)
         if not item or item.startswith("grp:"):
             return
         self._open_chat_menu(item, e.x_root, e.y_root)
 
     def _open_chat_menu(self, item, x, y):
+        menu = self.expert_menu if self.expert_tree.exists(item) else self.chat_menu
         self._ctx_item = self._menu_item = item
         self._update_dots()
         try:
-            self.chat_menu.tk_popup(x, y)
+            menu.tk_popup(x, y)
         finally:
-            self.chat_menu.grab_release()
+            menu.grab_release()
             self._menu_item = None
             self._update_dots()
 
@@ -641,7 +673,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         if current is not None:
             self._set_title(title)
             if self.busy:  # wird nach der Antwort ohnehin gespeichert
-                self.chat_tree.item(chat_id, text=(tr('  Experte · ') if current.get("experte") else "  ") + title)
+                tree = self._tree_of(chat_id)
+                if tree:
+                    tree.item(chat_id, text="  " + title)
                 return
             data["messages"] = self.history
         chats.save_soon(data, touch=False, on_error=self._chat_save_failed)  # touch=False: Sortierung bleibt
@@ -704,6 +738,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._set_title(data.get("title", "Chat"))
         self._render_history()
         self._update_expert_row()
+        self._sync_tree_selection()  # auch, wenn nicht per Klick geöffnet; in der anderen Liste die Auswahl aufheben
         if not same:
             self._kv_enter()
         self.input.focus_set()
@@ -786,20 +821,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.ui(self.view.note, tr('Chat konnte nicht gespeichert werden: {0}', error_text(e) or e), "error")
 
     # ================================================================ Erinnerungen, Prozesse, Benachrichtigungen
-
-    # ---------------------------------------------------------------- Modellordner-Dialog
-
-    # ---------------------------------------------------------------- Backend (llama.cpp) und Downloads
-
-    # ---------------------------------------------------------------- Laden / Entladen
-
-    # ---------------------------------------------------------------- Rechenstand langer Chats (rechenstand.py)
-
-    # ---------------------------------------------------------------- Kontextgröße
-
-    # ---------------------------------------------------------------- Freigegebene Ordner
-
-    # ---------------------------------------------------------------- Gedächtnis & Erinnerungen
 
     def _check_reminders(self):
         """Alle 15 s: fällige Erinnerungen als Windows-Benachrichtigung (die braucht ~1 s → im Thread)."""
@@ -970,12 +991,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
         self.root.after(500, shoot)  # Minimier-Animation abwarten
 
-    # ---------------------------------------------------------------- Spracherkennung (whisper.cpp)
-
-    # ---------------------------------------------------------------- Sprachausgabe (Piper) und Gesprächsmodus
-
-    # ---------------------------------------------------------------- Hörbuch (hoerbuch.py, hoerbuchtext.py)
-
     # ================================================================ Anhänge (Dokumente)
 
     def pick_attachments(self):
@@ -1139,13 +1154,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         """Statuszeile neu – z. B. wenn ein Gerät anfängt oder aufhört, das freigegebene Modell zu nutzen."""
         self._set_status(*self._status_base)
 
-    # ---------------------------------------------------------------- Experten-Modus (experte.py)
-
-    # ---------------------------------------------------------------- Kontextanzeige
-
-    @staticmethod
     # ================================================================ Kontextanzeige
 
+    @staticmethod
     def _summary_title(count: int) -> str:
         return tr('Ältere Unterhaltung zusammengefasst  ·  {0} Nachrichten', count)
 
@@ -1212,8 +1223,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         rounded(c, self._meter_cache, 0, 0, w, h, h // 2, track, bg)
         if frac > 0:
             rounded(c, self._meter_cache, 0, 0, max(h, w * frac), h, h // 2, color, track)
-
-    # ---------------------------------------------------------------- Bearbeiten, Kopieren, Zitieren
 
     # ================================================================ Rückgängig, Fassungen, Bearbeiten, Zitat
 

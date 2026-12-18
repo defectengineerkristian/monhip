@@ -24,6 +24,8 @@ from backend import model_name
 class SpracheMixin:
     """Teil von monhip.App – self ist die App."""
 
+    # ---------------------------------------------------------------- Spracherkennung (whisper.cpp)
+
     def _speech_settings(self) -> tuple[str, str]:
         """(Modell-Dateiname, Sprachkürzel) aus den Einstellungen – nur im Tk-Thread lesen."""
         model = next((k for k, v in speech.MODELS.items() if v == self.speech_model_var.get()), speech.DEFAULT_MODEL)
@@ -123,6 +125,8 @@ class SpracheMixin:
 
         self._download_flow(self.speech_btn, self.speech_status, lambda: speech.plan(model), offer, speech.install,
                             finished, confirm)
+
+    # ---------------------------------------------------------------- Sprachausgabe (Piper) und Gesprächsmodus
 
     def _tts_voice(self) -> str:
         """Gewählte Stimme (Schlüssel in sprachausgabe.VOICES) – nur im Tk-Thread lesen."""
@@ -231,6 +235,8 @@ class SpracheMixin:
 
         self._download_flow(self.tts_btn, self.tts_status, lambda: sprachausgabe.plan(voice), offer,
                             sprachausgabe.install, finished, confirm)
+
+    # ---------------------------------------------------------------- Hörbuch (hoerbuch.py, hoerbuchtext.py)
 
     def _audiobook_voice(self) -> str:
         key = next((k for k, v in hoerbuch.VOICES.items() if v["label"] == self.audiobook_voice_var.get()),

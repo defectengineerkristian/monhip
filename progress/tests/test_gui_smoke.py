@@ -10,8 +10,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 APP = Path(__file__).resolve().parents[2] / "app"
@@ -45,6 +47,7 @@ def gui_worker():
         import chatview
         import checkpoints
         import dialogs
+        import experte
         import galerie
         import icons
         import images
@@ -115,6 +118,35 @@ def gui_worker():
                 app.browser.hide()
                 yield
                 report["browser"]["hidden"] = not app.browser.outer.winfo_ismapped()
+            # Chat-Leiste, Unterkategorie „Experten-Modus“: neuer Experten-Chat (Ordnerwahl, geladenes Modell und
+            # Auswertung nachgestellt) in der eigenen Liste, danach „Experten-Modus beenden“ → zu den Chats
+            folder = data / "Verträge"
+            folder.mkdir()
+            job = SimpleNamespace(source=folder, pause_user=threading.Event(), pause_chat=threading.Event(),
+                                  stop_event=threading.Event(), started=[])
+            job.start = lambda: job.started.append(True)
+            with mock.patch.object(app, "_expert_dialog", return_value=(folder, "Fristen")), \
+                    mock.patch.object(app.server, "is_running", return_value=True), \
+                    mock.patch.object(app.server, "model", Path("m.gguf")), \
+                    mock.patch.object(experte, "Job", return_value=job):
+                app.new_expert_chat()
+            yield
+            cid = app.chat_data["id"]
+            expert = report["expert"] = {
+                "title": app.chat_data["title"], "focus": app.chat_data["experte"]["schwerpunkt"],
+                "started": job.started, "in_experts": app.expert_tree.exists(cid),
+                "in_chats": app.chat_tree.exists(cid), "selected": app.expert_tree.selection() == (cid,),
+                "running": app.expert_tree.item(cid, "text").strip(), "bar": bool(app.expert_bar.winfo_manager())}
+            app._expert_event(job, "finished", {"ok": 1, "total": 1})
+            yield
+            expert["done"] = app.expert_tree.item(cid, "text").strip()
+            app._end_expert_mode(cid)
+            yield
+            expert["ended"] = {"in_chats": app.chat_tree.exists(cid), "in_experts": app.expert_tree.exists(cid),
+                               "selected": app.chat_tree.selection() == (cid,),
+                               "bar": bool(app.expert_bar.winfo_manager()), "hint": bool(app.expert_hint.winfo_manager())}
+            app.new_chat()
+            yield
             # Chat: Markdown, Code, Werkzeuge, Gedankengang
             v = app.view
             v.clear()
@@ -378,6 +410,10 @@ class GuiSmoke(unittest.TestCase):
             "ui": {"prompt": True, "no_source": True, "improve": True},
             "order": ["laden", "bild", "beenden", "3d"],  # Bildmodell aus dem Grafikspeicher, bevor TRELLIS.2 rechnet
             "hint": True, "new_items": 2, "model_first": True, "image_linked": True, "shown": True, "busy": False}, img)
+        self.assertEqual(report["expert"], {
+            "title": "Verträge", "focus": "Fristen", "started": [True], "in_experts": True, "in_chats": False,
+            "selected": True, "running": "Verträge · wertet aus …", "bar": True, "done": "Verträge",
+            "ended": {"in_chats": True, "in_experts": False, "selected": True, "bar": False, "hint": True}})
         col = report["column"]
         self.assertEqual(col["during"], col["before"], f"Spalte ändert beim Ziehen ihre Breite: {col}")
         self.assertLessEqual(abs(col["after"] - col["expect"]), 2, f"Spalte hat danach nicht die richtige Breite: {col}")

@@ -284,6 +284,8 @@ class AntwortMixin:
 
         threading.Thread(target=work, daemon=True).start()
 
+    # ---------------------------------------------------------------- Text-Strom der Antwort
+
     def _drain_stream(self):
         """Gibt je Durchlauf einen Teil des Textes aus (mehr bei großem Rückstand) – die Antwort erscheint
         gleichmäßig."""

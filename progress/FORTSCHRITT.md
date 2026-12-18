@@ -15,5 +15,6 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.0.4
+- 18.12.2026: Lange Chats werden im Hintergrund gespeichert – die Oberfläche stockt dabei nicht mehr.
 - 18.12.2026: Lange Agenten-Läufe sind schneller – ältere Werkzeug-Ergebnisse werden so gekürzt, dass das Modell den
   Verlauf nicht mehr bei fast jedem Schritt neu einlesen muss.

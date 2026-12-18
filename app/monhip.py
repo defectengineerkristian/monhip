@@ -1435,7 +1435,7 @@ class App:
                 self.chat_tree.item(chat_id, text=(tr('  Experte · ') if current.get("experte") else "  ") + title)
                 return
             data["messages"] = self.history
-        chats.save(data, touch=False)  # touch=False: Sortierung bleibt
+        chats.save_soon(data, touch=False, on_error=self._chat_save_failed)  # touch=False: Sortierung bleibt
         self.refresh_chat_list()
 
     def delete_chat(self, chat_id):
@@ -1570,14 +1570,16 @@ class App:
         self.view.link_matches(pattern, start, open_source, quellen.ANSWER_TAGS)
 
     def _save_chat(self, touch: bool = True):
+        """Geschrieben wird im Hintergrund – lange Chats brauchen dafür spürbar Zeit."""
         if self.chat_data is None:
             return
         self.chat_data["messages"] = self.history
-        try:
-            chats.save(self.chat_data, touch=touch)
-        except OSError as e:
-            self.view.note(tr('Chat konnte nicht gespeichert werden: {0}', e), "error")
+        chats.save_soon(self.chat_data, touch=touch, on_error=self._chat_save_failed)
         self.refresh_chat_list()
+
+    def _chat_save_failed(self, e: Exception):
+        """Aus dem Schreib-Thread von chats.save_soon."""
+        self.ui(self.view.note, tr('Chat konnte nicht gespeichert werden: {0}', error_text(e) or e), "error")
 
     # ================================================================ Modelle
 
@@ -3691,7 +3693,7 @@ class App:
                 self._save_chat(touch=False)
                 self.view.note(tr('Datei-Änderungen dieser Antwort rückgängig gemacht:') + "\n" + "\n".join(lines))
             elif chat is not None:
-                chats.save(chat, touch=False)
+                chats.save_soon(chat, touch=False, on_error=self._chat_save_failed)
 
         self.background(lambda: checkpoints.restore(nr, plattform.recycle, before=checkpoints.Checkpoint()), done)
 
@@ -4073,14 +4075,11 @@ class App:
         msg["_thinking_title"] = title
         if gen == self.view.gen:
             self.view.set_think_title(n, title)
-        try:
-            if chat is self.chat_data:
-                if not self.busy:  # sonst wird ohnehin nach der laufenden Antwort gespeichert
-                    chats.save(chat, touch=False)
-            elif chat and chats.exists(chat["id"]):
-                chats.save(chat, touch=False)
-        except OSError:
-            pass
+        if chat is self.chat_data:
+            if not self.busy:  # sonst wird ohnehin nach der laufenden Antwort gespeichert
+                chats.save_soon(chat, touch=False)
+        elif chat and chats.exists(chat["id"]):
+            chats.save_soon(chat, touch=False)
 
     # ================================================================ Modell herunterladen
 
@@ -4269,6 +4268,7 @@ class App:
         self.browser.shutdown()
         self.images.shutdown()
         self.server.stop()
+        chats.flush()  # im Hintergrund gespeicherte Chats fertig schreiben
         self.root.destroy()
 
 

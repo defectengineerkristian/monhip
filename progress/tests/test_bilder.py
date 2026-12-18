@@ -6,6 +6,7 @@ python -m unittest discover -s progress/tests -p test_bilder.py"""
 
 import base64
 import http.server
+import io
 import json
 import os
 import struct
@@ -257,7 +258,7 @@ class Compatibility(unittest.TestCase):
         server = sdcpp.ImageServer(lambda _t: None, lambda: setting["mode"])
         proc = mock.Mock()
         proc.poll.return_value = None
-        proc.stdout = []
+        proc.stdout = io.BytesIO()
         with mock.patch.object(sdcpp, "find_server", side_effect=finder,
                                return_value=Path("/server") / folder / sdcpp.SERVER_EXE), \
                 mock.patch.object(sdcpp, "model_ready", return_value=True), \
@@ -565,7 +566,7 @@ class VideoCatalog(unittest.TestCase):
         server = sdcpp.ImageServer(lambda _t: None)
         proc = mock.Mock()
         proc.poll.return_value = None
-        proc.stdout = []
+        proc.stdout = io.BytesIO()
         with mock.patch.object(sdcpp, "find_server", return_value=Path("/server/sd-b1060-cuda12") / sdcpp.SERVER_EXE), \
                 mock.patch.object(sdcpp, "model_ready", return_value=True), \
                 mock.patch.object(sdcpp, "_free_port", return_value=54417), \

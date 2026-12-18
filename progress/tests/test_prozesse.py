@@ -1,13 +1,16 @@
 """Tests für app/prozesse.py mit kleinen Python-Programmen statt PowerShell:
 python -m unittest discover -s progress/tests -p test_prozesse.py"""
 import importlib.util
+import io
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))  # prozesse importiert backend (Job-Objekt)
+import backend as pz_backend  # noqa: E402
 spec = importlib.util.spec_from_file_location("prozesse", Path(__file__).resolve().parents[2] / "app" / "prozesse.py")
 pz = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pz)
@@ -30,6 +33,20 @@ class Prozesse(unittest.TestCase):
         assert not p.running() and "Exit-Code 3" in p.status(), p.status()
         assert p.read_new() == "hallo"
         assert p.read_new() == "", "schon Gelesenes kommt nicht noch einmal"
+
+    def test_pipe_closes_when_the_process_ends(self):
+        """Beendete Prozesse bleiben bis zum Ende der Sitzung in der Liste (Fenster „Hintergrund-Prozesse“) – ihre
+        Pipe nicht; die Ausgabe bleibt zum Ansehen."""
+        p = pz.start(py("print('fertig')"), cwd, "kurz")
+        p.wait_end(10)
+        assert p.proc.stdout.closed
+        assert p.tail() == "fertig", p.tail()
+
+    def test_server_log_pipe_closes_at_the_end(self):
+        """llama-server und sd-server: nach dem Ende des Programms wird auch die Pipe des Server-Logs geschlossen."""
+        lines, out = [], io.BytesIO(b"Modell geladen\n")
+        pz_backend.ManagedServer(lines.append)._pump_log(SimpleNamespace(stdout=out))
+        assert lines == ["Modell geladen\n"] and out.closed
 
     def test_long_process_keeps_running_and_stops(self):
         """Wie ein Webserver: läuft weiter, neue Ausgabe nach und nach, Stoppen; Nummern auch als „#2“ oder „[2]“."""

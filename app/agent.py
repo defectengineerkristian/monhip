@@ -48,6 +48,7 @@ SHARE_MAX = 100 * 1024 * 1024  # Teamwork: je Datei in den Chat bzw. Projektordn
 DOWNLOAD_MAX = 500 * 1024 * 1024       # projekt_download: so viel auf einmal
 READ_LINES, READ_CHARS = 400, 12_000   # read_file: höchstens so viel je Aufruf (weiter mit start_line)
 KEEP_HEAD = 800                        # ältere Werkzeug-Ergebnisse: so viel vom Anfang bleibt (compact)
+COMPACT_STEP = 1 / 3                   # compact kürzt in Stufen von einem Drittel des Budgets
 LINE_NO = re.compile(r"^ *\d+\t")       # Zeilennummer aus read_file („  12<Tab>“)
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "target", ".idea", ".vs", ".gradle"}
 EXEC_SUFFIXES = {".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi",
@@ -2377,27 +2378,42 @@ def _shorten_args(raw: str) -> str:
     return json.dumps(short, ensure_ascii=False)
 
 
+def _call_args_size(m: dict) -> int:
+    return sum(len(c["function"].get("arguments") or "") for c in m["tool_calls"])
+
+
 def compact(messages: list, budget: int) -> list:
-    """Kopie des Verlaufs für den Server: vom Neuesten her gehen Ergebnisse und Argumente vollständig mit, bis budget
-    erreicht ist; ältere werden gekürzt (das neueste nie). Kurze Verläufe bleiben unverändert."""
-    out, used, newest = list(messages), 0, True
-    for i in range(len(out) - 1, -1, -1):
+    """Kopie des Verlaufs für den Server: Werkzeug-Ergebnisse und lange Argumente gehen vollständig mit, solange sie
+    zusammen ins budget passen (gekürzte zählen nicht mit); sonst werden die ältesten gekürzt (das neueste Ergebnis und
+    der neueste Aufruf nie). Gekürzt wird in Stufen (COMPACT_STEP) und immer vom Anfang her: kommt ein Ergebnis dazu,
+    bleibt der Anfang des Verlaufs meist gleich – sonst müsste llama.cpp ab der ersten geänderten Nachricht alles neu
+    einlesen. Kurze Verläufe bleiben unverändert."""
+    out = list(messages)
+    tools = [i for i, m in enumerate(out) if m.get("role") == "tool"]
+    calls = [i for i, m in enumerate(out) if m.get("role") == "assistant" and m.get("tool_calls")]
+    total = sum(len(out[i].get("content") or "") for i in tools) + sum(_call_args_size(out[i]) for i in calls)
+    if total <= budget:
+        return out
+    step = max(1, int(budget * COMPACT_STEP))
+    goal = -(-(total - budget) // step) * step  # so viel kürzen: Überhang, aufgerundet auf ganze Stufen
+    done = 0
+    for i in sorted(tools[:-1] + calls[:-1]):  # die ältesten zuerst
+        if done >= goal:
+            break
         m = out[i]
         if m.get("role") == "tool":
-            text = m.get("content") or ""
-            if newest or used + len(text) <= budget or len(text) <= KEEP_HEAD + 200:
-                used += len(text)
-            else:
-                out[i] = {**m, "content": _shorten(text, "älteres Ergebnis")}
-            newest = False
-        elif m.get("role") == "assistant" and m.get("tool_calls"):
-            size = sum(len(c["function"].get("arguments") or "") for c in m["tool_calls"])
-            if used + size <= budget:
-                used += size
-            else:
-                calls = [{**c, "function": {**c["function"], "arguments": _shorten_args(c["function"]["arguments"])}}
-                         for c in m["tool_calls"]]
-                out[i] = {**m, "tool_calls": calls}
+            size = len(m.get("content") or "")
+            if size <= KEEP_HEAD + 200:  # kurze lohnen nicht
+                continue
+            short = {**m, "content": _shorten(m["content"], "älteres Ergebnis")}
+        else:
+            size = _call_args_size(m)
+            short = {**m, "tool_calls": [{**c, "function": {**c["function"],
+                                                           "arguments": _shorten_args(c["function"]["arguments"])}}
+                                         for c in m["tool_calls"]]}
+            if _call_args_size(short) >= size:  # nichts zu kürzen: unverändert (auch die Schreibweise)
+                continue
+        out[i], done = short, done + size
     return out
 
 

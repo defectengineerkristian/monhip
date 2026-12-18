@@ -50,6 +50,7 @@ class Prozess:
                     del self._buf[:cut]
                     self._dropped += cut
                 self._cond.notify_all()
+        self.proc.stdout.close()  # beendete Prozesse bleiben bis zum Ende der Sitzung in _procs – die Pipe nicht
         self.proc.wait()
         with self._cond:
             self._ended = True

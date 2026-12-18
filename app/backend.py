@@ -254,8 +254,9 @@ class ManagedServer:
         threading.Thread(target=self._pump_log, args=(proc,), daemon=True).start()
 
     def _pump_log(self, proc):
-        for raw in proc.stdout:
-            self.log_cb(raw.decode("utf-8", "replace"))
+        with proc.stdout:  # nach dem Ende die Pipe schließen
+            for raw in proc.stdout:
+                self.log_cb(raw.decode("utf-8", "replace"))
 
     def _forget(self):
         """Der aktuelle Prozess ist beendet: was zum geladenen Modell gehört, zurücksetzen."""

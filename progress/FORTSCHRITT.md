@@ -13,3 +13,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 - **Ordner im Repository:** `Monhip.pyw`, `app/`, `README.md`, `installer/` (nur `Monhip-Setup.exe` und
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
+
+## Seit v0.0.4
+- 18.12.2026: Lange Agenten-Läufe sind schneller – ältere Werkzeug-Ergebnisse werden so gekürzt, dass das Modell den
+  Verlauf nicht mehr bei fast jedem Schritt neu einlesen muss.

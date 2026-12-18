@@ -3,6 +3,8 @@ dass der Anfang des Teamwork-Prompts stabil bleibt (Teilnehmer, Aufgaben und Arb
 Nachricht statt im System-Prompt – sonst liest llama.cpp nach jeder Änderung den ganzen Verlauf neu):
 python -m unittest discover -s progress/tests -p test_context.py"""
 
+import json
+import random
 import sys
 import threading
 import unittest
@@ -12,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
+import agent
 import context
 import teamwork as roomui
 
@@ -165,6 +168,78 @@ class RoomPrompt(unittest.TestCase):
         self.assertEqual(hist[-1]["content"], "[Alex]: @Kim-KI Wie weit bist du?", "der Verlauf selbst bleibt gleich")
         self.assertEqual(mode._with_state(hist[:2]), hist[:2], "endet mit der eigenen Antwort: nichts einfügen")
         self.assertEqual(mode._with_state([]), [])
+
+
+def tool_round(i: int, size: int, args: str = "{}") -> list[dict]:
+    """Ein Werkzeug-Schritt: Aufruf und Ergebnis mit gut size Zeichen."""
+    return [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": str(i), "type": "function", "function": {"name": "datei_lesen", "arguments": args}}]},
+            {"role": "tool", "tool_call_id": str(i), "content": f"Ergebnis {i} " + "x" * size}]
+
+
+def shortened(send: list[dict]) -> set[str]:
+    return {m["tool_call_id"] for m in send if m.get("role") == "tool" and "älteres Ergebnis gekürzt" in m["content"]}
+
+
+def payload(send: list[dict]) -> int:
+    """Zeichen, die compact gegen das Budget rechnet: vollständige Ergebnisse und Argumente (gekürzte nicht)."""
+    full = [m["content"] for m in send if m.get("role") == "tool"]
+    full += [c["function"]["arguments"] for m in send if m.get("tool_calls") for c in m["tool_calls"]]
+    return sum(len(t) for t in full if "gekürzt" not in t)
+
+
+class ToolResults(unittest.TestCase):
+    """agent.compact kürzt ältere Werkzeug-Ergebnisse – stufenweise und von vorn, damit der Anfang des Prompts über
+    mehrere Schritte gleich bleibt (llama.cpp liest sonst ab der ersten geänderten Nachricht alles neu)."""
+
+    BUDGET = 30_000
+
+    def test_what_fits_stays_unchanged(self):
+        msgs = [{"role": "user", "content": "Frage"}] + tool_round(0, 9000) + tool_round(1, 9000)
+        self.assertEqual(agent.compact(msgs, self.BUDGET), msgs)
+
+    def test_oldest_first_never_the_newest_or_short_ones(self):
+        msgs = [{"role": "user", "content": "Frage"}]
+        for i, size in enumerate((500, 9000, 9000, 9000, 12_000)):
+            msgs += tool_round(i, size)
+        send = agent.compact(msgs, self.BUDGET)
+        self.assertEqual(shortened(send), {"1", "2"})  # 0 ist kurz, 3 passt noch, 4 ist das neueste
+        self.assertLessEqual(payload(send), self.BUDGET)
+        self.assertEqual(len(msgs), len(send))
+        self.assertIn("Ergebnis 1 xxx", send[4]["content"], "der Anfang bleibt")
+
+    def test_newest_result_stays_complete_even_if_too_long(self):
+        msgs = tool_round(0, 9000) + tool_round(1, 50_000)
+        send = agent.compact(msgs, self.BUDGET)
+        self.assertEqual(shortened(send), {"0"})
+        self.assertEqual(send[-1], msgs[-1])
+
+    def test_long_arguments_of_older_calls_are_shortened_short_ones_keep_their_spelling(self):
+        long_args = json.dumps({"pfad": "a.txt", "inhalt": "z" * 20_000})
+        short_args = '{"pfad":"b.txt"}'  # ohne Leerzeichen – json.dumps schriebe sie anders
+        msgs = tool_round(0, 100, long_args) + tool_round(1, 100, short_args) + tool_round(2, 20_000, long_args)
+        send = agent.compact(msgs, self.BUDGET)
+        self.assertIn("gekürzt, 20000 Zeichen", send[0]["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(send[2], msgs[2])
+        self.assertEqual(send[4], msgs[4], "der neueste Aufruf bleibt vollständig")
+
+    def test_prompt_start_changes_only_now_and_then(self):
+        """Wie ein langer Agenten-Lauf: Was einmal gekürzt ist, bleibt gekürzt, und die meisten Schritte hängen nur
+        hinten an."""
+        rng = random.Random(1)
+        msgs, prev, rewrites = [{"role": "system", "content": "System"}, {"role": "user", "content": "Frage"}], None, 0
+        for i in range(40):
+            msgs += tool_round(i, rng.randint(2000, 8000))
+            send = agent.compact(msgs, self.BUDGET)
+            self.assertLessEqual(payload(send), self.BUDGET)
+            if prev is not None:
+                self.assertLessEqual(shortened(prev), shortened(send), f"Schritt {i}: wieder ungekürzt")
+                if send[:len(prev)] != prev:
+                    rewrites += 1
+            prev = send
+        self.assertGreater(len(shortened(prev)), 20)
+        # gekürzt wird in 34 der 40 Schritte; früher änderte sich dabei jedes Mal der Anfang des Prompts
+        self.assertLessEqual(rewrites, 20, "fast jeder Schritt änderte den Anfang des Prompts")
 
 
 if __name__ == "__main__":

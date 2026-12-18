@@ -1,5 +1,6 @@
 """Windows-ROCm-Laufzeit und Regression des unvollständigen offiziellen b1068-ZIPs, ohne GPU oder Downloads."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -121,7 +122,7 @@ class Runtime(unittest.TestCase):
         logs = []
         server = sdcpp.ImageServer(logs.append, lambda: "normal")
         proc = mock.Mock()
-        proc.poll.return_value, proc.stdout = None, []
+        proc.poll.return_value, proc.stdout = None, io.BytesIO()
         with mock.patch.object(sdcpp, "model_ready", return_value=True), \
                 mock.patch.object(sdcpp, "_free_port", return_value=54416), \
                 mock.patch.object(sdcpp, "_request", return_value={"state": "ready"}), \
@@ -144,7 +145,7 @@ class Runtime(unittest.TestCase):
         vulkan.parent.mkdir()
         vulkan.touch()
         proc = mock.Mock()
-        proc.poll.return_value, proc.stdout = None, []
+        proc.poll.return_value, proc.stdout = None, io.BytesIO()
         server = sdcpp.ImageServer(lambda _line: None)
         with mock.patch.object(sdcpp, "model_ready", return_value=True), \
                 mock.patch.object(sdcpp, "_free_port", return_value=54416), \

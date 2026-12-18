@@ -24,7 +24,7 @@ from backend import find_mmproj, model_name, model_size
 from themes import FAMILY
 from widgets import PopupMenu, scrolled
 
-TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht (wie monhip.TIME_FMT)
+TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht (wie antwort.TIME_FMT)
 # Fernarbeit – liest das Modell auf dem Gerät, bleibt deshalb deutsch
 REMOTE_PROMPT = ("Fernarbeit: Du arbeitest auf dem Rechner „{device}“. Dein Nutzer sitzt gerade nicht davor, sondern gibt "
                  "dir die Aufträge vom PC „{station}“ aus – dorthin gehen auch deine Rückfragen. Ergebnisse schickst du "

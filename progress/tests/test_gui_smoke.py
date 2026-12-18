@@ -41,6 +41,7 @@ def gui_worker():
         with mock.patch.object(i18n, "initialize", side_effect=lambda _path: initialize(config_file)):
             import monhip
         import chats
+        import konfig
         import chatview
         import checkpoints
         import dialogs
@@ -56,9 +57,9 @@ def gui_worker():
         import themes
         import tkinter as tk
 
-        monhip.APP_DIR = data
-        monhip.CONFIG_FILE = config_file
-        monhip.MODEL_DIR = data / "modelle"
+        konfig.APP_DIR = data
+        konfig.CONFIG_FILE = config_file
+        konfig.MODEL_DIR = data / "modelle"
         chats.CHAT_DIR = data / "chats"
         chats.IMAGE_DIR = chats.CHAT_DIR / "bilder"
         checkpoints.DIR = data / "checkpoints"

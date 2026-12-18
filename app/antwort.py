@@ -1,0 +1,489 @@
+"""Antwort-Ablauf im Chat: Nachricht senden, Werkzeuge (Agent) und Kontext vorbereiten, die Antwort im Hintergrund
+holen und ihren Text-Strom gleichmäßig in den Chat schreiben (Denkprozess, Werkzeuge, Abschluss). Teil von monhip.App
+(AntwortMixin)."""
+
+from i18n import error_text, tr
+
+import threading
+import time
+import tkinter as tk
+from datetime import datetime
+from pathlib import Path
+
+import browser
+import chats
+import context
+import dialogs
+import experte
+import icons
+import rechenstand
+import web
+from konfig import DEFAULTS
+from agent import Agent, date_line, describe_call, format_args, off_hint, result_ok, run_conversation, time_label, tool_budget
+from backend import thinking_title
+from widgets import precise_timer
+
+
+TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht: ihre Uhrzeit fürs Modell (_api_message)
+
+
+class AntwortMixin:
+    """Teil von monhip.App – self ist die App."""
+
+    def _api_message(self, m: dict) -> dict:
+        """Nachricht mit gespeicherten Bildern für den Server vorbereiten (`_image_files`); ohne Bildverständnis nur
+        ein
+        Hinweis. Nutzernachrichten bekommen ihre feste Uhrzeit (`_time`)."""
+        if m.get("role") == "user" and m.get("_time"):
+            try:
+                label = time_label(datetime.strptime(m["_time"], TIME_FMT))
+            except ValueError:
+                label = ""
+            if label:
+                m = {**m, "content": f"{m.get('content') or ''}\n\n[{label}]"}
+        rels = m.get("_images")
+        if not rels:
+            return m
+        files, missing = [], []
+        for rel in rels:
+            p = chats.image_path(rel)
+            if self.server.vision and p.is_file():
+                files.append(str(p))
+            else:
+                missing.append(p.name.split("-", 1)[-1])
+        text = m.get("content") or ""
+        if missing:
+            note = "[Hier war ein Bild, das gerade nicht verfügbar ist: " + ", ".join(missing) + "]"
+            text = f"{text}\n\n{note}" if text else note
+        return {**m, "content": text, "_image_files": files}
+
+    def _compose_message(self, text: str, docs: list) -> tuple[str, list[dict]]:
+        """Nachricht ans Modell: Text + Dokumente in <dokument>-Blöcken, zu lange gekürzt (~60 % des Kontexts)."""
+        if not docs:
+            return text, []
+        per_doc = max(4000, int(self._ctx_value() * 0.6 * 3) // len(docs))
+        parts, meta = ([text] if text else []), []
+        for doc in docs:
+            body, note = doc.text, ""
+            if len(body) > per_doc:
+                body = body[:per_doc]
+                note = (f"\n[… gekürzt: nur die ersten {per_doc:,} von {len(doc.text):,} Zeichen passen in den "
+                        "Kontext]").replace(",", ".")
+            parts.append(f'<dokument name="{doc.name}" art="{doc.kind}">\n{body}{note}\n</dokument>')
+            meta.append({"name": doc.name, "info": doc.info + (" · gekürzt" if note else ""), "path": str(doc.path)})
+        return "\n\n".join(parts), meta
+
+    def _on_enter(self, e):
+        if e.state & 0x0001:  # Shift
+            return None
+        self.send()
+        return "break"
+
+    def _send_or_stop(self):
+        if self.busy and self.mode == "chat":
+            self.stop_event.set()
+        else:
+            self.send()
+
+    def _set_busy(self, busy: bool):
+        if busy != self.busy:  # gleichmäßiges „Tippen“: Ereignisschleife im 15-ms-Takt
+            precise_timer(busy)
+        self.busy = busy
+        if self.mode == "chat":  # im Raum bleibt der Knopf „Senden“ (die eigene KI stoppt man links)
+            self._send_label(busy)
+
+    def _send_label(self, stop: bool):
+        """Senden-Knopf: „Senden“ bzw. während einer Antwort „Stopp“ mit Icon."""
+        self.send_btn.configure(text=tr('Stopp') if stop else tr('Senden'),
+                                **(icons.opts("stop", "accent_fg") if stop else {"image": ""}))
+
+    def send(self):
+        text = self.input.get("1.0", tk.END).strip()
+        if self.busy and self.mode == "chat":
+            return
+        if any(a["status"] == "loading" for a in self.attachments):
+            dialogs.showinfo("Monhip", tr('Die angehängten Dokumente werden noch gelesen – einen Moment bitte.'))
+            return
+        docs = [a["doc"] for a in self.attachments if a["status"] == "ok"]
+        if not text and not docs:
+            return
+        pics = [d for d in docs if d.image]
+        quote = self.quote if text else None  # ein Zitat allein ist keine Nachricht
+        if self.mode == "room":  # Gruppenchat: Text + lesbare Dokumente an die KIs, jede Datei zum Herunterladen
+            content, _meta = self._compose_message(text, [d for d in docs if not d.image and not d.share_only])
+            notes = [f"[{'Bild' if d.image else 'Datei'} geteilt: {d.name}]" for d in docs if d.image or d.share_only]
+            content = "\n\n".join(p for p in (content, "\n".join(notes)) if p)
+            shares = [{"path": str(d.path), "name": d.name, "info": d.info, "image": bool(d.image)} for d in docs]
+            if self.room.send(text, self._with_quote(quote, content), shares):
+                self.input.delete("1.0", tk.END)
+                self._clear_compose()
+            return
+        only_shared = [d.name for d in docs if d.share_only]
+        if only_shared:
+            dialogs.showinfo("Monhip", "„" + "“, „".join(only_shared) + tr(
+                '“ kann das Modell nicht lesen – solche Dateien lassen sich nur in Teamwork teilen. Bitte entfernen'
+                ' (✕).'))
+            return
+        if pics and self.server.model and not self.server.vision:
+            dialogs.showinfo("Monhip", tr(
+                'Das geladene Modell kann keine Bilder ansehen. Dafür muss neben dem Modell eine mmproj-Datei '
+                'liegen und unter Einstellungen → Modelle „Bildverständnis laden“ eingeschaltet sein – dann das '
+                'Modell neu laden.'))
+            return
+        prepared = self._prepare_turn()
+        if not prepared:
+            return
+
+        if self.chat_data is None:
+            self.chat_data = chats.new_chat()
+            self.chat_data["title"] = chats.make_title(text or docs[0].name)
+            self._set_title(self.chat_data["title"])
+
+        try:  # Bilder zum Chat kopieren, damit sie später noch ans Modell gehen
+            rels = [chats.store_image(self.chat_data["id"], d.path, d.thumb) for d in pics]
+        except OSError as e:
+            dialogs.showerror("Monhip", tr('Bild konnte nicht gespeichert werden: {0}', e))
+            return
+        self.input.delete("1.0", tk.END)
+        content, files_meta = self._compose_message(text, [d for d in docs if not d.image])
+        files_meta += [{"name": d.name, "info": d.info, "image": rel} for d, rel in zip(pics, rels)]
+        self._clear_compose()
+        self.view.user(text, self._display_files(files_meta), quote, self._msg_actions(len(self.history)))
+        msg = {"role": "user", "content": self._with_quote(quote, content), "_time": datetime.now().strftime(TIME_FMT)}
+        if docs or quote:  # Anzeige: eigener Text + Kärtchen/Zitat statt des ganzen Modelltexts
+            msg["_text"] = text
+        if docs:
+            msg["_files"] = files_meta
+        if quote:
+            msg["_quote"] = quote
+        if rels:
+            msg["_images"] = rels
+        self.history.append(msg)
+        self._save_chat()
+        self._launch_turn(*prepared)
+
+    def _prepare_turn(self):
+        """Prüft, ob eine Antwort gestartet werden kann, und baut die Werkzeuge. → (params, agent) oder None."""
+        if not self.server.is_running() or not self.server.model:
+            dialogs.showinfo("Monhip", tr('Bitte zuerst oben rechts ein Modell laden.'))
+            return None
+        try:
+            params = self.sampling()
+        except ValueError:
+            dialogs.showerror("Monhip", tr('Temperatur, Max. Tokens oder Presence Penalty ungültig (Einstellungen → '
+                                           'Modelle).'))
+            return None
+
+        if (self.agent_var.get() or self.cmd_var.get()):
+            try:
+                Path(self.ws_var.get()).mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                dialogs.showerror("Monhip", tr('Arbeitsordner nicht verfügbar: {0}', e))
+                return None
+        return params, self._make_agent()
+
+    def sampling(self) -> dict:
+        """Einstellungen für jede Antwort (Chat und Teamwork); ValueError bei Tippfehlern."""
+        params = {"temperature": float(self.temp_var.get().replace(",", ".")), "max_tokens": int(self.maxtok_var.get())}
+        presence = float(self.presence_var.get().replace(",", ".") or 0)
+        if presence:
+            params["presence_penalty"] = presence
+        return params
+
+    def _make_agent(self) -> Agent | None:
+        """Werkzeuge nach den aktuellen Einstellungen (ohne Prüfungen – die macht _prepare_turn)."""
+        files, commands, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
+        mem, rem = self.memory_var.get(), self.reminder_var.get()
+        shots = self.screen_var.get() and self.server.vision
+        control = self.control_var.get() and self.server.vision  # ohne Bild sähe es nicht, was es tut
+        expert = (self.chat_data or {}).get("experte")
+        library = experte.Library(Path(expert["quelle"])) if expert else None  # Experten-Chat: Dokumente durchsuchen
+        net = self.group_vars["network"].get()  # Netzwerk ansehen (nur lesend, nur hier im Chat – nicht im Teamwork)
+        tor = web.tor_enabled()
+        if not (files or commands or web_access or mem or rem or shots or control or library or net):
+            return None
+        return Agent(self._confirm_from_worker, files=files, commands=commands, workspace=self.ws_var.get(),
+                     folders=self.extra_folders, confirm_actions=self.confirm_var.get(),
+                     web_access=web_access, memory=mem, reminders=rem,
+                     vision=self.server.vision, screenshot=self._screenshot_from_worker if shots else None,
+                     expert=library, expert_start=self._expert_from_worker, git=self.git_var.get(),
+                     groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
+                     # über Tor nie die Seitenleiste: deren Browser ginge direkt ins Netz
+                     browser=self.browser_tools if web_access and browser.available() and not tor else None,
+                     browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net)
+
+    def _system_prompt(self, agent: Agent | None) -> str:
+        system = self.sys_text.get("1.0", tk.END).strip()
+        system += "\n\n" + date_line("die Uhrzeit steht am Ende jeder Nachricht")  # ohne Uhrzeit, siehe date_line
+        system = (system + "\n\n" + agent.system_prompt()).strip() if agent else system.strip()
+        hint = off_hint(self.screen_var.get(), self.control_var.get(), self.server.vision)
+        return system + "\n\n" + hint if hint else system
+
+    def _image_tokens(self) -> int:
+        """Höchstens so viele Tokens kostet ein Bild im Verlauf (0 ohne Bildverständnis)."""
+        if not self.server.vision:
+            return 0
+        try:
+            return int(self.imgtok_var.get())
+        except ValueError:
+            return DEFAULTS["image_tokens"]
+
+    def _launch_turn(self, params: dict, agent: Agent | None):
+        """Lässt das Modell auf den Verlauf antworten (Hintergrund-Thread, Ergebnis als „done“); context.Window fasst
+        bei
+        knappem Kontext vorher bzw. mittendrin zusammen."""
+        self.turn = {"step": 0, "think": None, "thinks": [], "tool": None, "tps": None, "t0": time.monotonic(),
+                     "agent": agent}  # alter Stand der Dateien („Rückgängig“ unter der Antwort)
+        self._start_live_tts()
+        asked = next((m.get("_text", m.get("content")) for m in reversed(self.history) if m.get("role") == "user"), "")
+        self.sources.question(asked if isinstance(asked, str) else "")
+        self.view.t.mark_set("quellen:start", "end-1c")  # ab hier: Quellenangaben dieser Antwort (_link_citations)
+        self.view.t.mark_gravity("quellen:start", "left")
+        if self.expert_job:  # Auswertung wartet, solange das Modell antwortet (beide teilen es sich)
+            self.expert_job.pause_chat.set()
+        system = self._system_prompt(agent)
+        api_msgs = [self._api_message(m) for m in self.history]
+        history = self.history  # bleibt bis „done“ unverändert
+
+        self._set_busy(True)
+        self.stop_event.clear()
+        base_url = self.server.base_url
+        n_ctx = self._ctx_value()
+        budget = tool_budget(n_ctx)  # ältere Werkzeug-Ergebnisse beim Senden kürzen
+        auto, image_tokens, tools = self.compress_var.get(), self._image_tokens(), agent.tools if agent else None
+        put = lambda k, t: self.events.put((k, t))
+        window = context.Window(base_url, system, history, api_msgs, tools, n_ctx, params.get("max_tokens") or 0,
+                                image_tokens, self.stop_event, put, auto, budget)
+
+        if self.kv_var.get():  # fester Platz – dessen Stand lässt sich speichern
+            params = {**params, "id_slot": rechenstand.SLOT}
+        url = {"base": base_url}  # Sprachmodell nach einem Hörbuch neu geladen → anderer Port
+        if agent and "hoerbuch_erstellen" in agent._allowed:
+            agent.audiobook_fn = self._audiobook_job(window, url, self._audiobook_voice())
+
+        def work():
+            with self._kv_lock:  # ein Wiederherstellen des Rechenstands abwarten
+                pass
+            try:
+                messages = window.begin()  # fasst vor dem Senden zusammen, wenn der Verlauf zu voll ist
+            except Exception as e:  # Server beim Zählen nicht erreichbar – dann ohne Zusammenfassen
+                put("error", tr('Kontext konnte nicht geprüft werden: {0}', e))
+                messages = window.plain()
+            if self.stop_event.is_set():  # beim Zusammenfassen gestoppt
+                put("done", [])
+                return
+            n_before = len(messages)
+            try:
+                # bei „Kontext voll“ komprimiert window, der Schritt wird wiederholt
+                run_conversation(lambda: url["base"], messages, params, agent, self.stop_event, put, budget=budget,
+                                 prepare=window.prepare, on_overflow=window.overflow)
+            except Exception as e:
+                put("error", error_text(e))
+            # Neue Nachrichten (Antworten, Tool-Ergebnisse) in den Verlauf übernehmen
+            put("done", messages[n_before:])
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _drain_stream(self):
+        """Gibt je Durchlauf einen Teil des Textes aus (mehr bei großem Rückstand) – die Antwort erscheint
+        gleichmäßig."""
+        if self._draining or not self.stream_q:
+            return
+        self._draining = True
+        try:
+            q = self.stream_q
+            backlog = sum(len(d) for k, d in q if k == "content")
+            # nach „Stopp“ den Rest sofort zeigen statt weiter zu „tippen“
+            budget = backlog if self.stop_event.is_set() else max(3, -(-backlog // 6))
+            text, reasoning = [], []
+
+            def flush():
+                if reasoning:
+                    self._on_reasoning("".join(reasoning))
+                    reasoning.clear()
+                if text:
+                    self._on_content("".join(text))
+                    text.clear()
+
+            while q:
+                kind, data = q[0]
+                if kind == "content":
+                    if budget <= 0:
+                        break
+                    if reasoning:
+                        flush()
+                    piece = data[:budget]
+                    if len(piece) < len(data):
+                        q[0] = (kind, data[len(piece):])
+                    else:
+                        q.popleft()
+                    budget -= len(piece)
+                    text.append(piece)
+                elif kind == "reasoning":
+                    if text:
+                        flush()
+                    q.popleft()
+                    reasoning.append(data)
+                else:
+                    flush()
+                    q.popleft()
+                    self._handle_stream(kind, data)
+            flush()
+        finally:
+            self._draining = False
+
+    def _on_reasoning(self, data: str):
+        if self.turn.get("think") is None:
+            if not data.strip():  # nur Leerzeichen/Zeilenumbrüche: (noch) keinen Block anlegen
+                return
+            self.turn["think"] = self.view.think_begin()
+            self.turn["think_step"] = self.turn.get("step", 0)
+        self.view.think_append(self.turn["think"], data)
+
+    def _on_content(self, data: str):
+        self._close_think()
+        self.view.md_append(data)
+        if self._tts_live:
+            self.speaker.feed(data)
+
+    def _close_think(self):
+        n = self.turn.get("think")
+        if n is not None:
+            secs = self.view.think_end(n)
+            self.turn.setdefault("thinks", []).append((n, self.turn.get("think_step", 0), secs))
+            self.turn["think"] = None
+
+    def _handle_stream(self, kind, data):
+        view = self.view
+        if kind == "assistant_start":
+            self._close_think()
+            if self._tts_live:  # neuer Antwortteil (nach Werkzeugen): der vorige ist zu Ende
+                self.speaker.flush()
+            view.md_finish()
+            self.turn["step"] = self.turn.get("step", 0) + 1
+            view.show_pending()
+        elif kind == "tool_call":
+            self._close_think()
+            name, args = data
+            icon, label, detail = describe_call(name, args)
+            self.turn["tool"] = view.tool_begin(label, detail, format_args(args), icon)
+            self.sources.tool_call(name, args)
+        elif kind == "tool_result":
+            if self.turn.get("tool") is not None:
+                view.tool_end(self.turn["tool"], data, result_ok(data))
+                self.turn["tool"] = None
+            self.sources.tool_result(data)
+        elif kind == "stats":
+            self.turn["tps"] = data
+        elif kind == "usage":
+            self._set_context(data)
+        elif kind == "context_full":  # mitten in der Antwort – statt der Server-Fehlermeldung
+            self._close_think()
+            view.hide_pending()
+            view.note(tr(context.FULL_NOTE), "warn")
+            view.show_pending(tr('Komprimiere die Unterhaltung …'))
+        elif kind == "compress":
+            view.hide_pending()
+            view.show_pending(tr('Fasse ältere Unterhaltung zusammen …'))
+        elif kind == "progress":  # langes Werkzeug (Hörbuch): Stand unter dem Werkzeug-Block
+            view.hide_pending()
+            view.show_pending(data)
+        elif kind == "compressed":  # Zusammenfassung an die erste vollständige Nachricht hängen
+            index, summary, count = data
+            if 0 <= index < len(self.history):
+                self.history[index]["_summary_before"] = summary
+                self.history[index]["_summary_count"] = count
+                self._save_chat(touch=False)
+            view.hide_pending()
+            view.think_static(summary, self._summary_title(count), icon="≡")
+        elif kind == "info":
+            self._close_think()
+            view.note(data)
+        elif kind == "error":
+            self._close_think()
+            view.note(tr('Fehler: {0}', data), "error")
+            self.turn["failed"] = True
+        elif kind == "confirm":
+            title, text, done, box = data
+            box["answer"] = self.ask_confirm(title, text)
+            done.set()
+        elif kind == "done":
+            self._finish_turn(data)
+
+    def _finish_turn(self, new_messages: list):
+        if self.expert_job:
+            self.expert_job.pause_chat.clear()
+        self._close_think()
+        self.view.hide_pending()
+        self.view.md_finish()
+        self._link_citations("quellen:start")
+        for m in new_messages:  # Bilder aus view_image/take_screenshot zum Chat kopieren
+            shown = m.pop("_image_files", None)
+            if shown and self.chat_data:
+                rels = []
+                for f in shown:
+                    try:
+                        rels.append(chats.store_image(self.chat_data["id"], Path(f)))
+                    except OSError:
+                        pass
+                if rels:
+                    m["_images"] = rels
+        self.history.extend(new_messages)
+        self._fill_memory()  # das Modell hat evtl. etwas gemerkt oder eine Erinnerung gestellt
+        assistants = [m for m in new_messages if m.get("role") == "assistant"]
+        jobs = []
+        for n, step, secs in self.turn.get("thinks", []):
+            if 0 < step <= len(assistants):
+                msg = assistants[step - 1]
+                msg["_thinking_secs"] = secs
+                if len(msg.get("_thinking", "")) >= 40:  # für ein paar Wörter lohnt keine Überschrift
+                    jobs.append((n, msg))
+        if self.stop_event.is_set():
+            self.view.note(tr('[gestoppt]'))
+        last = assistants[-1] if assistants else None
+        answered = bool(last and last.get("content") and not last.get("tool_calls"))
+        cp = getattr(self.turn.get("agent"), "checkpoint", None)
+        if last and cp and cp.nr and cp.entries:  # Dateien geändert → „Rückgängig“ unter der Antwort
+            last["_checkpoint"] = cp.nr
+        if answered:
+            self.view.footer(last["content"], self.turn.get("tps"), undo=self._undo_fn(last), speak=self.read_aloud)
+        elif last and last.get("_checkpoint"):
+            self.view.undo_link(self._undo_fn(last))
+        self._end_live_tts(last["content"] if answered else None)
+        if self.chat_data and not self.turn.get("failed"):
+            self._kv_chat = self.chat_data["id"]  # sein Stand liegt jetzt auf Platz rechenstand.SLOT
+        self._set_busy(False)
+        self._save_chat()
+        if not self.stop_event.is_set():  # selbst gestoppt: dann ist man ohnehin da
+            self.notify_done(tr('Antwort mit Fehler beendet') if self.turn.get("failed") and not answered
+                             else tr('Antwort fertig'), self._chat_title, self.turn.get("t0"))
+        if jobs and self.think_title_var.get():
+            self._make_think_titles(jobs)
+
+    def _make_think_titles(self, jobs: list):
+        """Lässt das Modell im Hintergrund eine kurze Überschrift für jeden Denkprozess formulieren."""
+        if not self.server.is_running():
+            return
+        base_url, gen, chat = self.server.base_url, self.view.gen, self.chat_data
+        items = [(n, msg, msg["_thinking"]) for n, msg in jobs]
+
+        def work():
+            for n, msg, text in items:
+                try:
+                    title = thinking_title(base_url, text)
+                except Exception:
+                    title = ""
+                if title:
+                    self.ui(self._set_think_title, gen, n, msg, chat, title)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_think_title(self, gen: int, n: int, msg: dict, chat: dict | None, title: str):
+        msg["_thinking_title"] = title
+        if gen == self.view.gen:
+            self.view.set_think_title(n, title)
+        if chat is self.chat_data:
+            if not self.busy:  # sonst wird ohnehin nach der laufenden Antwort gespeichert
+                chats.save_soon(chat, touch=False)
+        elif chat and chats.exists(chat["id"]):
+            chats.save_soon(chat, touch=False)

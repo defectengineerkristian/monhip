@@ -1,0 +1,652 @@
+"""Sprachmodelle: Liste und Auswahl, weitere Modellordner, llama.cpp herunterladen, Laden und Entladen (auch von
+einer Rechenstation), Modell-Downloads und der Rechenstand langer Chats. Teil von monhip.App (ModelleMixin)."""
+
+from i18n import error_text, tr
+
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, ttk
+
+import dialogs
+import downloads
+import llamacpp
+import plattform
+import rechenstand
+import rechenstation_netz as station_net
+import sdcpp
+import sprachausgabe
+import spracherkennung as speech
+import konfig
+from konfig import DEFAULTS, same_path
+from backend import CATALOG, catalog_files, find_mmproj, find_models, link_files, model_name, model_size
+
+
+def custom_server_label() -> str:
+    """Letzter Eintrag der Backend-Auswahl (beginnt mit tr('Eigene'), siehe _on_server_selected)."""
+    return tr('Eigene llama-server.exe…') if plattform.WINDOWS else tr('Eigener llama-server…')
+
+
+class ModelleMixin:
+    """Teil von monhip.App – self ist die App."""
+
+    def open_model_dir(self):
+        konfig.MODEL_DIR.mkdir(exist_ok=True)
+        try:
+            plattform.open_path(konfig.MODEL_DIR)
+        except OSError as e:
+            dialogs.showerror("Monhip", error_text(e))
+
+    def refresh_models(self):
+        konfig.MODEL_DIR.mkdir(exist_ok=True)  # damit man Modelle gleich hineinlegen kann
+        # ohne Bild-, Stimm- und Diktiermodelle – keine Sprachmodelle für den Chat
+        skip = (sdcpp.MODEL_DIR, sprachausgabe.VOICE_DIR, speech.MODEL_DIR)
+        self.models = [p for p in find_models([str(konfig.MODEL_DIR)] + self.cfg["folders"])
+                       if not any(p.is_relative_to(d) for d in skip)]
+        for f in self.cfg["extra_models"]:
+            p = Path(f)
+            if p.is_file() and p not in self.models:
+                self.models.append(p)
+        # dahinter die Modelle gekoppelter Rechenstationen („Modell · PC“, zuletzt bekannte Liste)
+        self.remote_models = self.station.models() if hasattr(self, "station") else []
+        choices = self.models + self.remote_models
+        self.settings_model_combo.configure(
+            values=[f"{model_name(p)}   ({self._model_bytes(p) / 1024 ** 3:.1f} GB)" for p in choices])
+        if choices:
+            info = tr('{0} Modelle gefunden', len(self.models))
+            if self.remote_models:
+                info += tr('  ·  {0} von gekoppelten PCs', len(self.remote_models))
+            self.models_info.set(info)
+            self.model_combo.configure(values=[model_name(p) for p in choices])
+        else:
+            self.models_info.set(tr('Keine .gguf-Modelle gefunden – in den Modellordner legen und „Aktualisieren“ '
+                                    'klicken, oder über „Herunterladen…“ laden.'))
+            self.settings_model_var.set("")
+            self.model_combo.configure(values=[])
+            self.model_var.set(tr('Keine Modelle – siehe Einstellungen'))
+
+        idx = self._model_index(self.sel_model or self.cfg["last_model"] or None)
+        if idx is None and choices:
+            idx = 0
+        self.sel_model = None
+        if idx is not None:
+            self._select_model(idx)
+        self._fill_sources()
+
+    @staticmethod
+    def _model_bytes(model) -> int:
+        return model.size if isinstance(model, station_net.RemoteModel) else model_size(model)
+
+    def _model_index(self, wanted) -> int | None:
+        """Platz von wanted (Pfad, Modell einer Rechenstation oder Eintrag aus config.json) in der Modellauswahl."""
+        if not wanted:
+            return None
+        key = str(wanted)
+        if key.startswith(station_net.REMOTE_PREFIX):
+            return next((i for i, m in enumerate(self.models + self.remote_models) if str(m) == key), None)
+        wanted = Path(key)
+        idx = next((i for i, p in enumerate(self.models) if same_path(p, wanted)), None)
+        if idx is None:  # z. B. nach dem Verschieben in einen anderen Ordner: gleicher Dateiname
+            idx = next((i for i, p in enumerate(self.models) if p.name.lower() == wanted.name.lower()), None)
+        return idx
+
+    def _select_model(self, idx: int):
+        choices = self.models + self.remote_models
+        if idx is None or not (0 <= idx < len(choices)):
+            return
+        self.sel_model = choices[idx]
+        self.model_combo.current(idx)
+        self.settings_model_combo.current(idx)
+
+    def add_folder(self, parent=None) -> bool:
+        d = filedialog.askdirectory(title=tr('Ordner mit GGUF-Modellen wählen'), parent=parent or self.root)
+        if not d:
+            return False
+        if not any(same_path(d, f) for f in [str(konfig.MODEL_DIR)] + self.cfg["folders"]):
+            self.cfg["folders"].append(str(Path(d)))
+            self.save_config()
+        self.refresh_models()
+        return True
+
+    def add_file(self, parent=None):
+        f = filedialog.askopenfilename(title=tr('GGUF-Modell öffnen'), filetypes=[(tr("GGUF-Modelle"), "*.gguf")],
+                                       parent=parent or self.root)
+        if f:
+            f = str(Path(f))
+            if not any(same_path(f, x) for x in self.cfg["extra_models"]):
+                self.cfg["extra_models"].append(f)
+            self.cfg["last_model"] = f
+            self.sel_model = Path(f)
+            self.save_config()
+            self.refresh_models()
+
+    def open_sources(self):
+        """Ordner (und Einzeldateien), in denen zusätzlich nach Modellen gesucht wird."""
+        if self.sources_win and self.sources_win.winfo_exists():
+            self.sources_win.lift()
+            return
+        win = dialogs.window(tr('Weitere Modellordner'), self.settings_win, resizable=True)
+        win.minsize(520, 300)
+        self.sources_win = win
+        body = ttk.Frame(win, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text=tr(
+            'In diesen Ordnern (inkl. aller Unterordner) wird nach .gguf-Modellen gesucht. Der eigene Ordner '
+            '„modelle“ ist immer dabei:')).pack(anchor="w")
+        lf, lst = self._listbox(body)
+        lf.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+        self.sources_list = lst
+        lst.bind("<Double-Button-1>", lambda e: self._change_source())
+        lst.bind("<Delete>", lambda e: self._remove_source())
+
+        bf = ttk.Frame(body)
+        bf.pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(bf, text=tr('Ordner hinzufügen…'), style="Accent.TButton",
+                   command=lambda: self.add_folder(win)).pack(side=tk.LEFT)
+        ttk.Button(bf, text=tr('Datei hinzufügen…'), command=lambda: self.add_file(win)).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Button(bf, text=tr('Ändern…'), command=self._change_source).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Button(bf, text=tr('Entfernen'), command=self._remove_source).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Button(bf, text=tr('Schließen'), command=win.destroy).pack(side=tk.RIGHT)
+        ttk.Label(body, style="Muted.TLabel",
+                  text=tr('„Entfernen“ nimmt den Eintrag nur aus der Liste, die Modelldateien bleiben erhalten.')
+                  ).pack(anchor="w", pady=(6, 0))
+        self._fill_sources()
+        dialogs.present(win, self.settings_win, size=(round(760 * self.ui_scale), round(400 * self.ui_scale)))
+
+    def _sources(self) -> list[tuple[str, str]]:
+        return ([("own", str(konfig.MODEL_DIR))] + [("folders", f) for f in self.cfg["folders"]] +
+                [("extra_models", f) for f in self.cfg["extra_models"]])
+
+    def _fill_sources(self):
+        if not (self.sources_win and self.sources_win.winfo_exists()):
+            return
+        lst = self.sources_list
+        sel = lst.curselection()
+        lst.delete(0, tk.END)
+        for kind, path in self._sources():
+            p = Path(path)
+            if kind in ("own", "folders"):
+                if not p.is_dir():
+                    info = tr('Ordner nicht gefunden')
+                else:
+                    n = sum(1 for m in self.models if m.is_relative_to(p))
+                    info = tr('{0} Modell', n) + ("" if n == 1 else "e")
+                lst.insert(tk.END, f"{tr('Eigener Ordner') if kind == 'own' else tr('Ordner')}  ·  {info}  ·  {path}")
+            else:
+                lst.insert(tk.END, tr('Datei  ·  ') + ("" if p.is_file() else tr('nicht gefunden  ·  ')) + path)
+        if sel and sel[0] < lst.size():
+            lst.selection_set(sel[0])
+
+    def _selected_source(self):
+        sel = self.sources_list.curselection()
+        items = self._sources()
+        if not sel or sel[0] >= len(items):
+            dialogs.showinfo(tr('Modellordner'), tr('Bitte zuerst einen Eintrag in der Liste auswählen.'),
+                             parent=self.sources_win)
+            return None
+        if items[sel[0]][0] == "own":
+            dialogs.showinfo(tr(
+                'Modellordner'), tr(
+                'Der eigene Ordner „modelle“ gehört zum Programm und wird immer durchsucht – Modelle einfach dort '
+                'hineinlegen.'), parent=self.sources_win)
+            return None
+        return items[sel[0]]
+
+    def _change_source(self):
+        item = self._selected_source()
+        if not item:
+            return
+        kind, old = item
+        if kind == "folders":
+            new = filedialog.askdirectory(title=tr('Neuen Modellordner wählen'), parent=self.sources_win,
+                                          initialdir=old if Path(old).is_dir() else None)
+        else:
+            new = filedialog.askopenfilename(title=tr('GGUF-Modell wählen'), parent=self.sources_win,
+                                             filetypes=[(tr("GGUF-Modelle"), "*.gguf")])
+        if not new:
+            return
+        lst = self.cfg[kind]
+        i = lst.index(old)
+        if any(same_path(new, x) for x in lst):
+            lst.pop(i)  # schon vorhanden -> alten Eintrag nur entfernen
+        else:
+            lst[i] = str(Path(new))
+        self.save_config()
+        self.refresh_models()
+
+    def _remove_source(self):
+        item = self._selected_source()
+        if not item:
+            return
+        kind, path = item
+        self.cfg[kind].remove(path)
+        self.save_config()
+        self.refresh_models()
+
+    def _on_server_selected(self, _e=None):
+        if self.server_var.get().startswith(tr('Eigene')):
+            if plattform.WINDOWS:
+                f = filedialog.askopenfilename(title=tr('llama-server.exe wählen'),
+                                               filetypes=[("llama-server", "*.exe")], parent=self.settings_win)
+            else:  # Programme haben unter Linux keine Endung
+                f = filedialog.askopenfilename(title=tr('llama-server wählen'), parent=self.settings_win,
+                                               filetypes=[("llama-server", "llama-server*"), (tr('Alle Dateien'), "*")])
+            self.server_var.set(f or (self.servers[0]["label"] if self.servers else ""))
+
+    def _selected_server(self) -> dict | None:
+        v = self.server_var.get()
+        for s in self.servers:
+            if s["label"] == v:
+                return s
+        if v and Path(v).is_file():
+            return {"label": v, "exe": v}
+        return None
+
+    def _refresh_servers(self, select_exe: str | None = None):
+        """Liest server/ neu ein und aktualisiert die Backend-Auswahl."""
+        self.servers = llamacpp.find_llama_servers()
+        labels = [s["label"] for s in self.servers]
+        self.server_combo.configure(values=labels + [custom_server_label()])
+        match = [s["label"] for s in self.servers if select_exe and same_path(s["exe"], select_exe)]
+        if match:
+            self.server_var.set(match[0])
+        elif self.server_var.get() not in labels and not Path(self.server_var.get()).is_file():
+            self.server_var.set(labels[0] if labels else "")
+
+    def _download_flow(self, btn, status, find, offer, install, finished, confirm=True):
+        """Version suchen (Thread) → nachfragen → herunterladen; während des Downloads bricht derselbe Knopf ab.
+        offer(plan) → (Titel, Frage, Name) oder None, wenn alles aktuell ist."""
+        key = str(btn)
+        if key in self._downloads:
+            self._downloads[key].set()
+            return
+        if btn.instate(["disabled"]):
+            return
+        btn.configure(state=tk.DISABLED)
+        status.set(tr('Erkenne Grafikkarte und suche die neueste Version …'))
+        label = btn.cget("text")
+
+        def progress(name, done, total):
+            pct = f"{done * 100 / total:.0f} % " if total else ""
+            status.set(tr('Lade {0} … {1}({2:.0f} / {3:.0f} MB)', name, pct, done / 1024 ** 2, total / 1024 ** 2))
+
+        def installed(plan, name, cancel, result, err, started):
+            self._downloads.pop(key, None)
+            btn.configure(text=label)
+            if err:
+                status.set(tr('Download abgebrochen.') if cancel.is_set() else tr('Download von {0} fehlgeschlagen: {1}', name, err))
+                if not cancel.is_set():
+                    self.notify_done(tr('Download fehlgeschlagen'), name, started)
+            else:
+                self.notify_done(tr('Download fertig'), name, started)
+                finished(plan, result)
+
+        def planned(plan, err):
+            btn.configure(state=tk.NORMAL)
+            if err:
+                status.set(tr('Suche fehlgeschlagen: {0}', err))
+                return
+            question = offer(plan)
+            if not question:
+                return
+            title, text, name = question
+            if confirm and not dialogs.askyesno(title, text, parent=self.settings_win):
+                status.set(tr('Download abgebrochen.'))
+                return
+            cancel = self._downloads[key] = threading.Event()
+            btn.configure(text=tr('Download abbrechen'))
+            status.set(tr('Lade {0} … 0 %', name))
+            started = time.monotonic()
+            self.background(lambda: install(plan, lambda d, n: self.ui(progress, name, d, n), cancel),
+                            lambda result, err: installed(plan, name, cancel, result, err, started))
+
+        self.background(find, planned)
+
+    def download_server(self, confirm=True):
+        def offer(plan):
+            name = f"llama.cpp {plan['tag']} ({plan['kind']})"
+            if plan["installed"]:
+                self._refresh_servers(str(plan["target"] / llamacpp.SERVER_EXE))
+                self.srv_status.set(tr('{0} ist bereits die neueste Version.', name))
+                return None
+            return (tr(
+                'llama.cpp herunterladen'), tr(
+                'Grafikkarte: {0}\nPassende Version: {1}\nDownload: {2:.0f} MB\n\nJetzt herunterladen?',
+                plan['gpu'],
+                name,
+                plan['size'] / 1024 ** 2), name)
+
+        def finished(plan, exe):
+            self._refresh_servers(str(exe))
+            self.save_config()
+            self.srv_status.set(tr('llama.cpp {0} ({1}) installiert – Modelle können jetzt geladen werden.', plan['tag'], plan['kind']))
+
+        self._download_flow(self.srv_btn, self.srv_status, llamacpp.plan, offer, llamacpp.install, finished, confirm)
+
+    def _set_load_buttons(self, state):
+        for b in (self.load_btn, self.load_btn2):
+            b.configure(state=state)
+
+    def load_model(self):
+        model = self.sel_model
+        if isinstance(model, station_net.RemoteModel):
+            self._load_remote(model)
+            return
+        if not model:
+            if not self.models:
+                dialogs.showinfo("Monhip", tr(
+                    'Es wurden keine Modelle gefunden. Lege deine .gguf-Modelle in den Ordner „modelle“ '
+                    '(„Modellordner öffnen“) oder lade eines herunter.'))
+                self.open_settings("models")
+            else:
+                dialogs.showinfo("Monhip", tr('Bitte zuerst ein Modell auswählen.'))
+            return
+        server = self._selected_server()
+        if not server:
+            if dialogs.askyesno("Monhip", tr(
+                'Zum Laden von Modellen wird llama.cpp gebraucht, das noch nicht installiert ist.\n\nJetzt die '
+                'passende Version für deine Grafikkarte von GitHub herunterladen (einmalig, je nach Grafikkarte '
+                '20–600 MB)?')):
+                self.open_settings("models")
+                self.download_server(confirm=False)
+            return
+        try:
+            ctx = int(self.ctx_var.get())
+        except ValueError:
+            dialogs.showerror("Monhip", tr('Kontext muss eine Zahl sein (Einstellungen → Modelle).'))
+            return
+        mmproj = find_mmproj(model) if self.vision_var.get() else None
+        try:
+            image_tokens = int(self.imgtok_var.get()) if self.imgtok_var.get().strip() else None
+        except ValueError:
+            dialogs.showerror("Monhip", tr('„Max. Tokens pro Bild“ muss eine Zahl sein (Einstellungen → Modelle).'))
+            return
+        if not self.images.release():
+            dialogs.showinfo("Monhip", tr('Gerade entsteht ein Bild oder Video. Bitte warten, bis es fertig ist, oder es im '
+                                          'Bereich „Medien“ stoppen – dann das Sprachmodell laden.'))
+            return
+        self._begin_load(model, server, ctx, mmproj, image_tokens)
+
+    def _begin_load(self, model: Path, server: dict, ctx: int, mmproj: Path | None, image_tokens: int | None,
+                    waiter=None):
+        """Eigenes Modell laden (alles geprüft). waiter(fehlertext | None): meldet das Ende (Rechenstation)."""
+        self.cfg["last_model"] = str(model)
+        self.save_config()
+        self.load_cancel.set()  # ein noch laufendes Laden (z. B. Doppelklick) still abbrechen
+        cancel = self.load_cancel = self._loading = threading.Event()
+        ngl, extra = self.ngl_var.get().strip(), self.extra_var.get()
+        self._set_load_buttons(tk.DISABLED)
+        self._set_status(tr('Lade {0} …', model_name(model)))
+
+        pending = self._kv_pending()  # Rechenstand des offenen Chats sichern, bevor das alte Modell geht
+
+        def work():
+            self._kv_save(pending)
+            self.images.stop_server()  # Grafikspeicher des Bildmodells frei, bevor llama-server ihn verteilt
+            self.server.start(server, model, ctx, ngl, extra, cancel, mmproj=mmproj, image_tokens=image_tokens)
+
+        started = time.monotonic()
+        self.background(work, lambda _, err: self._loaded(model, cancel, err, started, waiter))
+
+    def _load_remote(self, model: station_net.RemoteModel):
+        """Modell einer gekoppelten Rechenstation nutzen: dort laden, hier nur das Relay."""
+        self.cfg["last_model"] = str(model)
+        self.save_config()
+        self.load_cancel.set()
+        cancel = self.load_cancel = self._loading = threading.Event()
+        self._set_load_buttons(tk.DISABLED)
+        self._set_status(tr('Lade {0} …', model_name(model)))
+        pending = self._kv_pending()
+
+        def work():
+            self._kv_save(pending)
+            self.station.connect(model, cancel)
+
+        started = time.monotonic()
+        self.background(work, lambda _, err: self._loaded(model, cancel, err, started))
+
+    def load_for_station(self, path: Path, finished):
+        """Rechenstation: ein Gerät möchte dieses Modell (Tk-Thread). Am PC wird nichts gefragt – Einwände gehen als
+        Meldung ans Gerät; finished(fehlertext | None) meldet das Ende."""
+        server, ctx, image_tokens = self._selected_server(), None, None
+        try:
+            ctx = int(self.ctx_var.get())
+            image_tokens = int(self.imgtok_var.get()) if self.imgtok_var.get().strip() else None
+        except ValueError:
+            pass
+        if path not in self.models:
+            problem = tr('Dieses Modell gibt es hier nicht (mehr).')
+        elif not server:
+            problem = tr('Auf diesem PC ist llama.cpp noch nicht eingerichtet.')
+        elif ctx is None:
+            problem = tr('Kontext muss eine Zahl sein (Einstellungen → Modelle).')
+        elif self.busy or self.room.ai_busy or (self.expert_job and not self._expert_paused):
+            problem = tr('Hier antwortet gerade eine KI – bitte gleich noch einmal versuchen.')
+        elif self._loading is not None and not self._loading.is_set():
+            problem = tr('Hier wird gerade ein Modell geladen – bitte gleich noch einmal versuchen.')
+        elif not self.images.release():
+            problem = tr('Hier entsteht gerade ein Bild – bitte warten, bis es fertig ist.')
+        else:
+            problem = None
+        if problem:
+            finished(problem)
+            return
+        self._select_model(self.models.index(path))
+        mmproj = find_mmproj(path) if self.vision_var.get() else None
+        self._begin_load(path, server, ctx, mmproj, image_tokens, waiter=finished)
+
+    def _loaded(self, model, cancel: threading.Event, err: str | None, started: float | None = None, waiter=None):
+        if self._loading is cancel:
+            self._loading = None
+        if cancel.is_set():  # inzwischen entladen
+            if waiter:
+                waiter(tr('Das Laden wurde abgebrochen.'))
+            return
+        self._set_load_buttons(tk.NORMAL)
+        if err:
+            remote = isinstance(model, station_net.RemoteModel)
+            self._set_status(tr('Rechenstation nicht verfügbar') if remote else
+                             tr('Laden fehlgeschlagen – Details unter Einstellungen → Erweitert (Server-Log)'))
+            self.notify_done(tr('Modell konnte nicht geladen werden'), model_name(model), started)
+            if waiter:  # Rechenstation: die Meldung geht ans Gerät – am PC sitzt evtl. niemand
+                waiter(err)
+            else:
+                dialogs.showerror("Monhip", err)
+            return
+        self.notify_done(tr('Modell geladen'), model_name(model), started)
+        self._set_status(tr('Geladen: {0}', model_name(model)) + (tr('  ·  versteht Bilder') if self.server.vision else "")
+                         + (tr('  ·  Kontext {0:,}', self.server.n_ctx).replace(",", ".") if self.server.n_ctx else ""),
+                         ok=True)
+        if self.view.is_placeholder:
+            self._show_placeholder()
+        self.room.model_changed()
+        self.images.model_changed()
+        self._estimate_context()
+        self._kv_enter()
+        if waiter:
+            waiter(None)
+
+    def unload_model(self):
+        self.load_cancel.set()
+        self._loading = None
+        self.stop_event.set()
+        if self.expert_job:  # ohne Modell geht die Auswertung nicht weiter
+            self.expert_job.stop_event.set()
+        pending = None if self.busy else self._kv_pending()
+        self.server.model = None
+        threading.Thread(target=lambda: (self._kv_save(pending), self.server.stop()), daemon=True).start()
+        self._set_status(tr('Kein Modell geladen'))
+        self._set_load_buttons(tk.NORMAL)
+        if self.view.is_placeholder:
+            self._show_placeholder()
+        self.room.model_changed()
+        self.images.model_changed()
+        self._estimate_context()
+
+    def _kv_toggled(self):
+        self.server.slot_dir = rechenstand.DIR if self.kv_var.get() else None
+
+    def _kv_pending(self) -> tuple[str, int] | None:
+        """(Chat, Tokens), dessen Stand auf dem festen Platz liegt und beim Verlassen gespeichert wird – nur im
+        Tk-Thread."""
+        chat_id, self._kv_chat = self._kv_chat, None
+        used = self._ctx[0] or 0
+        if not (chat_id and self.kv_var.get() and used >= rechenstand.MIN_TOKENS):
+            return None
+        return chat_id, used
+
+    def _kv_save(self, pending: tuple[str, int] | None):
+        """Rechenstand speichern (blockiert – im Hintergrund oder beim Beenden)."""
+        if pending and self.server.is_running():
+            with self._kv_lock:
+                n = rechenstand.save(self.server, *pending)
+            if n:
+                self.events.put(("log", tr('Rechenstand des Chats gespeichert ({0} Tokens).\n', n)))
+
+    def _kv_leave(self):
+        """Chat wird verlassen (anderer oder neuer Chat): seinen Rechenstand im Hintergrund speichern."""
+        pending = None if self.busy else self._kv_pending()
+        if pending:
+            threading.Thread(target=self._kv_save, args=(pending,), daemon=True).start()
+
+    def _kv_enter(self):
+        """Chat geöffnet bzw. Modell geladen: Rechenstand im Hintergrund wiederherstellen (das nächste Senden
+        wartet)."""
+        chat_id = (self.chat_data or {}).get("id")
+        server = self.server
+        if not (chat_id and self.kv_var.get() and server.is_running() and server.model) or self._kv_chat == chat_id:
+            return
+
+        def work():
+            with self._kv_lock:
+                n = rechenstand.restore(server, chat_id)
+            if n:
+                self.ui(self._kv_restored, chat_id, n)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _kv_restored(self, chat_id: str, n: int):
+        if (self.chat_data or {}).get("id") == chat_id:
+            self._kv_chat = chat_id
+        self._append_log(tr('Rechenstand des Chats wiederhergestellt ({0} Tokens).\n', n))
+
+    def _ctx_value(self) -> int:
+        """Kontext in Tokens: der des geladenen Modells, sonst die Einstellung."""
+        if self.server.n_ctx:
+            return self.server.n_ctx
+        try:
+            return int(self.ctx_var.get())
+        except ValueError:
+            return DEFAULTS["ctx"]
+
+    def open_download(self):
+        if self.dl_win and self.dl_win.winfo_exists():
+            self.dl_win.lift()
+            return
+        win = self.dl_win = dialogs.window(tr('Modell herunterladen'), self.settings_win)
+        body = ttk.Frame(win, padding=10)
+        body.pack(fill=tk.BOTH, expand=True)
+        # empfohlene Modelle (backend.CATALOG) oder ein eigener Direktlink
+        about = {
+            "qwen4-35b-a3b": tr(
+                'Mixture-of-Experts mit Bildverständnis: Je Schritt sind nur 3 Mrd. Parameter aktiv, deshalb schnell – auch '
+                'wenn ein Teil im Arbeitsspeicher liegt. Q8_0 ist nahezu verlustfrei, in zwei Teilen. Braucht ca. {0} GB '
+                'Arbeits- und Grafikspeicher zusammen.', CATALOG["qwen4-35b-a3b"]["need_gb"]),
+            "qwen4-35b-a3b-uncensored": tr(
+                'Dasselbe Modell ohne die üblichen Ablehnungen (von AtomicChat, Apache 2.0): Es beantwortet auch Fragen, '
+                'die das Original verweigert. Q8_0 in zwei Teilen, mit Bildverständnis. Braucht ca. {0} GB Arbeits- und '
+                'Grafikspeicher zusammen.', CATALOG["qwen4-35b-a3b-uncensored"]["need_gb"]),
+        }
+        choices = {f"{e['name']}  ({e['gb']:.0f} GB)": key for key, e in CATALOG.items()}
+        own = tr('Eigener Direktlink …')
+        ttk.Label(body, text=tr('Empfohlenes Modell oder eigener Link:')).pack(anchor="w", pady=(0, 2))
+        choice_var = tk.StringVar(value=next(iter(choices)))
+        combo = ttk.Combobox(body, textvariable=choice_var, values=[*choices, own], state="readonly")
+        combo.pack(fill=tk.X)
+        info = ttk.Label(body, style="Muted.TLabel", justify=tk.LEFT, wraplength=round(600 * self.ui_scale))
+        info.pack(anchor="w", pady=(4, 6))
+        url_var = tk.StringVar()
+        entry = ttk.Entry(body, textvariable=url_var)
+        entry.pack(fill=tk.X)
+        target_label = ttk.Label(body, style="Muted.TLabel")
+        target_label.pack(anchor="w", pady=4)
+        self.dl_bar = ttk.Progressbar(body, maximum=100)
+        self.dl_bar.pack(fill=tk.X)
+        self.dl_label = ttk.Label(body, text="")
+        self.dl_label.pack(anchor="w")
+        cancel = threading.Event()
+
+        def chosen(_e=None):
+            key = choices.get(choice_var.get())
+            if key:  # das Linkfeld nur beim eigenen Link
+                info.configure(text=about[key])
+                entry.pack_forget()
+                target_label.configure(text=tr('Ziel: {0}', konfig.MODEL_DIR / CATALOG[key]["folder"]))
+            else:
+                info.configure(text=tr(
+                    'Direktlink zu einer .gguf-Datei (z.B. Hugging Face → Files → Datei → Link kopieren):'))
+                entry.pack(fill=tk.X, before=target_label)
+                entry.focus_set()
+                target_label.configure(text=tr('Ziel: {0}', konfig.MODEL_DIR))
+
+        def close():
+            cancel.set()
+            win.destroy()
+
+        def start():
+            key = choices.get(choice_var.get())
+            files = catalog_files(key, konfig.MODEL_DIR) if key else self._link_files(url_var.get().strip())
+            if files and self._download(files, cancel):
+                start_btn.configure(state=tk.DISABLED)
+                combo.configure(state=tk.DISABLED)
+                entry.configure(state=tk.DISABLED)
+
+        combo.bind("<<ComboboxSelected>>", chosen)
+        chosen()
+        bf = ttk.Frame(body)
+        bf.pack(pady=(6, 0))
+        start_btn = ttk.Button(bf, text=tr('Herunterladen'), style="Accent.TButton", command=start)
+        start_btn.pack(side=tk.LEFT, padx=4)
+        ttk.Button(bf, text=tr('Abbrechen'), command=close).pack(side=tk.LEFT, padx=4)
+        win.protocol("WM_DELETE_WINDOW", close)
+        entry.bind("<Return>", lambda e: start_btn.invoke())
+        dialogs.present(win, self.settings_win, size=(round(660 * self.ui_scale), round(300 * self.ui_scale)),
+                        focus=combo)
+
+    def _link_files(self, url: str) -> list[tuple[str, Path]] | None:
+        """Direktlink → [(URL, Zieldatei)], bei aufgeteilten Modellen alle Teile."""
+        files = link_files(url, konfig.MODEL_DIR)
+        if not files:
+            dialogs.showerror("Download", tr('Der Link muss auf eine .gguf-Datei zeigen.'), parent=self.dl_win)
+        return files
+
+    def _download(self, files: list[tuple[str, Path]], cancel: threading.Event) -> bool:
+        """Lädt die fehlenden Dateien (downloads.fetch_files); danach ist die erste (das Modell) ausgewählt."""
+        main, started = files[0][1], time.monotonic()
+        self._downloads["modell"] = cancel
+        self.background(lambda: downloads.fetch_files(files, lambda d, n: self.ui(self._dl_update, d, n), cancel),
+                        lambda _, err: self._dl_finished(cancel, err, main, started))
+        return True
+
+    def _dl_update(self, done, total):
+        if self.dl_win and self.dl_win.winfo_exists():
+            if total:
+                self.dl_bar["value"] = done * 100 / total
+            self.dl_label.configure(text=f"{done / 1024 ** 3:.2f} / {total / 1024 ** 3:.2f} GB")
+
+    def _dl_finished(self, cancel: threading.Event, err: str | None, main: Path, started: float | None = None):
+        if self._downloads.get("modell") is cancel:
+            del self._downloads["modell"]
+        open_win = self.dl_win and self.dl_win.winfo_exists()
+        if err:
+            if open_win:  # sonst hat der Nutzer selbst abgebrochen
+                self.notify_done(tr('Download fehlgeschlagen'), model_name(main), started)
+                dialogs.showerror("Download", tr('Fehlgeschlagen: {0}', err), parent=self.dl_win)
+            return
+        self.notify_done(tr('Modell heruntergeladen'), model_name(main), started)
+        self.sel_model = main
+        self.refresh_models()
+        if open_win:
+            self.dl_win.destroy()
+        dialogs.showinfo("Download", tr('Modell heruntergeladen und zur Liste hinzugefügt.'))

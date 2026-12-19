@@ -2322,7 +2322,7 @@ class RoomMode:
                 data = {"upto": history[boundary]["_ids"][0], "text": text, "count": summed["count"]}
             emit(kind, data)
 
-        budget = tool_budget(n_ctx)
+        budget = tool_budget(n_ctx, agent.tools if agent else None, system)  # neben Werkzeugen und System-Prompt
         window = context.Window(base_url, system, history, history, agent.tools if agent else None, n_ctx,
                                 params.get("max_tokens") or 0, image_tokens, self.ai_stop, report, auto, budget,
                                 context.ROOM_SUMMARY_PROMPT.format(ai=self.me.get("ai", "KI")))

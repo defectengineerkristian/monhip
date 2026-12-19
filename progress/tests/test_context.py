@@ -6,6 +6,7 @@ python -m unittest discover -s progress/tests -p test_context.py"""
 import json
 import random
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -193,6 +194,19 @@ class ToolResults(unittest.TestCase):
     mehrere Schritte gleich bleibt (llama.cpp liest sonst ab der ersten geänderten Nachricht alles neu)."""
 
     BUDGET = 30_000
+
+    def test_budget_leaves_room_for_tools_and_system_prompt(self):
+        """Werkzeug-Beschreibungen und System-Prompt gehen bei jedem Schritt mit – das Budget nimmt nur vom Rest."""
+        self.assertEqual(agent.tool_budget(16384), int(16384 * 3 * 0.4))  # ohne Werkzeuge wie bisher
+        tools = [{"type": "function", "function": {"name": "f", "description": "x" * 20_000}}]
+        with_tools = agent.tool_budget(16384, tools, "System " * 500)
+        self.assertEqual(with_tools, int((16384 * 3 - 4096 * 6) * 0.4))  # gut 23.500 Zeichen → 6 × 4096
+        self.assertEqual(agent.tool_budget(16384, tools, "System " * 500 + "Uhrzeit 12:01"), with_tools,
+                         "kleine Änderungen am System-Prompt verschieben die Grenze nicht")
+        self.assertEqual(agent.tool_budget(4096, tools, "System"), 4096)  # mindestens 4096 Zeichen
+        a = agent.Agent(lambda *_: "yes", files=True, commands=True, web_access=True, memory=True, reminders=True,
+                        workspace=tempfile.gettempdir())
+        self.assertLess(agent.tool_budget(16384, a.tools, a.system_prompt()), int(agent.tool_budget(16384) * 0.6))
 
     def test_what_fits_stays_unchanged(self):
         msgs = [{"role": "user", "content": "Frage"}] + tool_round(0, 9000) + tool_round(1, 9000)

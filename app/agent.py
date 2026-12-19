@@ -4,6 +4,7 @@ Pfad in self._images (run_conversation hängt sie als "_image_files" an)."""
 
 from i18n import tr
 
+import codecs
 import fnmatch
 import functools
 import json
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 
@@ -790,6 +792,11 @@ TEXT_FILE_MAX = 100 * 1024 * 1024  # read_file/edit_file: größere Dateien nich
 
 
 def _read_text_file(p: Path) -> str:
+    return _read_text_with_encoding(p)[0]
+
+
+def _read_text_with_encoding(p: Path) -> tuple[str, str]:
+    """(Text, Kodierung) einer Textdatei – Kodierung wie bei decode_text."""
     size = p.stat().st_size
     if size > TEXT_FILE_MAX:  # als Text würde daraus ein Vielfaches im Speicher
         raise ToolError(f"{p.name} ist zu groß, um sie als Text zu lesen ({_size(size)}, höchstens "
@@ -798,12 +805,60 @@ def _read_text_file(p: Path) -> str:
     data = p.read_bytes()
     if b"\x00" in data[:4096]:
         raise ValueError(f"Binärdatei ({_size(len(data))}) – kann nicht als Text gelesen werden.")
-    for enc in ("utf-8-sig", "cp1252"):
+    return decode_text(data)
+
+
+def decode_text(data: bytes) -> tuple[str, str]:
+    """(Text, Kodierung): "utf-8-sig" (UTF-8 mit BOM), "utf-8", "cp1252" (Windows-1252) – oder "", wenn der Text nur
+    mit Ersatzzeichen lesbar war (dann nicht zurückschreiben, sonst gingen Zeichen verloren)."""
+    try:
+        return data.decode("utf-8-sig"), "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("cp1252"), "cp1252"
+    except UnicodeDecodeError:
+        return data.decode("utf-8", "replace"), ""
+
+
+def newline_of(text: str) -> str | None:
+    """"\\r\\n" bzw. "\\n", wenn der Text durchgehend diese Zeilenenden hat – sonst (gemischt, einzeilig) None."""
+    crlf = text.count("\r\n")
+    lf = text.count("\n") - crlf
+    return "\r\n" if crlf and not lf else "\n" if lf and not crlf else None
+
+
+def with_newlines(text: str, newline: str | None) -> str:
+    """Zeilenenden von text auf newline bringen (None: unverändert lassen)."""
+    if newline is None:
+        return text
+    text = text.replace("\r\n", "\n")
+    return text.replace("\n", newline) if newline != "\n" else text
+
+
+def encode_text(text: str, encoding: str) -> tuple[bytes, str]:
+    """text in der Kodierung der Datei (wie bei decode_text) → (Bytes, tatsächliche Kodierung). Kennt Windows-1252 ein
+    Zeichen nicht, wird es UTF-8 – lieber eine andere Kodierung als verlorene Zeichen."""
+    if encoding == "cp1252":
         try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", "replace")
+            return text.encode("cp1252"), "cp1252"
+        except UnicodeEncodeError:
+            return text.encode("utf-8"), "utf-8"
+    return text.encode(encoding or "utf-8"), encoding or "utf-8"
+
+
+def encoding_note(before: str, after: str) -> str:
+    """Hinweis fürs Ergebnis, wenn sich die Kodierung ändern musste."""
+    if before == "cp1252" and after != before:
+        return (" Hinweis: Die Datei war in Windows-1252 kodiert; weil der neue Text Zeichen enthält, die es dort "
+                "nicht gibt, ist sie jetzt UTF-8 – Programme, die Windows-1252 erwarten, zeigen Umlaute dann evtl. "
+                "falsch an.")
+    return ""
+
+
+def unknown_encoding(name: str) -> "ToolError":
+    return ToolError(f"{name} hat eine unbekannte Zeichenkodierung – beim Ändern gingen Zeichen verloren. Bitte mit "
+                     "einem Befehl ändern oder den Nutzer fragen.")
 
 
 def _recycle(p: Path):
@@ -941,6 +996,35 @@ def _walk_files(base: Path):
         stack.extend(reversed(subdirs))
 
 
+SEARCH_TEXT_MAX = 3_000_000          # search_files: größere Textdateien nicht durchsuchen …
+SEARCH_DOC_MAX = 50 * 1024 * 1024    # … PDF- und Office-Dateien bis hierhin (Bilder machen sie groß, nicht der Text)
+SEARCH_TIME_LIMIT = 60               # Sekunden Volltextsuche, danach das Gefundene mit Hinweis
+DOC_CACHE_CHARS = 30_000_000         # so viel Text umgewandelter Dokumente bleibt für die nächste Suche im Speicher
+_doc_texts: "OrderedDict[str, tuple[tuple[int, int], str]]" = OrderedDict()  # Pfad → ((Änderungszeit, Größe), Text)
+_doc_chars = 0
+_doc_lock = threading.Lock()
+
+
+def document_text(full: Path, st: os.stat_result) -> str:
+    """Text eines PDF- bzw. Office-Dokuments für search_files – zwischengespeichert, solange sich die Datei nicht
+    ändert: die Umwandlung kostet je Dokument ein Vielfaches des Durchsuchens, und gesucht wird oft mehrmals."""
+    global _doc_chars
+    key, stamp = str(full), (st.st_mtime_ns, st.st_size)
+    with _doc_lock:
+        hit = _doc_texts.get(key)
+        if hit and hit[0] == stamp:
+            _doc_texts.move_to_end(key)
+            return hit[1]
+    text = documents.read(full).text
+    with _doc_lock:
+        old = _doc_texts.pop(key, None)
+        _doc_chars += len(text) - (len(old[1]) if old else 0)
+        _doc_texts[key] = (stamp, text)
+        while _doc_chars > DOC_CACHE_CHARS and len(_doc_texts) > 1:  # die am längsten nicht gebrauchten zuerst
+            _doc_chars -= len(_doc_texts.popitem(last=False)[1][1])
+    return text
+
+
 def search_files(base: Path, pattern="*", text="", title: str | None = None) -> str:
     """Dateien nach Namensmuster (und optional enthaltenem Text) unter base; Pfade relativ zu base."""
     pat = (pattern or "*").replace("\\", "/").removeprefix("**/").lower()
@@ -948,6 +1032,7 @@ def search_files(base: Path, pattern="*", text="", title: str | None = None) -> 
     needle = (text or "").lower()
     head = f"Suche in {title or base}:\n"
     hits, scanned, inside = [], 0, None
+    deadline = time.monotonic() + SEARCH_TIME_LIMIT
     for entry, rel in _walk_files(base):
         if not (match(entry.name.lower()) or match(rel.lower())):
             continue
@@ -955,16 +1040,20 @@ def search_files(base: Path, pattern="*", text="", title: str | None = None) -> 
         if not needle:
             hits.append(rel)
         else:
+            if time.monotonic() > deadline:
+                return (head + "\n".join(hits + [f"…(Suche nach {SEARCH_TIME_LIMIT} s abgebrochen – Ordner oder "
+                                                 "Namensmuster eingrenzen; schon gelesene Dokumente gehen beim "
+                                                 "nächsten Mal schneller)"]))
             try:
                 if entry.is_symlink():  # Inhalt nur von Verknüpfungen, die im durchsuchten Ordner bleiben
                     inside = inside or Path(base).resolve()
                     if inside not in Path(entry.path).resolve().parents:
                         continue
-                if entry.stat().st_size > 3_000_000:
+                full, st = Path(entry.path), entry.stat()
+                document = full.suffix.lower() in documents.CONVERTED
+                if st.st_size > (SEARCH_DOC_MAX if document else SEARCH_TEXT_MAX):
                     continue
-                full = Path(entry.path)
-                content = (documents.read(full).text if full.suffix.lower() in documents.CONVERTED
-                           else _read_text_file(full))
+                content = document_text(full, st) if document else _read_text_file(full)
             except Exception:
                 continue
             if needle in content.lower():  # schneller Vortest: die meisten Dateien enthalten den Text gar nicht
@@ -1283,18 +1372,33 @@ class Agent:
             return "Vom Nutzer abgelehnt."
         self._sichern(p)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
-        return f"{len(content)} Zeichen nach {p} geschrieben."
+        # Neue Datei: UTF-8 mit den Zeilenenden des Systems (wie bisher). Beim Überschreiben bleiben Kodierung und
+        # Zeilenenden der bisherigen Datei – sonst liefe z. B. ein Shell-Skript nach dem Schreiben unter Windows
+        # nicht mehr bzw. Excel zeigte die Umlaute einer CSV falsch an.
+        encoding, newline = "utf-8", os.linesep
+        if p.is_file():
+            try:
+                old, enc = _read_text_with_encoding(p)
+                encoding, newline = enc or encoding, newline_of(old) or newline
+            except (OSError, ValueError):  # Binärdatei oder zu groß: wie eine neue
+                pass
+        data, used = encode_text(with_newlines(content, newline), encoding)
+        p.write_bytes(data)
+        return f"{len(content)} Zeichen nach {p} geschrieben." + encoding_note(encoding, used)
 
     def tool_edit_file(self, path, old_text, new_text):
         p = self._path(path)
-        text = _read_text_file(p)
+        text, encoding = _read_text_with_encoding(p)
+        if not encoding:
+            raise unknown_encoding(p.name)
         old_text, new_text = match_edit(text, old_text, new_text)
+        new_text = with_newlines(new_text, newline_of(text))  # keine gemischten Zeilenenden
         if not self._ok(tr('Datei ändern?'), tr('{0}\n\n– bisher –\n{1}\n\n– neu –\n{2}', p, _preview(old_text, 800), _preview(new_text, 800))):
             return "Vom Nutzer abgelehnt."
         self._sichern(p)
-        p.write_bytes(text.replace(old_text, new_text, 1).encode("utf-8"))
-        return f"{p} geändert."
+        data, used = encode_text(text.replace(old_text, new_text, 1), encoding)  # Kodierung und BOM der Datei
+        p.write_bytes(data)
+        return f"{p} geändert." + encoding_note(encoding, used)
 
     def tool_create_directory(self, path):
         p = self._path(path)
@@ -2356,9 +2460,18 @@ def result_ok(result: str | None) -> bool:
     return bool(result) and not result.startswith(("Fehler", "Vom Nutzer abgelehnt"))
 
 
-def tool_budget(ctx: int) -> int:
-    """So viele Zeichen Werkzeug-Ergebnisse (samt langen Argumenten) gehen vollständig mit: ~40 % des Kontexts."""
-    return int(max(4096, ctx) * 3 * 0.4)
+FIXED_STEP = 4096  # Werkzeug-Beschreibungen + System-Prompt zählen in tool_budget auf so viele Zeichen gerundet
+
+
+def tool_budget(ctx: int, tools: list | None = None, system: str = "") -> int:
+    """So viele Zeichen Werkzeug-Ergebnisse (samt langen Argumenten) gehen vollständig mit: ~40 % dessen, was der
+    Kontext nach den Werkzeug-Beschreibungen und dem System-Prompt noch fasst – die gehen bei jedem Schritt mit (mit
+    allen Werkzeugen gut 30.000 Zeichen). Beide aufgerundet auf FIXED_STEP: kleine Änderungen am System-Prompt
+    verschieben die Grenze nicht, sonst kürzte compact in der nächsten Antwort andere Ergebnisse und der Anfang des
+    Prompts änderte sich. Mindestens 4096 Zeichen."""
+    fixed = (len(json.dumps(tools, ensure_ascii=False)) if tools else 0) + len(system)
+    fixed = -(-fixed // FIXED_STEP) * FIXED_STEP
+    return max(4096, int((max(4096, ctx) * 3 - fixed) * 0.4))
 
 
 def _shorten(text: str, what: str) -> str:

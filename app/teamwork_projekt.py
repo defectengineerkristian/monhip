@@ -14,8 +14,8 @@ import documents
 import images
 import plattform
 from web import mark_from_internet  # roomui holt sie von hier
-from agent import EXEC_SUFFIXES, SKIP_DIRS, ToolError, _numbered, _read_text_file, list_directory, match_edit, \
-    search_files
+from agent import EXEC_SUFFIXES, SKIP_DIRS, ToolError, _numbered, _read_text_file, decode_text, encode_text, \
+    encoding_note, list_directory, match_edit, newline_of, search_files, unknown_encoding, with_newlines
 
 READ_MAX = 20 * 1024 * 1024         # größere Dateien liest projekt_read nicht
 WRITE_MAX = 2 * 1024 * 1024  # Zeichen je projekt_write/edit (eine Anfrage hat höchstens 4 MB)
@@ -242,9 +242,13 @@ class ProjectFolder:
         self._writable(full, rel)
         if rel == "." or full.is_dir():
             raise ProjectError(f"„{rel}“ ist ein Ordner.")
-        data, delta = content.encode("utf-8"), 0
+        data, delta, note = content.encode("utf-8"), 0, ""
         if full.exists():
             old = full.read_bytes()
+            if b"\x00" not in old[:4096]:  # Textdatei: Kodierung und Zeilenenden bleiben (wie write_file)
+                text, enc = decode_text(old)
+                data, used = encode_text(with_newlines(content, newline_of(text)), enc or "utf-8")
+                note = encoding_note(enc, used)
             seen = self._seen.get((member, rel.lower()))
             if seen != self._version(old):
                 by = self._changed.get(rel.lower())
@@ -262,24 +266,28 @@ class ProjectFolder:
             full.parent.mkdir(parents=True, exist_ok=True)
         full.write_bytes(data)
         self._written(full, rel, data, delta, member, who, host)
-        return {"text": f"{len(content)} Zeichen nach {rel} geschrieben."}
+        return {"text": f"{len(content)} Zeichen nach {rel} geschrieben." + note}
 
     def _edit(self, a, member, who, host):
         full, rel = self._path(a.get("path"))
         self._writable(full, rel)
         old, text = self._existing_text(full, rel)
+        encoding = decode_text(old)[1]
+        if not encoding:
+            raise ProjectError(str(unknown_encoding(f"„{rel}“")))
         try:
             old_text, new_text = match_edit(text, str(a.get("old_text") or ""), str(a.get("new_text") or ""))
         except ToolError as e:
             raise ProjectError(str(e).replace("read_file", "projekt_read")) from None
-        data = text.replace(old_text, new_text, 1).encode("utf-8")
+        new_text = with_newlines(new_text, newline_of(text))  # keine gemischten Zeilenenden
+        data, used = encode_text(text.replace(old_text, new_text, 1), encoding)  # Kodierung und BOM der Datei
         if len(data) > WRITE_MAX * 2:
             raise ProjectError("Die Datei würde zu groß.")
         self._grow(len(data) - len(old))
         self._keep_old(full, rel, who)
         full.write_bytes(data)
         self._written(full, rel, data, len(data) - len(old), member, who, host)
-        return {"text": f"{rel} geändert."}
+        return {"text": f"{rel} geändert." + encoding_note(encoding, used)}
 
     def _mkdir(self, a, member, who, host):
         full, rel = self._path(a.get("path"))

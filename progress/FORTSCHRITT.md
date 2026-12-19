@@ -15,6 +15,10 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.0.4
+- 19.12.2026: Der Agent ändert Textdateien, ohne ihre Zeichenkodierung oder Zeilenenden umzustellen – Umlaute in alten
+  CSV-Dateien und PowerShell-Skripten bleiben lesbar (auch im Teamwork-Projektordner).
+- 19.12.2026: Die Suche in Dateien ist beim zweiten Mal viel schneller und findet Text jetzt auch in großen PDFs.
+- 19.12.2026: Mit vielen eingeschalteten Werkzeugen läuft der Agent seltener in „Kontextfenster voll“.
 - 18.12.2026: Der Experten-Modus hat in der Chat-Leiste eine eigene Unterkategorie (wie Teamwork und Rechenstation unter
   Netzwerk): „Neuer Experten-Chat“ und die Liste der Experten-Chats statt des Häkchens unter der Eingabe.
 - 18.12.2026: Lange Chats werden im Hintergrund gespeichert – die Oberfläche stockt dabei nicht mehr.

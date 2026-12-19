@@ -249,7 +249,8 @@ class AntwortMixin:
         self.stop_event.clear()
         base_url = self.server.base_url
         n_ctx = self._ctx_value()
-        budget = tool_budget(n_ctx)  # ältere Werkzeug-Ergebnisse beim Senden kürzen
+        # ältere Werkzeug-Ergebnisse beim Senden kürzen – was neben Werkzeugen und System-Prompt noch Platz hat
+        budget = tool_budget(n_ctx, agent.tools if agent else None, system)
         auto, image_tokens, tools = self.compress_var.get(), self._image_tokens(), agent.tools if agent else None
         put = lambda k, t: self.events.put((k, t))
         window = context.Window(base_url, system, history, api_msgs, tools, n_ctx, params.get("max_tokens") or 0,

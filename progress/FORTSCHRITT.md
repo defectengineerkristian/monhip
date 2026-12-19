@@ -9,7 +9,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 - **Tests:** Neue Funktionen bekommen Tests, die auf Windows und Linux laufen (bei jedem Push auf GitHub).
 - **Kurz halten:** Je Neuerung ein Stichpunkt mit Datum (TT.MM.JJJJ), höchstens zwei Zeilen – was neu ist, nicht wie
   es gebaut ist. Keine Messwerte, Namen, Pfade oder Hardware-Angaben.
-- **Commits** heißen nur „Update - vX“. **Release-Texte** nennen die Neuerungen kurz, in wenigen Sätzen.
+- **Commits** sagen in einer Zeile, was sich geändert hat (z. B. „Update-Dialog: Hinweis zu „Nein danke“ entfernt“).
+  **Release-Texte** nennen die Neuerungen kurz, in wenigen Sätzen.
 - **Ordner im Repository:** `Monhip.pyw`, `app/`, `README.md`, `installer/` (nur `Monhip-Setup.exe` und
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.

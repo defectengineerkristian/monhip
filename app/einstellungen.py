@@ -648,8 +648,7 @@ class EinstellungenMixin:
 
     def _settings_width(self) -> int:
         """Breite des Einstellungsfensters: Reiterzeile ungekürzt plus Rand; braucht eine Seite mehr, bekommen alle
-        Reiter
-        gleich viel mehr Innenabstand. „Windows-Standard“: Reiter stehen links, nur der Inhalt bekommt Platz.
+        Reiter gleich viel mehr Innenabstand. „Windows-Standard“: Reiter stehen links, nur der Inhalt bekommt Platz.
         Gemessen an
         unsichtbaren Notizbüchern, je Design neu."""
         if not self._tabrow or self._tabrow[0] != self.theme.key:

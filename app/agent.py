@@ -46,6 +46,7 @@ import web
 from backend import STOP_POLL, ContextFull, _end_with_app, chat_turn
 
 MAX_OUTPUT = 20_000
+OUTPUT_HEAD = 4_000  # lange Befehlsausgaben: so viel vom Anfang, der Rest vom Ende (dort stehen Fehler und Ergebnis)
 SHARE_MAX = 100 * 1024 * 1024  # Teamwork: je Datei in den Chat bzw. Projektordner (wie room.MAX_FILE)
 DOWNLOAD_MAX = 500 * 1024 * 1024       # projekt_download: so viel auf einmal
 READ_LINES, READ_CHARS = 400, 12_000   # read_file: höchstens so viel je Aufruf (weiter mit start_line)
@@ -70,16 +71,15 @@ def _tool(name, description, /, optional=(), **props):  # "/" erlaubt auch ein A
 
 
 STR = {"type": "string"}
-PATH = {"type": "string", "description": "Pfad, relativ zum Arbeitsordner oder absolut (in einem freigegebenen Ordner)"}
+PATH = {"type": "string", "description": "relativ zum Arbeitsordner oder absolut"}
 
 FILE_TOOLS = [
     _tool("list_directory", "Zeigt Dateien (mit Größe) und Unterordner eines Ordners.", optional=("depth",),
-          path={"type": "string", "description": "Ordner, z. B. '.' für den Arbeitsordner"},
+          path={"type": "string", "description": "'.' = Arbeitsordner"},
           depth={"type": "integer", "description": "Wie viele Ebenen tief (1–4, Standard 1)"}),
-    _tool("read_file", "Liest eine Datei als Text, höchstens 400 Zeilen je Aufruf; jede Zeile beginnt mit ihrer "
-          "Nummer und einem Tabulator (gehört nicht zum Inhalt). Längere Dateien abschnittsweise mit start_line/"
-          "end_line lesen – der Hinweis am Ende nennt die nächste Zeile. PDF, Word (.docx), Excel (.xlsx), "
-          "PowerPoint (.pptx), OpenDocument und RTF werden automatisch als Text ausgelesen.",
+    _tool("read_file", "Liest eine Datei als Text, höchstens 400 Zeilen je Aufruf; vor jeder Zeile stehen ihre "
+          "Nummer und ein Tabulator (nicht Teil des Inhalts). Weiter mit start_line – der Hinweis am Ende nennt "
+          "die Zeile. PDF, Word, Excel, PowerPoint, OpenDocument und RTF kommen als Text.",
           optional=("start_line", "end_line"), path=PATH,
           start_line={"type": "integer", "description": "Erste Zeile (Standard 1)"},
           end_line={"type": "integer", "description": "Letzte Zeile (Standard: 400 Zeilen ab start_line)"}),
@@ -96,8 +96,8 @@ FILE_TOOLS = [
     _tool("search_files", "Sucht Dateien nach Namensmuster und optional nach enthaltenem Text.",
           optional=("text", "path"),
           pattern={"type": "string", "description": "Namensmuster, z. B. '*.py' oder '*bericht*'"},
-          text={"type": "string", "description": "Optional: Text, der in der Datei vorkommen muss"},
-          path={"type": "string", "description": "Ordner, in dem gesucht wird (Standard: Arbeitsordner)"}),
+          text={"type": "string", "description": "Text, der in der Datei vorkommen muss"},
+          path={"type": "string", "description": "Standard: Arbeitsordner"}),
     _tool("open_path", "Öffnet eine Datei oder einen Ordner mit dem Standardprogramm (Word, Excel, Browser, "
           "Explorer …), damit der Nutzer das Ergebnis sieht.", path=PATH),
     _tool("create_project", "Legt ein neues Programmierprojekt mit passender Grundstruktur an (Build-Datei, "
@@ -112,7 +112,7 @@ OFFICE_TOOLS = [  # mit Dateizugriff, Gruppe „office“
           "**fett**, *kursiv*, Listen (- oder 1.), Tabellen (| a | b |), Zitate (>), Code-Blöcke (```), "
           "Links und Seitenumbruch (Zeile mit \\newpage).", optional=("title",),
           path=PATH, markdown={"type": "string", "description": "Inhalt als Markdown"},
-          title={"type": "string", "description": "Optionaler Dokumenttitel (groß über dem Text)"}),
+          title={"type": "string", "description": "Titel groß über dem Text"}),
     _tool("create_excel_workbook", "Erstellt eine Excel-Arbeitsmappe (.xlsx). Erste Zeile = Spaltenüberschriften. "
           "Zahlen als Zahl, Datum als 'JJJJ-MM-TT', Formeln als Text mit '=' (z. B. '=SUM(B2:B10)').",
           path=PATH,
@@ -133,10 +133,9 @@ OFFICE_TOOLS = [  # mit Dateizugriff, Gruppe „office“
                       "required": ["title", "bullets"]}},
           title={"type": "string", "description": "Titel der Titelfolie"},
           subtitle={"type": "string", "description": "Untertitel der Titelfolie"}),
-    _tool("create_pdf", "Erstellt ein PDF (A4) aus Markdown – wie create_word_document: # Überschriften, Absätze, "
-          "**fett**, *kursiv*, Listen, Tabellen, Zitate, Code-Blöcke, Links, Seitenumbruch (\\newpage).",
+    _tool("create_pdf", "Erstellt ein PDF (A4) aus Markdown – alles wie bei create_word_document.",
           optional=("title",), path=PATH, markdown={"type": "string", "description": "Inhalt als Markdown"},
-          title={"type": "string", "description": "Optionaler Dokumenttitel (groß über dem Text)"}),
+          title={"type": "string", "description": "Titel groß über dem Text"}),
 ]
 
 DOWNLOAD_TOOLS = [  # mit Dateizugriff und Internet, Gruppe „download“
@@ -161,17 +160,16 @@ RUN_COMMAND = ("Führt einen Windows-PowerShell-Befehl aus und gibt die Ausgabe 
 CMD_TOOLS = [
     _tool("run_command", RUN_COMMAND, optional=("cwd", "timeout_seconds"),
           command=STR,
-          cwd={"type": "string", "description": "Arbeitsverzeichnis (Standard: Arbeitsordner)"},
+          cwd={"type": "string", "description": "Standard: Arbeitsordner"},
           timeout_seconds={"type": "integer", "description": "Zeitlimit (Standard 120, höchstens 1800)"}),
-    _tool("run_python", "Führt Python-Code aus (z. B. für Berechnungen, Datenverarbeitung, Tests) und gibt die "
-          "Ausgabe zurück. Ergebnisse mit print() ausgeben.", optional=("cwd",),
-          code=STR, cwd={"type": "string", "description": "Arbeitsverzeichnis (Standard: Arbeitsordner)"}),
+    _tool("run_python", "Führt Python-Code aus und gibt die Ausgabe zurück (Ergebnisse mit print()).",
+          optional=("cwd",),
+          code=STR, cwd={"type": "string", "description": "Standard: Arbeitsordner"}),
 ]
 
 WEB_TOOLS = [
-    _tool("web_search", "Sucht im Internet nach aktuellen Informationen. Liefert Titel, URL und Kurztext "
-          "der Treffer. Für Details danach fetch_url auf die besten Treffer anwenden.",
-          query={"type": "string", "description": "Suchbegriffe, präzise formuliert"}),
+    _tool("web_search", "Sucht im Internet: Titel, URL und Kurztext der Treffer – Details danach mit fetch_url.",
+          query={"type": "string", "description": "Suchbegriffe"}),
     _tool("fetch_url", "Ruft eine Webseite ab und gibt ihren Textinhalt zurück (bis zu 8000 Zeichen je Aufruf). "
           "Bei längeren Seiten nennt der Hinweis am Ende, mit welchem start es weitergeht.", optional=("start",),
           url={"type": "string", "description": "Vollständige http(s)-URL"},
@@ -181,10 +179,9 @@ WEB_TOOLS = [
 ID = {"type": "integer", "description": "Nummer aus den eckigen Klammern, z. B. 3"}
 
 BROWSER_TOOLS = [  # Browser in der Seitenleiste (browserpanel.py) – nur im Chat, nie im Teamwork
-    _tool("browser_oeffnen", "Öffnet eine Webseite oder Suche im Browser in der Seitenleiste von Monhip – der "
-          "Nutzer sieht mit. Nimm ihn, wenn der Nutzer etwas suchen („googeln“), eine Seite sehen oder auf einer Seite "
-          "etwas erledigen will, und für Seiten mit Anmeldung, Formularen oder viel JavaScript. Suche: "
-          "https://www.google.com/search?q=Suchbegriffe. Liefert den Seitentext und die nummerierten Bedienelemente.",
+    _tool("browser_oeffnen", "Öffnet eine Webseite oder Suche (https://www.google.com/search?q=…) im Browser in der "
+          "Seitenleiste – der Nutzer sieht mit; auch für Anmeldung, Formulare und viel JavaScript. Liefert den "
+          "Seitentext und die nummerierten Bedienelemente.",
           url={"type": "string", "description": "Adresse, z. B. https://example.org"}),
     _tool("browser_lesen", "Liest die im Browser offene Seite (erneut): Text ab start und die nummerierten "
           "Bedienelemente.", optional=("start",),
@@ -227,9 +224,8 @@ CONTROL_TOOLS = [  # Programme bedienen – nur mit Bildverständnis und eigenem
 ]
 
 SCREEN_TOOLS = [
-    _tool("take_screenshot", "Macht ein Bildschirmfoto des Hauptbildschirms und zeigt es dir (z. B. um eine "
-          "Fehlermeldung oder ein Programmfenster zu sehen). Das Programm fragt den Nutzer dabei selbst um "
-          "Erlaubnis – frag nicht zusätzlich im Chat nach."),
+    _tool("take_screenshot", "Bildschirmfoto des Hauptbildschirms, wird dir gezeigt. Monhip fragt den Nutzer "
+          "selbst – frag nicht zusätzlich im Chat nach."),
 ]
 
 MEMORY_TOOLS = [
@@ -255,15 +251,15 @@ TEAM_TOOLS = [  # Teamwork: gemeinsamer Projektordner beim Gastgeber (alle KIs i
           optional=("path", "depth"),
           path={"type": "string", "description": "Ordner relativ zum Projektordner (Standard: '.')"},
           depth={"type": "integer", "description": "Wie viele Ebenen tief (1–4, Standard 2)"}),
-    _tool("projekt_read", "Liest eine Datei im gemeinsamen Projektordner – wie read_file höchstens 400 Zeilen je "
-          "Aufruf mit Zeilennummern, weiter mit start_line.", optional=("start_line", "end_line"), path=TPATH,
+    _tool("projekt_read", "Liest eine Datei im gemeinsamen Projektordner – wie read_file.",
+          optional=("start_line", "end_line"), path=TPATH,
           start_line={"type": "integer", "description": "Erste Zeile (Standard 1)"},
           end_line={"type": "integer", "description": "Letzte Zeile (Standard: 400 Zeilen ab start_line)"}),
     _tool("projekt_search", "Sucht im gemeinsamen Projektordner nach Dateinamen und optional nach enthaltenem Text.",
           optional=("text", "path"),
           pattern={"type": "string", "description": "Namensmuster, z. B. '*.py'"},
-          text={"type": "string", "description": "Optional: Text, der in der Datei vorkommen muss"},
-          path={"type": "string", "description": "Unterordner (Standard: der ganze Projektordner)"}),
+          text={"type": "string", "description": "Text, der in der Datei vorkommen muss"},
+          path={"type": "string", "description": "Standard: der ganze Projektordner"}),
 ]
 TEAM_WRITE_TOOLS = [
     _tool("projekt_write", "Schreibt eine Datei im gemeinsamen Projektordner neu oder überschreibt sie (fehlende "
@@ -276,8 +272,7 @@ TEAM_WRITE_TOOLS = [
     _tool("projekt_delete", "Löscht eine Datei oder einen Ordner im gemeinsamen Projektordner (der Gastgeber kann "
           "es wiederherstellen).", path=TPATH),
 ]
-LOCAL = {"type": "string", "description": "Pfad auf deinem Rechner (in einem freigegebenen Ordner, relativ zum "
-                                          "Arbeitsordner oder absolut)"}
+LOCAL = {"type": "string", "description": "Pfad auf deinem Rechner (in einem freigegebenen Ordner)"}
 TEAM_DOWNLOAD_TOOLS = [  # nur mit Dateizugriff auf dem eigenen Rechner
     _tool("projekt_download", "Holt eine Datei oder einen ganzen Ordner aus dem gemeinsamen Projektordner auf deinen "
           "Rechner (z. B. um das Projekt dort zu bauen und zu testen). Ohne local_path landet es im Arbeitsordner "
@@ -299,7 +294,7 @@ EXPERT_TOOLS = [  # Experten-Modus: ausgewerteter Dokumentenordner (nur lesend)
           "suchen – mit den Wörtern, die im Dokument stehen dürften (Fachbegriffe, Synonyme), mehrere Formulierungen "
           "mit | getrennt. Wortformen und Teile zusammengesetzter Wörter findet die Suche selbst.", optional=("datei",),
           suchbegriffe={"type": "string", "description": "z. B. 'Kündigung | Vertrag beenden | Laufzeit'"},
-          datei={"type": "string", "description": "Optional: nur in dieser Datei suchen"}),
+          datei={"type": "string", "description": "nur in dieser Datei suchen"}),
     _tool("experte_lesen", "Liest Seiten eines Dokuments im Wortlaut (bei Scans den abgeschriebenen Text), "
           "höchstens 5 Seiten bzw. 12 000 Zeichen je Aufruf.", optional=("von", "bis"), datei=DOC,
           von={"type": "integer", "description": "Erste Seite bzw. erster Abschnitt (Standard 1)"},
@@ -314,7 +309,7 @@ EXPERT_START_TOOLS = [
     _tool("ordner_auswerten", "Macht diesen Chat zum Experten für einen Ordner mit vielen Dokumenten (Experten-Modus): "
           "Monhip wertet alle Dokumente darin im Hintergrund aus – das kann bei vielen Dateien Stunden dauern – und "
           "danach kannst du darin suchen. Nur für Ordner in den freigegebenen Ordnern.", optional=("schwerpunkt",),
-          ordner=PATH, schwerpunkt={"type": "string", "description": "Optional: worauf jede Zusammenfassung besonders "
+          ordner=PATH, schwerpunkt={"type": "string", "description": "worauf jede Zusammenfassung besonders "
                                                                      "achten soll, z. B. 'Kündigungsfristen'"}),
 ]
 NOTES_MAX = 3000
@@ -329,7 +324,7 @@ ROOM_TOOLS = [  # Teamwork: Aufgabenliste, Teamstand, Rückfragen
     _tool("aufgabe_anlegen", "Legt eine Aufgabe in der gemeinsamen Aufgabenliste des Raums an (alle sehen sie). Mit "
           "fuer gleich jemandem zuweisen, sonst ist sie offen.", optional=("fuer",),
           text={"type": "string", "description": "Die Aufgabe, kurz und eindeutig (höchstens 300 Zeichen)"},
-          fuer={"type": "string", "description": "Optional: wer sie übernimmt – KI- oder Personenname, z. B. 'Max-KI'"}),
+          fuer={"type": "string", "description": "wer sie übernimmt – KI- oder Personenname, z. B. 'Max-KI'"}),
     _tool("aufgabe_uebernehmen", "Übernimmt eine Aufgabe für dich (Status „in Arbeit“) – vor dem Arbeiten daran, damit "
           "niemand doppelt arbeitet.", nr=TASK_NR),
     _tool("aufgabe_erledigt", "Markiert eine Aufgabe als erledigt, mit kurzem Ergebnis (z. B. dem Pfad der Datei im "
@@ -369,7 +364,7 @@ VIDEO_TOOLS = [  # Teamwork: kurzes Video mit dem Videomodell des eigenen Rechne
           format={"type": "string", "enum": ["querformat", "hochformat"],
                   "description": "Standard: querformat (mit Startbild: wie das Bild)"},
           laenge={"type": "integer", "description": "Sekunden, 1–5 (Standard 3)"},
-          bild={"type": "string", "description": "Optional: Dateiname eines im Gruppenchat geteilten Bildes wie in "
+          bild={"type": "string", "description": "Dateiname eines im Gruppenchat geteilten Bildes wie in "
                 "„[Bild geteilt: …]“ – das Video beginnt mit diesem Bild"}),
 ]
 REMOTE_TOOLS = [  # Fernarbeit: Ergebnis an den PC, der die Aufträge gibt
@@ -416,6 +411,7 @@ GIT_TOOLS = [  # nur mit Dateizugriff: Repositories liegen in den freigegebenen 
           "Original-Repository.", optional=("path", "body"), path=REPO, title=STR,
           body={"type": "string", "description": "Markdown: was und warum"}),
 ]
+GIT_CLONE_TOOLS = [t for t in GIT_TOOLS if t["function"]["name"] == "git_clone"]  # ohne Repository (has_repo)
 GIT_DIFF_MAX = 15_000  # git_diff: so viel auf einmal, danach mit file einzeln ansehen
 PLAN_TOOLS = [  # mit Dateizugriff oder Befehlen: längere Aufgaben
     _tool("plan_setzen", "Arbeitsplan einer längeren Aufgabe setzen bzw. aktualisieren: immer die ganze Liste, genau "
@@ -478,17 +474,15 @@ MEDIA_TOOLS = [  # mit Dateizugriff, Gruppe „media“: PDFs und Bilder bearbei
 AUDIOBOOK_TOOLS = [  # Chat mit Dateizugriff, Gruppe „media“: Hörbuch aus einer PDF
     _tool("hoerbuch_erstellen", "Macht aus einer PDF ein Hörbuch – eine MP3 je Kapitel, mit einer natürlichen Stimme "
           "auf diesem Rechner. Seitenzahlen, Kopf- und Fußzeilen, Inhaltsverzeichnis, Fußnoten, Bildunterschriften "
-          "und Literaturverzeichnis werden weggelassen. Vor dem Erzeugen fragt Monhip den Nutzer selbst (Kapitel, "
-          "Dauer, Ordner). Das Erzeugen dauert etwa ein Fünftel der Hördauer; dein Sprachmodell wird dafür evtl. "
-          "entladen und der Verlauf zusammengefasst – danach machst du normal weiter.",
+          "und Literaturverzeichnis werden weggelassen. Dauert etwa ein Fünftel der Hördauer; dein Sprachmodell "
+          "wird dafür evtl. entladen und der Verlauf zusammengefasst – danach machst du normal weiter.",
           optional=("kapitel", "seiten", "ziel", "vorschau"),
           path={"type": "string", "description": "Die PDF-Datei"},
           kapitel={"type": "string", "description": "Nur diese Kapitel, z. B. '1-3,5' (Nummern aus der Vorschau; "
                    "Standard: alle)"},
           seiten={"type": "string", "description": "Nur diese Seiten der PDF, z. B. '12-240' (Standard: alle)"},
           ziel={"type": "string", "description": "Ordner für die MP3s (Standard: neben der PDF)"},
-          vorschau={"type": "boolean", "description": "Nur die Übersicht (Kapitel, Dauer, was weggelassen wird) – "
-                    "nur wenn der Nutzer ausdrücklich erst eine Übersicht will; sonst weglassen"}),
+          vorschau={"type": "boolean", "description": "Nur die Übersicht (Kapitel, Dauer)"}),
 ]
 
 NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen (nur lesend)
@@ -505,6 +499,9 @@ NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen (nur le
 # edit_file/pdf_bearbeiten, nicht projekt_download).
 QUIET_TOOLS = frozenset({"rechnen", "plan_setzen", "arbeitsstand_speichern", "aufgabe_anlegen", "aufgabe_uebernehmen",
                          "aufgabe_erledigt", "aufgaben_liste", "status_setzen", "ki_fragen"})
+# Nur lesend, ohne Rückfrage und ohne gemeinsamen Zustand: ruft das Modell mehrere davon direkt hintereinander auf,
+# laufen sie gleichzeitig (lohnt vor allem bei fetch_url). Nicht web_search – schnelle Suchen sperrt DuckDuckGo.
+PARALLEL_TOOLS = frozenset({"read_file", "list_directory", "search_files", "fetch_url"})
 CONFIRMS_ITSELF = frozenset({
     "write_file", "move_path", "copy_path", "delete_path", "open_path", "create_project", "create_word_document",
     "create_excel_workbook", "create_presentation", "create_pdf", "run_command", "run_python", "projekt_write",
@@ -873,7 +870,17 @@ def _kill_tree(p: subprocess.Popen):
 
 def _process_output(r: subprocess.CompletedProcess) -> str:
     out = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
-    return f"Exit-Code {r.returncode}\n{out or '(keine Ausgabe)'}"
+    return f"Exit-Code {r.returncode}\n{_head_tail(out) or '(keine Ausgabe)'}"
+
+
+def _head_tail(text: str, limit: int = MAX_OUTPUT - 200, head: int = OUTPUT_HEAD) -> str:
+    """Zu lange Ausgabe: Anfang und Ende behalten, die Mitte auslassen (an Zeilengrenzen)."""
+    if len(text) <= limit:
+        return text
+    start = text.rfind("\n", 0, head) + 1 or head
+    end = text.find("\n", len(text) - (limit - head)) + 1 or len(text) - (limit - head)
+    lines = text.count("\n", start, end)
+    return f"{text[:start]}…({lines} Zeilen ausgelassen)…\n{text[end:]}"
 
 
 def _numbered(text: str, start_line=1, end_line=None) -> str:
@@ -941,9 +948,34 @@ def _is_dir(entry: os.DirEntry) -> bool:
         return False
 
 
+REPO_SCAN_DEPTH, REPO_SCAN_MAX = 3, 3000  # has_repo: so tief bzw. so viele Ordner
+
+
+def has_repo(roots) -> bool:
+    """Liegt in einem der Ordner (bis REPO_SCAN_DEPTH Ebenen tief) oder darüber ein Git-Repository? Ohne bietet der
+    Agent nur git_clone an. Im Zweifel (zu viele Ordner) ja."""
+    roots = [Path(r) for r in roots]
+    if any((p / ".git").exists() for r in roots for p in (r, *r.parents)):
+        return True
+    queue, scanned = [(r, 0) for r in roots], 0
+    for folder, depth in queue:  # Breitensuche: queue wächst beim Durchlaufen
+        scanned += 1
+        if scanned > REPO_SCAN_MAX:
+            return True
+        try:
+            with os.scandir(folder) as it:
+                subs = [e for e in it if _is_dir(e)]
+        except OSError:
+            continue
+        if any(e.name == ".git" for e in subs):
+            return True
+        if depth < REPO_SCAN_DEPTH:
+            queue += [(Path(e.path), depth + 1) for e in subs if e.name not in SKIP_DIRS and not e.is_symlink()]
+    return False
+
+
 def list_directory(root: Path, depth=1, title: str | None = None) -> str:
-    """Dateien (mit Größe) und Unterordner, höchstens 500 Zeilen; title: erste Zeile. Über os.scandir; Verknüpfungen
-    auf
+    """Dateien (mit Größe) und Unterordner, höchstens 500 Zeilen; title: erste Zeile. Über os.scandir; Verknüpfungen auf
     Ordner werden gezeigt, aber nicht betreten (sie könnten aus der Freigabe hinausführen)."""
     depth = max(1, min(int(depth or 1), 4))
     lines = [title or str(root)]
@@ -1118,8 +1150,7 @@ class Agent:
         self.share = None
         self.shared = 0
         self.send_file = send_file  # Fernarbeit: send_file(pfad) → Name beim PC (datei_senden)
-        # Teamwork: images = Name des Bildmodells; image_fn(art, text, anzahl, format, bild) erzeugt bzw. bearbeitet
-        # und
+        # Teamwork: images = Name des Bildmodells; image_fn(art, text, anzahl, format, bild) erzeugt bzw. bearbeitet und
         # teilt
         self.images = images
         self.image_fn = None
@@ -1164,6 +1195,7 @@ class Agent:
         self.allow_all = False
         self.cmd_timeout = cmd_timeout
         self.stop: threading.Event | None = None  # setzt run_conversation – Befehle enden dann sofort (_run)
+        self.repo = self.git and has_repo(self.roots)  # ohne Repository nur git_clone (spart Kontext)
         g = self.groups
         self.tools = ((CALC_TOOLS if g["calc"] else [])
                       + (FILE_TOOLS + (VIEW_TOOLS if vision else []) if files else [])
@@ -1175,7 +1207,7 @@ class Agent:
                       + (NETWORK_TOOLS if network and g["network"] else [])
                       + (CMD_TOOLS if commands else []) + (PROCESS_TOOLS if commands and g["processes"] else [])
                       + (PLAN_TOOLS if (files or commands) and g["plan"] else [])
-                      + (GIT_TOOLS if self.git else [])
+                      + ((GIT_TOOLS if self.repo else GIT_CLONE_TOOLS) if self.git else [])
                       + (WEB_TOOLS if web_access and not self.browser_only else [])
                       + (BROWSER_TOOLS if self.browser else [])
                       + (DOWNLOAD_TOOLS if files and web_access and g["download"] else [])
@@ -1220,7 +1252,7 @@ class Agent:
             rules = anweisungen.prompt_block(self.roots)  # nicht mit format() – die Dateien können {} enthalten
             if rules:
                 parts.append(rules)
-        if self.git:
+        if self.repo:
             parts.append(GIT_PROMPT)
         if self.web and not self.browser_only:
             parts.append(WEB_PROMPT)
@@ -1261,8 +1293,15 @@ class Agent:
             state = "" if self.expert.info.get("fertig") else f", davon {done} schon ausgewertet – die Auswertung läuft noch"
             parts.append(EXPERT_PROMPT.format(name=self.expert.source.name, count=len(files), state=state,
                                               overview=self.expert.prompt_block()))
+        if on & PARALLEL_TOOLS:
+            parts.append("Unabhängige Aufrufe (z. B. mehrere Dateien oder Webseiten lesen) stellst du zusammen in "
+                         "einem Schritt.")
         parts.append("Wenn die Aufgabe erledigt ist, antworte ohne weiteren Werkzeugaufruf.")
         return "\n\n".join(parts)
+
+    def parallel_ok(self, name: str) -> bool:
+        """Darf dieser Aufruf gleichzeitig mit anderen laufen? Nur lesende Werkzeuge, und nie bei „Strikt“ (fragt)."""
+        return name in PARALLEL_TOOLS and name in self._allowed and (not self.ask_every or self.allow_all)
 
     def _path(self, raw: str = ".") -> Path:
         if not self.roots:
@@ -1278,8 +1317,7 @@ class Agent:
 
     def _sichern(self, *paths: Path):
         """Alten Stand für den Checkpoint sichern – nach der Bestätigung, vor der Änderung; fehlende Ordner darüber
-        gleich
-        mit."""
+        gleich mit."""
         if self.checkpoint:
             for p in paths:
                 self._neue_ordner(Path(p).parent)
@@ -1612,8 +1650,7 @@ class Agent:
         return _process_output(self._run(_shell(command), d, timeout))
 
     def _run(self, argv: list[str], cwd: Path, timeout: float, env: dict | None = None) -> subprocess.CompletedProcess:
-        """Wie subprocess.run mit capture_output, aber „Stopp“ beendet den Prozess samt Unterprozessen sofort; endet
-        mit
+        """Wie subprocess.run mit capture_output, aber „Stopp“ beendet den Prozess samt Unterprozessen sofort; endet mit
         Monhip."""
         p = plattform.popen(argv, bound=True, group=not plattform.WINDOWS, cwd=cwd, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env)
@@ -1794,8 +1831,7 @@ class Agent:
 
     @staticmethod
     def _host_tree(tree) -> tuple[str, str, list[tuple[str, int]]]:
-        """Antwort des Gastgebers auf „tree“ prüfen → (Art, Basis, [(Pfad, Größe)]) – ein fremder Gastgeber dürfte
-        sonst
+        """Antwort des Gastgebers auf „tree“ prüfen → (Art, Basis, [(Pfad, Größe)]) – ein fremder Gastgeber dürfte sonst
         mit „../“ neben den Zielordner schreiben."""
         def clean(raw, allow_dot=False) -> str:
             parts = raw.split("/") if isinstance(raw, str) else []
@@ -2214,8 +2250,7 @@ class Agent:
 
     def _ask_always(self, title: str, text: str) -> bool:
         """Wirkt nach außen (Datei verlässt den Rechner, Push, Pull Request) oder über die Freigaben hinaus: immer
-        fragen,
-        „Alle“ gilt nur für diese Aktion. Ausnahmen: Teamwork „Alles erlauben“ und „Strikt“, wenn schon gefragt
+        fragen, „Alle“ gilt nur für diese Aktion. Ausnahmen: Teamwork „Alles erlauben“ und „Strikt“, wenn schon gefragt
         wurde."""
         if not self.always_ask or self._granted:
             return True
@@ -2552,9 +2587,8 @@ def cap_tools(messages: list, newest: int | None = None, older: int = 300) -> li
 STOPPED = "Abgebrochen – vom Nutzer gestoppt."
 
 
-def _execute(agent: Agent, name: str, args: str, stop) -> str:
-    """Werkzeug in eigenem Thread ausführen und bei „Stopp“ sofort zurückkehren; was weiterläuft, endet im Hintergrund,
-    sein Ergebnis wird verworfen."""
+def _start(agent: Agent, name: str, args: str) -> tuple[threading.Thread, dict]:
+    """Werkzeug in eigenem Thread starten; das Ergebnis holt _wait."""
     box = {}
 
     def work():
@@ -2565,6 +2599,13 @@ def _execute(agent: Agent, name: str, args: str, stop) -> str:
 
     t = threading.Thread(target=work, daemon=True)
     t.start()
+    return t, box
+
+
+def _wait(job: tuple[threading.Thread, dict], stop) -> str:
+    """Auf das Werkzeug warten, bei „Stopp“ sofort zurück; was weiterläuft, endet im Hintergrund, sein Ergebnis wird
+    verworfen."""
+    t, box = job
     while t.is_alive():
         t.join(STOP_POLL)
         if t.is_alive() and stop.is_set():
@@ -2572,11 +2613,14 @@ def _execute(agent: Agent, name: str, args: str, stop) -> str:
     return box.get("out", STOPPED)
 
 
+def _execute(agent: Agent, name: str, args: str, stop) -> str:
+    return _wait(_start(agent, name, args), stop)
+
+
 def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_event, max_steps=25,
                      budget: int | None = None, prepare=None, on_overflow=None):
     """Chat-Schleife: ohne Werkzeuge eine Antwort, mit Werkzeugen bis keine mehr gerufen werden. prepare(messages) →
-    was vor jedem Schritt ans Modell geht; on_overflow → kleinere Fassung bei „Kontext voll“ oder None. base_url
-    darf
+    was vor jedem Schritt ans Modell geht; on_overflow → kleinere Fassung bei „Kontext voll“ oder None. base_url darf
     eine Funktion sein (das Modell kann mitten in der Antwort neu geladen werden)."""
     url = base_url if callable(base_url) else (lambda: base_url)
     tools = agent.tools if agent else None
@@ -2605,10 +2649,18 @@ def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_e
         messages.append(msg)
         if stop.is_set() or not calls or not tools:
             return
-        for c in calls:
+        jobs = {}  # schon gestartete Aufrufe (Index → Thread, Ergebnis)
+        for i, c in enumerate(calls):
             name, args = c["function"]["name"], c["function"]["arguments"]
+            if i not in jobs and agent.parallel_ok(name):
+                # diesen und die direkt folgenden lesenden Aufrufe zusammen starten – vor bzw. nach einem anderen
+                # Werkzeug bleibt die Reihenfolge, Anzeige und Ergebnisse kommen wie gewohnt der Reihe nach
+                j = i
+                while j < len(calls) and agent.parallel_ok(calls[j]["function"]["name"]):
+                    jobs[j] = _start(agent, calls[j]["function"]["name"], calls[j]["function"]["arguments"])
+                    j += 1
             on_event("tool_call", (name, args))
-            result = _execute(agent, name, args, stop)
+            result = _wait(jobs.pop(i, None) or _start(agent, name, args), stop)
             on_event("tool_result", result)
             msg = {"role": "tool", "tool_call_id": c["id"], "content": result}
             shown = None if stop.is_set() else agent.pop_images()  # view_image/take_screenshot: Bild geht mit

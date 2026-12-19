@@ -117,8 +117,7 @@ def improve_prompt(base_url: str, text: str, timeout: float = 180, system: str =
 
 def fit_photo(src: tk.PhotoImage, box_w: int, box_h: int, master) -> tk.PhotoImage:
     """src so groß wie möglich in box_w × box_h – als Bruch zoom/subsample, den Tk in einem Durchgang rechnet; mit
-    ganzen
-    Faktoren spränge das Bild sichtbar."""
+    ganzen Faktoren spränge das Bild sichtbar."""
     sw, sh = max(1, src.width()), max(1, src.height())
     best, size = None, 0
     for d in range(1, 9):
@@ -981,8 +980,7 @@ class ImageMode:
 
     def _make_hq(self):
         """Gezeigtes Bild im Hintergrund sauber verkleinern und austauschen; bei einem Video die Einzelbilder in der
-        neuen
-        Größe laden."""
+        neuen Größe laden."""
         self._hq_after = None
         src, (w, h) = self._full_path, self._box()
         if self.shown and self.shown.get("video") and self._clip_want != (w, h):
@@ -1013,8 +1011,7 @@ class ImageMode:
 
     def _start_clip(self):
         """Einzelbilder des Videos in Größe der Fläche laden (Hintergrund) und in Schleife zeigen; eine laufende
-        Wiedergabe
-        macht an derselben Stelle weiter."""
+        Wiedergabe macht an derselben Stelle weiter."""
         item = self.shown
         path = self.gallery.video_path(item) if item else None
         if self._clip_stop:
@@ -1196,8 +1193,7 @@ class ImageMode:
         self.app.background(lambda: videos.last_frame(clip, target), done)
 
     def set_source(self, path: Path, name: str | None = None, mode: str | None = None, extend: dict | None = None):
-        """Vorlage übernehmen: als PNG (höchstens SOURCE_MAX) samt Vorschau in den Temp-Ordner, in den Unterbereich
-        mode
+        """Vorlage übernehmen: als PNG (höchstens SOURCE_MAX) samt Vorschau in den Temp-Ordner, in den Unterbereich mode
         wechseln (ohne Angabe wird „Bild erstellen“ zu „Bild bearbeiten“) und groß zeigen."""
         if self.busy:
             self._set_status(tr('Bitte warten, bis das Bild fertig ist – oder es mit „Stopp“ abbrechen.'))
@@ -1904,8 +1900,7 @@ class ImageMode:
 
     def _free_vram_upscale(self) -> bool | None:
         """Grafikspeicher fürs Hochskalieren (~1 GB): erst das eigene Bildmodell beenden, nur wenn nötig das
-        Sprachmodell
-        entladen. True = Bildmodell beenden, False = trotzdem so, None = abbrechen."""
+        Sprachmodell entladen. True = Bildmodell beenden, False = trotzdem so, None = abbrechen."""
         app, need = self.app, hochskalieren.NEED_MIB
         free = sdcpp.free_vram_mib()
         if free is None or free >= need:
@@ -2099,8 +2094,7 @@ class ImageMode:
         self.app.background(lambda: trellis.plan(variant), planned)
 
     def _free_vram_3d(self) -> bool:
-        """TRELLIS.2 braucht fast den ganzen Grafikspeicher: Sprachmodell entladen (nach Rückfrage), Bildmodell
-        beenden.
+        """TRELLIS.2 braucht fast den ganzen Grafikspeicher: Sprachmodell entladen (nach Rückfrage), Bildmodell beenden.
         False = abbrechen."""
         app = self.app
         if app.busy or app.room.ai_busy:
@@ -2164,8 +2158,7 @@ class ImageMode:
 
     def _run_text_3d(self, prompt: str, key: str, variant: str, begun: float):
         """3D-Modell aus einer Beschreibung: Bild als Vorlage erzeugen (kommt in die Galerie), Bildmodell beenden, dann
-        das
-        3D-Modell."""
+        das 3D-Modell."""
         if self.busy:
             return
         if not self._free_vram_3d():
@@ -2459,8 +2452,7 @@ class ImageMode:
 
     def needs_swap(self, key: str) -> bool:
         """Muss das Sprachmodell für das Bildmodell entladen werden? Ja, wenn der freie Grafikspeicher nicht reicht
-        (unbekannt:
-        ja)."""
+        (unbekannt: ja)."""
         chat = self.app.server
         if not (chat.is_running() and chat.model) or self.server.ready_for(key):
             return False
@@ -2470,8 +2462,7 @@ class ImageMode:
     def ai_image(self, prompt: str, size: tuple[int, int] | None, count: int, stop: threading.Event,
                  ref: Path | None = None, source: str | None = None, compress=None, phase=None) -> dict:
         """Bild für die KI erzeugen bzw. (mit ref) bearbeiten – blockiert (_ai_run). → {"items", "swapped",
-        "compressed",
-        "reload_error"}; Fehler als RuntimeError, Abbruch als sdcpp.Cancelled."""
+        "compressed", "reload_error"}; Fehler als RuntimeError, Abbruch als sdcpp.Cancelled."""
         key = self.model_key()
 
         def work(phase):
@@ -2536,8 +2527,8 @@ class ImageMode:
 
     def _ai_run(self, key: str, stop: threading.Event, compress, phase, work) -> dict:
         """Ablauf eines KI-Auftrags (Bild oder Video), blockiert. Reicht der Grafikspeicher nicht: Verlauf
-        zusammenfassen,
-        Sprachmodell entladen, rechnen, Modell entladen und das Sprachmodell wieder laden (auch nach Abbruch oder
+        zusammenfassen, Sprachmodell entladen, rechnen, Modell entladen und das Sprachmodell wieder laden (auch nach
+        Abbruch oder
         Fehler).
         phase meldet „unload“, „load“, „run“, „reload“."""
         phase = phase or (lambda _p: None)

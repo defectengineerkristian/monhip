@@ -123,8 +123,7 @@ def _discover_all() -> tuple[list, list]:
 
 def _merge_roles(msgs: list) -> list:
     """Aufeinanderfolgende Nachrichten gleicher Rolle zusammenlegen (manche Chat-Vorlagen verlangen abwechselnde
-    Rollen);
-    erst beim Senden, die Liste selbst bleibt unverändert."""
+    Rollen); erst beim Senden, die Liste selbst bleibt unverändert."""
     out = []
     for m in msgs:
         prev = out[-1] if out else None
@@ -205,8 +204,7 @@ def _tasks_text(tasks: list[dict], done: bool = False, limit: int = 30) -> str:
 
 
 class _RoomTools:
-    """Werkzeuge der eigenen KI für die Zusammenarbeit: Aufgabenliste, Teamstand, Rückfragen. chain = KIs, die auf
-    diese
+    """Werkzeuge der eigenen KI für die Zusammenarbeit: Aufgabenliste, Teamstand, Rückfragen. chain = KIs, die auf diese
     Antwort warten (gegen Rückfragen im Kreis)."""
 
     def __init__(self, mode: "RoomMode", chain: list[str]):
@@ -439,8 +437,7 @@ class RoomMode:
         self._tasks_items: list[dict] = []        # Zeilen im Aufgabenfenster → Aufgabe
         self._waiters: dict[str, dict] = {}       # Rückfrage (Nachrichten-ID) → {"event", "text", "target"}
         # Antwort der eigenen KI, die mit @KI endete → {"targets", "answers", "chain", "reply_to"}: sind alle Antworten
-        # da,
-        # macht sie weiter (_check_pending)
+        # da, macht sie weiter (_check_pending)
         self._pending: dict[str, dict] = {}
         self._render_count = RENDER_LAST          # so viele neueste Nachrichten zeichnet render_all
         # Seitenleiste scrollbar (kleines Fenster, hohe Skalierung); Scrollbalken nur bei Bedarf
@@ -497,8 +494,7 @@ class RoomMode:
 
     def _mine(self, m: dict) -> bool:
         """Nachricht von diesem Rechner? Nach einem Wiederbeitritt gibt es eine neue Teilnehmer-ID – daher zählen auch
-        Name
-        und KI-Name."""
+        Name und KI-Name."""
         if not self.client:
             return False
         if m.get("author") == self.client.member:
@@ -1681,8 +1677,7 @@ class RoomMode:
 
     def _answered(self, m: dict):
         """Fertige Antwort auf eine Rückfrage der eigenen KI? Dann bekommt ki_fragen sie. Endet die Antwort selbst mit
-        einer
-        Frage an eine weitere KI, ist sie nur ein Zwischenstand."""
+        einer Frage an eine weitere KI, ist sie nur ein Zwischenstand."""
         w = self._waiters.get(m.get("reply_to") or "")
         if w and m.get("done") and not m.get("ask") and m["kind"] == "ai" and m.get("name") == w["target"]:
             w["text"] = m.get("content") or m["text"]
@@ -1700,8 +1695,7 @@ class RoomMode:
 
     def render_all(self, keep: int | None = None):
         """Ansicht neu aufbauen – bei langen Räumen nur die neuesten `_render_count` Nachrichten, darüber „Ältere
-        Nachrichten
-        anzeigen“. keep: so viele sind neu – die bisher oberste bleibt oben stehen."""
+        Nachrichten anzeigen“. keep: so viele sind neu – die bisher oberste bleibt oben stehen."""
         v = self.view
         v.clear()
         self.slots, self.tools_shown, self.files_shown = {}, {}, {}
@@ -1865,8 +1859,7 @@ class RoomMode:
         replied = self.messages.get(m.get("reply_to") or "")
         if m["kind"] == "ai" and replied and replied.get("ask") and self._mine(replied):
             # Antwort auf eine Frage der eigenen KI: ki_fragen bekommt sie direkt; endete eine Antwort mit @KI, geht es
-            # weiter,
-            # sobald alle geantwortet haben
+            # weiter, sobald alle geantwortet haben
             self._got_answer(replied["id"], m)
             return
         names = room.mentions(m["text"])
@@ -1886,8 +1879,7 @@ class RoomMode:
         self._next_ai()
 
     def _wait_targets(self, text: str, chain: list[str]) -> set[str]:
-        """KIs, die eine Antwort der eigenen KI mit @Name bzw. @alle anspricht – ohne sie selbst, Offline-KIs und KIs
-        in
+        """KIs, die eine Antwort der eigenen KI mit @Name bzw. @alle anspricht – ohne sie selbst, Offline-KIs und KIs in
         chain (sonst warteten beide)."""
         names = room.mentions(text)
         skip = {n.lower() for n in chain} | {self.me.get("ai", "").lower()}
@@ -1950,8 +1942,7 @@ class RoomMode:
                              "finished": False, "parts": [""],  # parts: Antworttext je Schritt (für „Kopieren“)
                              "t0": time.monotonic()}            # Beginn (Benachrichtigung, App.notify_done)
         # chain: wer auf diese Antwort wartet; reply_to: worauf sie antwortet – bei einer Fortsetzung nach @KI beides
-        # von
-        # der ursprünglichen Antwort
+        # von der ursprünglichen Antwort
         chain = list(cont["chain"] if cont else (trigger.get("ask") or {}).get("chain") or [])
         reply_to = cont["reply_to"] if cont else trigger["id"]
         agent = self._agent(trigger, chain)
@@ -2052,8 +2043,7 @@ class RoomMode:
 
     def _with_state(self, history: list[dict]) -> list[dict]:
         """Stand im Raum vor die neueste Nachricht setzen (nur für diese Anfrage) – so liest llama.cpp nach einer
-        Änderung
-        nur das Ende neu. Die Zahl der Nachrichten bleibt gleich."""
+        Änderung nur das Ende neu. Die Zahl der Nachrichten bleibt gleich."""
         if history and history[-1].get("role") == "user" and isinstance(history[-1].get("content"), str):
             last = history[-1]
             history = history[:-1] + [dict(last, content=self._state_text() + "\n\n" + last["content"])]
@@ -2061,8 +2051,7 @@ class RoomMode:
 
     def _context(self, trigger_id: str | None, auto: bool) -> list[dict]:
         """Gruppenchat → Nachrichten für das eigene Modell: eigene KI = assistant, andere = user; „_ids“ = Nachricht im
-        Raum.
-        Mit Zusammenfassen ab der neuesten Zusammenfassung (bis HISTORY_CTX Kontextlängen), sonst die letzten
+        Raum. Mit Zusammenfassen ab der neuesten Zusammenfassung (bis HISTORY_CTX Kontextlängen), sonst die letzten
         CONTEXT_MESSAGES bis ~55 % des Kontexts. trigger_id None = alles."""
         summary = self.summaries[-1] if auto and self.summaries else None
         if summary and summary["upto"] not in self.messages:  # Verlauf beim Gastgeber neu – passt nicht mehr
@@ -2189,8 +2178,7 @@ class RoomMode:
 
         def make_image(kind: str, text: str, count: int, fmt: str | None, name: str | None) -> str:
             """bild_erzeugen/bild_bearbeiten: ggf. zusammenfassen und Sprachmodell entladen, Bild rechnen, Modell neu
-            laden,
-            Ergebnis teilen."""
+            laden, Ergebnis teilen."""
             done = threading.Event()
             image_jobs.append(done)
             try:
@@ -2346,8 +2334,7 @@ class RoomMode:
             cur["patcher"].add(tr('\n\n*[gestoppt]*'))
             cur["text"] = ""
         # Spricht die Antwort andere KIs mit @Name an, wartet die eigene KI auf sie und macht dann weiter – vor dem
-        # Abschluss
-        # eintragen, die Antworten können schnell kommen
+        # Abschluss eintragen, die Antworten können schnell kommen
         targets = self._wait_targets(cur["text"], list(chain)) if cur["text"] else set()
         if targets:
             self._pending[cur["mid"]] = {"targets": targets, "answers": {}, "chain": list(chain), "reply_to": reply_to}

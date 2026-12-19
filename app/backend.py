@@ -214,8 +214,7 @@ def fit_margin(mmproj: Path | None) -> int:
 
 class ManagedServer:
     """Gemeinsam für llama-server und sd-server: ein Programm im Hintergrund, das ein Modell geladen hält. _spawn
-    startet
-    es, _watch bindet es an Monhip und leitet die Ausgabe ins Server-Log, stop beendet es."""
+    startet es, _watch bindet es an Monhip und leitet die Ausgabe ins Server-Log, stop beendet es."""
 
     def __init__(self, log_cb):
         self.proc: subprocess.Popen | None = None
@@ -234,8 +233,7 @@ class ManagedServer:
 
     def _spawn(self, args: list[str], exe, env: dict | None = None, adjust=None) -> subprocess.Popen:
         """Startet exe mit args; env = zusätzliche Variablen, adjust(umgebung) passt sie zuletzt an. Monhips eigene
-        Umgebung
-        bleibt unverändert."""
+        Umgebung bleibt unverändert."""
         environ = os.environ.copy()
         exe_dir = str(Path(exe).parent)
         environ["PATH"] = os.pathsep.join([exe_dir, environ.get("PATH", "")])
@@ -287,8 +285,7 @@ class LlamaServer(ManagedServer):
         self.last: dict | None = None  # womit zuletzt gestartet wurde – restart() lädt genauso wieder
         self.slot_dir: Path | None = None  # --slot-save-path: Rechenstand langer Chats speichern (rechenstand.py)
         # Statt eines eigenen llama-server das Modell einer Rechenstation (rechenstation_netz.Relay): wirkt wie ein
-        # lokaler
-        # Server, belegt hier aber keinen Grafikspeicher
+        # lokaler Server, belegt hier aber keinen Grafikspeicher
         self.remote = None
 
     def _forget(self):
@@ -417,8 +414,7 @@ class LlamaServer(ManagedServer):
 # ---------------------------------------------------------------- Chat-API
 
 def _api_messages(messages: list) -> list:
-    """Schlüssel mit "_" bleiben lokal; "_image_files" werden image_url-Teile (bei Nutzern vor, bei
-    Werkzeug-Ergebnissen
+    """Schlüssel mit "_" bleiben lokal; "_image_files" werden image_url-Teile (bei Nutzern vor, bei Werkzeug-Ergebnissen
     nach dem Text)."""
     out = []
     for m in messages:
@@ -550,6 +546,9 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
     payload = {"messages": _api_messages(messages), "stream": True, **params}
     if tools:
         payload["tools"] = tools
+        # mehrere Werkzeugaufrufe je Antwort (llama.cpp erlaubt sonst nur einen) – spart ganze Runden; kann die
+        # Chat-Vorlage des Modells das nicht, schaltet llama.cpp es selbst ab
+        payload.setdefault("parallel_tool_calls", True)
     url = urllib.parse.urlsplit(base_url)
     conn = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=900)
 
@@ -619,7 +618,10 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
         conn.close()
     for kind, text in splitter.flush():
         emit(kind, text)
-    return "".join(content), [calls[i] for i in sorted(calls)], "".join(reasoning)
+    out = [calls[i] for i in sorted(calls)]
+    for c in out:  # ohne Kennung ließen sich mehrere Ergebnisse nicht zuordnen
+        c["id"] = c["id"] or "call_" + secrets.token_hex(6)
+    return "".join(content), out, "".join(reasoning)
 
 
 def _used_tokens(usage, timings: dict) -> int | None:

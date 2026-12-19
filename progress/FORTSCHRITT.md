@@ -15,6 +15,12 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.0.5
+- 20.12.2026: Der Agent ruft unabhängige Werkzeuge in einem Schritt auf und liest mehrere Dateien bzw. Webseiten
+  gleichzeitig – das spart ganze Runden.
+- 20.12.2026: Bei langen Befehlsausgaben sieht der Agent Anfang und Ende (dort stehen die Fehler). Git-Werkzeuge
+  kommen nur mit, wenn ein Repository freigegeben ist, und die Beschreibungen sind kürzer – das spart Kontext.
+
 ## v0.0.5
 - 20.12.2026: Unter Einstellungen → Darstellung gibt es das optionale Design „AI-Native (experimentell)“ mit
   Antwortkarten, kompakter Eingabe und Tippanzeige. Animationen lassen sich reduzieren.

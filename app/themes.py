@@ -555,8 +555,7 @@ class ThemeManager:
 
     def _round(self, element: str, r: float, under: str, looks: list, padding=1, mid: int = 64, wide: int = 512):
         """Abgerundetes, mitwachsendes Bildelement. under = Farbe hinter den Ecken; looks = [(zustand, füllung, rand),
-        …],
-        der erste passende Zustand gewinnt, der letzte (None) ist normal. Breite Mitte (wide): weniger Kacheln."""
+        …], der erste passende Zustand gewinnt, der letzte (None) ist normal. Breite Mitte (wide): weniger Kacheln."""
         r = max(2, round(r * self.scale))
         bw = max(1, round(self.scale))
         imgs = [(state, self._image(f"{element}:{i}", _rounded_png(r, mid, fill, border, under, bw, wide=wide)))

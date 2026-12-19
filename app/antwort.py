@@ -31,8 +31,7 @@ class AntwortMixin:
     """Teil von monhip.App – self ist die App."""
 
     def _api_message(self, m: dict) -> dict:
-        """Nachricht mit gespeicherten Bildern für den Server vorbereiten (`_image_files`); ohne Bildverständnis nur
-        ein
+        """Nachricht mit gespeicherten Bildern für den Server vorbereiten (`_image_files`); ohne Bildverständnis nur ein
         Hinweis. Nutzernachrichten bekommen ihre feste Uhrzeit (`_time`)."""
         if m.get("role") == "user" and m.get("_time"):
             try:
@@ -234,8 +233,7 @@ class AntwortMixin:
 
     def _launch_turn(self, params: dict, agent: Agent | None):
         """Lässt das Modell auf den Verlauf antworten (Hintergrund-Thread, Ergebnis als „done“); context.Window fasst
-        bei
-        knappem Kontext vorher bzw. mittendrin zusammen."""
+        bei knappem Kontext vorher bzw. mittendrin zusammen."""
         self.turn = {"step": 0, "think": None, "thinks": [], "tool": None, "tps": None, "t0": time.monotonic(),
                      "agent": agent}  # alter Stand der Dateien („Rückgängig“ unter der Antwort)
         self._start_live_tts()

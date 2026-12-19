@@ -116,8 +116,7 @@ class ProjectFolder:
 
     def run(self, op: str, args: dict, member: str, who: str, host: bool) -> dict:
         """Aktion eines Teilnehmers (who = Name seiner KI) → {"text": …}; Fehler als ProjectError. Dazu „put“
-        (hochladen),
-        „file“ (herunterladen, nur beim Gastgeber) und „tree“ (Dateien eines Ordners)."""
+        (hochladen), „file“ (herunterladen, nur beim Gastgeber) und „tree“ (Dateien eines Ordners)."""
         fn = {"list": self._list, "read": self._read, "search": self._search, "write": self._write,
               "edit": self._edit, "mkdir": self._mkdir, "delete": self._delete, "put": self._put,
               "file": self._file, "tree": self._tree}.get(op)

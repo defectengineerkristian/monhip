@@ -96,8 +96,7 @@ VIDEO_MODELS = {  # das erste ist der Standard (DEFAULT_VIDEO_MODEL)
         "fps": 24, "frame_step": 4, "max_frames": 121,
         "compute_mib": 8000,  # Rechnen eines Videos – deutlich mehr als bei einem Bild
         # Gewichte im Arbeitsspeicher, auf der Grafikkarte nur solange nötig – sonst blockierte das Textverständnis (~6
-        # GB)
-        # beim Zusammensetzen (VAE)
+        # GB) beim Zusammensetzen (VAE)
         "server_args": ["--offload-to-cpu"],
         "sizes": {"landscape": (1280, 704), "portrait": (704, 1280)},
         "license": tr('Apache 2.0 – die Videos dürfen auch kommerziell genutzt werden.'),

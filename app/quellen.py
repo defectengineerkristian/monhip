@@ -132,8 +132,7 @@ class SourcePanel:
         self.app = app
         s = app.ui_scale
         # Außen schneidet nur ab, innen liegt der Inhalt in voller Breite – beim Gleiten bewegt sich nur die Kante,
-        # nichts
-        # wird neu umbrochen
+        # nichts wird neu umbrochen
         self._width = round(WIDTH * s)
         self.outer = ttk.Frame(app.root, style="Sidebar.TFrame", width=self._width)
         self.outer.pack_propagate(False)

@@ -292,8 +292,7 @@ class RoomServer:
         # Server
         self.host_token = secrets.token_hex(16)
         # Anklopfen: eigene Schlüssel zugelassener Teilnehmer (gespeichert) und offene Anfragen; on_knock meldet eine
-        # neue
-        # (aus einem Server-Thread)
+        # neue (aus einem Server-Thread)
         self.guests: dict[str, dict] = {}
         self.knocks: dict[str, dict] = {}
         self.on_knock = None
@@ -639,8 +638,7 @@ class RoomServer:
 
     def decide(self, kid: str, allow: bool) -> bool:
         """Entscheidung des Gastgebers (nur aus seiner Oberfläche); zugelassen gilt der Schlüssel ab jetzt. → False,
-        wenn
-        die Anfrage nicht mehr offen ist."""
+        wenn die Anfrage nicht mehr offen ist."""
         with self.cond:
             k = self.knocks.get(kid)
             if not k or k["status"] != "wartet":
@@ -687,8 +685,7 @@ class RoomServer:
 
     def _check_replay(self, rid: str, ts: int):
         """Jede Anfrage-ID gilt nur einmal (gegen wiederholte mitgeschnittene Anfragen); ältere Monhip-Versionen
-        schicken
-        keine."""
+        schicken keine."""
         if not rid:
             return
         if len(rid) > 64:
@@ -810,8 +807,7 @@ class RoomServer:
 
     def _clean_files(self, files) -> list[dict]:
         """Datei-Angaben einer Nachricht (höchstens 10): Name und Größe vom Gastgeber, unbekannte IDs fallen weg (nur
-        unter
-        cond)."""
+        unter cond)."""
         out = []
         for f in (files if isinstance(files, list) else [])[:10]:
             if not isinstance(f, dict):

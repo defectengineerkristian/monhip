@@ -851,8 +851,7 @@ class _Reporter:
 
 class RemoteWorker:
     """Fernarbeit auf diesem Gerät: holt Aufträge der Rechenstation ab (hier ist nichts von außen erreichbar) und lässt
-    sie von der KI mit den Werkzeugen dieses Rechners und dem Modell der Rechenstation erledigen. Änderungen,
-    Befehle
+    sie von der KI mit den Werkzeugen dieses Rechners und dem Modell der Rechenstation erledigen. Änderungen, Befehle
     und Dateien nach außen bestätigt immer jemand am PC."""
 
     def __init__(self, owner: Rechenstation, sid: str):

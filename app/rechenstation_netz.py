@@ -145,8 +145,7 @@ def _error_text(raw: bytes) -> str:
 
 def _hard_close(sock):
     """Verbindung sofort trennen – auch ein wartendes recv in einem anderen Thread kehrt zurück (unter Windows erst
-    durch
-    Schließen)."""
+    durch Schließen)."""
     if sock is None:
         return
     try:
@@ -963,8 +962,7 @@ class Relay:
     @staticmethod
     def _stream(h, resp, mac):
         """Strom (SSE) weiterreichen: ganze Zeilen sofort, „data: [DONE]“ erst, wenn die Signatur der ganzen Antwort
-        stimmt;
-        sonst ein Fehler im Strom, an dem Monhip abbricht."""
+        stimmt; sonst ein Fehler im Strom, an dem Monhip abbricht."""
         def chunk(data: bytes):
             if data:
                 h.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))

@@ -739,8 +739,7 @@ class Library:
 
     def search(self, query: str, file: str = "", limit: int = 8) -> str:
         """Volltextsuche. Formulierungen mit | werden einzeln gesucht und abwechselnd gezeigt – je erst Stellen mit
-        allen
-        Wörtern, dann mit einzelnen. Füllwörter zählen nicht."""
+        allen Wörtern, dann mit einzelnen. Füllwörter zählen nicht."""
         phrases = [search_words(p) for p in str(query or "").split("|")]
         phrases = [p for p in phrases if p]
         if not phrases:

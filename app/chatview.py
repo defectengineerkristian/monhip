@@ -91,8 +91,7 @@ class ChatView:
         self.gen = 0  # erhöht sich bei clear() – spätere Rückmeldungen erkennen alte Ansichten
         self.md: dict | None = None  # Zustand der gerade gestreamten Markdown-Antwort
         # Angefangene Zeile beim Streamen: _md_line schreibt in _rec, _show_partial ändert nur ab dem ersten anderen
-        # Stück.
-        # incremental=False: ganze Zeile neu (Vergleich in den Tests)
+        # Stück. incremental=False: ganze Zeile neu (Vergleich in den Tests)
         self._rec: list | None = None
         self.incremental = True
         self.is_placeholder = False
@@ -116,8 +115,7 @@ class ChatView:
         self._live: set[int] = set()
         self._pending = False
         # Einfügeposition: das Ende, in einem Slot (eigener Platz einer Nachricht, z. B. mehrere KIs im Gruppenchat)
-        # dessen
-        # Marke
+        # dessen Marke
         self._at = "end-1c"
         self._pend_tag = "pending"
         self._pendings: set[str] = set()
@@ -386,8 +384,7 @@ class ChatView:
 
     def fixed_column(self):
         """Textfeld mit fester Breite mittig in seinen Rahmen setzen statt über die ganze Breite – beim Ziehen am
-        Fensterrand
-        wird es nur verschoben, statt alles neu umzubrechen."""
+        Fensterrand wird es nur verschoben, statt alles neu umzubrechen."""
         self._padx = self._s(24)
         self.t.configure(padx=self._padx)  # einmal beim Aufbau – danach nie wieder configure (vermisst alles neu)
         frame = self.t.master
@@ -402,10 +399,8 @@ class ChatView:
             self._place_column()
 
     def _place_column(self, e=None):
-        """Spalte mittig setzen. Jede Größenänderung lässt Tk den sichtbaren Verlauf neu setzen – beim Ziehen bleibt
-        die
-        Größe deshalb (verschoben, unten bündig solange _stick, vom Rahmen abgeschnitten); die neue kommt, sobald
-        das
+        """Spalte mittig setzen. Jede Größenänderung lässt Tk den sichtbaren Verlauf neu setzen – beim Ziehen bleibt die
+        Größe deshalb (verschoben, unten bündig solange _stick, vom Rahmen abgeschnitten); die neue kommt, sobald das
         Ziehen COLUMN_SETTLE_MS innehält. Ein einzelner Sprung (Maximieren) gilt sofort."""
         if not self.active:
             return
@@ -549,8 +544,7 @@ class ChatView:
     # ---------------------------------------------------------------- Kopieren / Bearbeiten eigener Nachrichten
 
     def _user_actions(self, bubble: tk.Canvas, text: str, actions: dict, hover: list, base: str = "uact"):
-        """Zeile „Kopieren   Bearbeiten“ unter der Blase – unsichtbar, bis die Maus über der Nachricht ist. base
-        "oact":
+        """Zeile „Kopieren Bearbeiten“ unter der Blase – unsichtbar, bis die Maus über der Nachricht ist. base "oact":
         linksbündig (Gruppenchat)."""
         cur, count = actions.get("versions") or (0, 1)
         n = self._new("umsg", text=text, canvas=bubble, on_edit=actions.get("on_edit"), shown=False, cur=cur,
@@ -1023,9 +1017,8 @@ class ChatView:
 
     def _show_partial(self, pieces: list[tuple[str, tuple]]):
         """Angefangene Zeile zeigen: gleiche Stücke am Anfang und Ende bleiben, nur dazwischen wird ersetzt. Der
-        Zeilenumbruch bleibt stehen – sonst vermäße Tk die lange Zeile jedes Mal neu. Passt die Buchführung nicht,
-        wird die
-        Zeile ganz neu gesetzt."""
+        Zeilenumbruch bleibt stehen – sonst vermäße Tk die lange Zeile jedes Mal neu. Passt die Buchführung nicht, wird
+        die Zeile ganz neu gesetzt."""
         md = self.md
         old = md.get("shown") or []
         lengths = [self._tk_len(text) for text, _ in old]
@@ -1326,8 +1319,7 @@ class ChatView:
 
     def slot_new(self) -> str:
         """Reserviert am Ende einen Platz für eine Nachricht; mit `with view.slot(id):` schreiben alle Methoden dorthin
-        –
-        so können mehrere KIs gleichzeitig antworten."""
+        – so können mehrere KIs gleichzeitig antworten."""
         self._ensure()
         self.md_finish()
         self._n += 1

@@ -284,8 +284,7 @@ class ModeSwitch(tk.Canvas):
 
     def _text_y(self, h: float) -> float:
         """Senkrechte Mitte der Beschriftungen: mittig steht die Höhe der Großbuchstaben (~0,7 der Schriftgröße), nicht
-        die
-        ganze Zeilenhöhe samt Unterlängen."""
+        die ganze Zeilenhöhe samt Unterlängen."""
         m = self.font.metrics()
         size = self.font.actual("size")
         em = -size if size < 0 else self.winfo_fpixels(f"{size}p")  # negativ = Pixel, sonst Punkte
@@ -376,8 +375,7 @@ def _round_window(win: tk.Misc, border: str):
 
 class PopupMenu:
     """Kontextmenü im Design (Aufrufe wie tk.Menu). Das native Menü hat unter Windows immer einen hellen Rahmen – in
-    eigenen Designs daher ein randloses Fenster, in „Windows-Standard“ das native Menü. tk_popup wartet, bis es zu
-    ist;
+    eigenen Designs daher ein randloses Fenster, in „Windows-Standard“ das native Menü. tk_popup wartet, bis es zu ist;
     der Befehl läuft danach."""
 
     def __init__(self, master: tk.Misc, scale: float = 1.0):

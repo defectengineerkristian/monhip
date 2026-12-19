@@ -1291,9 +1291,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return [first] + self.history[index + 1:]
 
     def switch_version(self, index: int, k: int):
-        """Zu einer anderen Fassung einer bearbeiteten Nachricht wechseln, samt Antworten danach. `_variants` =
-        Verläufe ab
-        hier; an der Stelle `_variant` steht None (diese Fassung steht im Verlauf)."""
+        """Zu einer anderen Fassung einer bearbeiteten Nachricht wechseln, samt Antworten danach. `_variants` = Verläufe
+        ab hier; an der Stelle `_variant` steht None (diese Fassung steht im Verlauf)."""
         if self.busy:
             dialogs.showinfo("Monhip", tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
             return
@@ -1311,8 +1310,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     def edit_message(self, index: int, new_text: str) -> bool:
         """Eigene Nachricht ändern: die bisherige Fassung bleibt als Version (‹ 1/2 ›), das Modell antwortet auf die
-        neue.
-        False = nicht möglich."""
+        neue. False = nicht möglich."""
         if self.busy:
             dialogs.showinfo("Monhip", tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
             return False

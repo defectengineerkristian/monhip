@@ -253,8 +253,7 @@ def install(p: dict, progress, cancel):
 
 
 def ffmpeg_download() -> tuple[tuple, Path]:
-    """Neuestes ffmpeg (LGPL) von GitHub (Netzwerk, im Thread) → ((name, url, größe, sha), Zielordner). Auch für
-    Videos;
+    """Neuestes ffmpeg (LGPL) von GitHub (Netzwerk, im Thread) → ((name, url, größe, sha), Zielordner). Auch für Videos;
     für macOS gibt es dort keine Pakete."""
     if plattform.MAC:
         raise RuntimeError(tr('ffmpeg fehlt – unter macOS bitte mit Homebrew installieren: brew install ffmpeg'))

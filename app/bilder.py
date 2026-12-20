@@ -315,7 +315,7 @@ class ImageMode:
         self.page = page
 
         # ---- Kopfzeile wie im Chat: Titel links, Bildmodell rechts, darunter der Stand
-        top = ttk.Frame(page, style="Top.TFrame", padding=(18, 10, 14, 8))
+        top = ttk.Frame(page, style="Top.TFrame", padding=(24, 16, 20, 10))
         top.pack(side=tk.TOP, fill=tk.X)
         self.title_var = tk.StringVar()
         ttk.Label(top, textvariable=self.title_var, style="Title.TLabel", width=1).grid(
@@ -326,8 +326,8 @@ class ImageMode:
         self.pick.grid(row=0, column=2, sticky="e")
         self.pick.bind("<<ComboboxSelected>>", self._on_pick)
         theme.register_combo(self.pick)
-        self.load_btn = ttk.Button(top, text=tr('Modell laden'), style="Accent.TButton", command=self.load,
-                                   **icons.opts("play", "accent_fg"))
+        self.load_btn = ttk.Button(top, text=tr('Modell laden'), style="Load.TButton", command=self.load,
+                                   **icons.opts("play", "accent"))
         self.load_btn.grid(row=0, column=3, padx=(6, 0))
         ttk.Button(top, text=tr('Einrichten'), command=lambda: self.app.open_settings("images"),
                    **icons.opts("settings")).grid(row=0, column=5, padx=(10, 0))
@@ -664,8 +664,7 @@ class ImageMode:
 
     def refresh_theme(self):
         pal = self.app.theme.pal
-        self.bg = pal["bg"] if pal else self.app.root.cget("background")
-        self.muted = pal["muted"] if pal else "#666666"
+        self.bg, self.muted = pal["bg"], pal["muted"]
         self.canvas.configure(background=self.bg)
         row = round(THUMB * self.s) + round(12 * self.s)
         style = self.app.theme.style

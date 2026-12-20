@@ -178,7 +178,8 @@ class ModeSwitch(tk.Canvas):
 
     def __init__(self, master, items: list[tuple[str, str]], command, scale: float = 1.0):
         self.s = scale
-        super().__init__(master, height=round(30 * scale), highlightthickness=0, borderwidth=0, cursor="hand2")
+        super().__init__(master, height=round(37 * scale), highlightthickness=1, borderwidth=0, cursor="hand2",
+                         takefocus=True)
         self.items, self.command = items, command
         self.value: str | None = None
         self.hover: str | None = None
@@ -374,15 +375,13 @@ def _round_window(win: tk.Misc, border: str):
 
 
 class PopupMenu:
-    """Kontextmenü im Design (Aufrufe wie tk.Menu). Das native Menü hat unter Windows immer einen hellen Rahmen – in
-    eigenen Designs daher ein randloses Fenster, in „Windows-Standard“ das native Menü. tk_popup wartet, bis es zu ist;
-    der Befehl läuft danach."""
+    """Kontextmenü im Design (Aufrufe wie tk.Menu). Das native Menü hat unter Windows immer einen hellen Rahmen – daher
+    ein randloses Fenster. tk_popup wartet, bis es zu ist; der Befehl läuft danach."""
 
     def __init__(self, master: tk.Misc, scale: float = 1.0):
         self.master, self.s = master, scale
         self.items: list[list] = []        # [Text, Befehl, Zustand]
         self.pal: dict | None = None
-        self.native = tk.Menu(master, tearoff=0)
         self.win: tk.Toplevel | None = None
         self._labels: list[tk.Label] = []
         self._active: int | None = None
@@ -394,11 +393,9 @@ class PopupMenu:
 
     def add_command(self, label: str, command):
         self.items.append([label, command, tk.NORMAL])
-        self.native.add_command(label=label, command=command)
 
     def entryconfigure(self, index: int, state: str):
         self.items[index][2] = state
-        self.native.entryconfigure(index, state=state)
 
     def grab_release(self):
         """Nichts zu tun: das eigene Fenster gibt den Griff beim Schließen frei."""
@@ -406,17 +403,11 @@ class PopupMenu:
     def winfo_exists(self) -> bool:
         return bool(self.master.winfo_exists())
 
-    def set_palette(self, pal: dict | None):
-        """Aus ThemeManager.register_menu und bei jedem Designwechsel; None = Windows-Standard."""
+    def set_palette(self, pal: dict):
+        """Aus ThemeManager.register_menu und bei jedem Designwechsel."""
         self.pal = pal
 
     def tk_popup(self, x: int, y: int):
-        if not self.pal:
-            try:
-                self.native.tk_popup(x, y)
-            finally:
-                self.native.grab_release()
-            return
         self.close()
         win = self._build()
         self._place(win, x, y)

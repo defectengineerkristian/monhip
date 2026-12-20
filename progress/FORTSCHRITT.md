@@ -15,6 +15,12 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## v0.0.7
+- 20.12.2026: Zwei Designs in Grau/Orange: „Night“ (bisher „Dunkel“) und das neue, helle „Day“ mit gedämpftem Grau
+  statt Weiß. „Windows-Standard“ und „AI-Native“ entfallen; wer sie nutzte, bekommt „Day“. Der Installer passt dazu.
+- 20.12.2026: Neue Chatansicht: Antworten stehen auf Karten mit Knöpfen darunter, die Eingabe ist ein großes Feld mit
+  rundem Senden-Knopf, und die Linien sind ruhiger.
+
 ## v0.0.6
 - 20.12.2026: Neue Programmier-Helfer: Tests laufen mit kurzer Auswertung (nur Fehlschläge mit Codestelle), jedes
   Python-Projekt bekommt auf Wunsch eine eigene Umgebung, und selbst gestartete Webserver lassen sich prüfen.

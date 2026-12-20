@@ -111,16 +111,14 @@ p{{color:{muted};font-size:14px;line-height:1.55;margin-top:22px}}
 <p>{hint}</p></main></body></html>"""
 
 
-def start_page(colors: dict | None) -> str:
-    """Startseite im Design von Monhip (colors: Palette aus themes.THEMES, None = hell wie das System)."""
-    c = colors or {"bg": "#ffffff", "fg": "#1b1b1b", "muted": "#5f5f5f", "border": "#c8c8c8", "surface": "#ffffff",
-                   "accent": "#0b63c5", "accent_fg": "#ffffff"}
+def start_page(colors: dict) -> str:
+    """Startseite im Design von Monhip (colors: Palette aus themes.THEMES)."""
     esc = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")  # noqa: E731
     return START_HTML.format(
         title=esc(tr('Browser')), placeholder=esc(tr('Suchen oder Adresse eingeben')), go=esc(tr('Los')),
         hint=esc(tr('Das Modell kann hier Seiten öffnen, lesen und bedienen – frag im Chat zum Beispiel „Googel nach …“ '
                     'oder „Öffne …“. Anmeldungen und Captchas erledigst du selbst, danach oben „Fertig – weiter“.')),
-        **{k: c[k] for k in ("bg", "fg", "muted", "border", "surface", "accent", "accent_fg")})
+        **{k: colors[k] for k in ("bg", "fg", "muted", "border", "surface", "accent", "accent_fg")})
 
 
 # ---------------------------------------------------------------- Seite fürs Modell

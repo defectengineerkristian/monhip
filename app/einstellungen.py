@@ -650,9 +650,7 @@ class EinstellungenMixin:
 
     def _settings_width(self) -> int:
         """Breite des Einstellungsfensters: Reiterzeile ungekürzt plus Rand; braucht eine Seite mehr, bekommen alle
-        Reiter gleich viel mehr Innenabstand. „Windows-Standard“: Reiter stehen links, nur der Inhalt bekommt Platz.
-        Gemessen an
-        unsichtbaren Notizbüchern, je Design neu."""
+        Reiter gleich viel mehr Innenabstand. Gemessen an unsichtbaren Notizbüchern, je Design neu."""
         if not self._tabrow or self._tabrow[0] != self.theme.key:
             s = self.theme.style
             full, empty = ttk.Notebook(self.settings_win), ttk.Notebook(self.settings_win)
@@ -666,20 +664,19 @@ class EinstellungenMixin:
             content = max(t.winfo_reqwidth() for t in self.settings_tabs.values()) + empty.winfo_reqwidth()
             full.destroy()
             empty.destroy()
-            if self._pixels(s.lookup("TNotebook.Tab", "padding")):  # Reiter mit eigenem Innenabstand (nicht nativ)
-                n = len(self.settings_nb.tabs())
-                extra = max(0, -(-(content - row) // (2 * n)))  # je Reiter links und rechts so viel mehr
+            n = len(self.settings_nb.tabs())
+            extra = max(0, -(-(content - row) // (2 * n)))  # je Reiter links und rechts so viel mehr
 
-                def wider(pad):  # 1 bis 4 Werte wie bei jedem ttk-Rand → links oben rechts unten
-                    v = self._pixels(pad)
-                    left, top = v[0], v[1] if len(v) > 1 else v[0]
-                    right, bottom = v[2] if len(v) > 2 else left, v[3] if len(v) > 3 else top
-                    return (left + extra, top, right + extra, bottom)
+            def wider(pad):  # 1 bis 4 Werte wie bei jedem ttk-Rand → links oben rechts unten
+                v = self._pixels(pad)
+                left, top = v[0], v[1] if len(v) > 1 else v[0]
+                right, bottom = v[2] if len(v) > 2 else left, v[3] if len(v) > 3 else top
+                return (left + extra, top, right + extra, bottom)
 
-                s.configure("Settings.TNotebook.Tab", padding=wider(s.lookup("TNotebook.Tab", "padding")))
-                s.map("Settings.TNotebook.Tab", padding=[(*m[:-1], wider(m[-1]))
-                                                         for m in s.map("TNotebook.Tab", "padding")])
-                row += 2 * n * extra
+            s.configure("Settings.TNotebook.Tab", padding=wider(s.lookup("TNotebook.Tab", "padding")))
+            s.map("Settings.TNotebook.Tab", padding=[(*m[:-1], wider(m[-1]))
+                                                     for m in s.map("TNotebook.Tab", "padding")])
+            row += 2 * n * extra
             self._tabrow = (self.theme.key, max(row, content))
         return self._tabrow[1] + 2 * SETTINGS_PAD
 
@@ -709,18 +706,13 @@ class EinstellungenMixin:
         theme = self.theme.apply(key)
         self.theme_var.set(theme["label"])
         self._motion_changed()
-        self.layout.apply(self.theme.key == "ai")
-        self.view.apply_theme(theme["chat"])
-        self.room_view.apply_theme(theme["chat"])
-        p = self.theme.pal
-        if p:
-            self.mode_switch.set_colors(bg=p["sidebar"], track=p["side_hover"] if p["dark"] else p["side_sel"],
-                                        pill=p["side_sel"] if p["dark"] else p["surface"], border=p["accent"],
-                                        fg=p["fg"], muted=p["muted"])
-        else:  # Windows-Standard: neutrale Grautöne auf der Fensterfarbe
-            r, g, b = (v // 257 for v in self.root.winfo_rgb(self.root.cget("background")))
-            self.mode_switch.set_colors(bg=f"#{r:02x}{g:02x}{b:02x}", track="#e1e1e1", pill="#ffffff",
-                                        border="#0b63c5", fg="#1b1b1b", muted="#5f5f5f")
+        self.layout.apply(theme)
+        self.view.apply_theme(theme)
+        self.room_view.apply_theme(theme)
+        dark = theme["dark"]
+        self.mode_switch.set_colors(bg=theme["sidebar"], track=theme["side_hover" if dark else "side_sel"],
+                                    pill=theme["side_sel" if dark else "surface"], border=theme["accent"],
+                                    fg=theme["fg"], muted=theme["muted"])
         if hasattr(self, "room"):
             self.room.refresh_panel()  # Teilnehmerliste nutzt Farben aus dem Design
         if hasattr(self, "sources"):
@@ -729,14 +721,12 @@ class EinstellungenMixin:
             self.images.refresh_theme()
         if getattr(self, "_settings_placed", False):  # andere Reiterbreite
             self._fit_settings()
-        muted = theme.get("muted", "#777777")
         for tree in self._chat_trees():
-            tree.tag_configure("group", foreground=muted)
+            tree.tag_configure("group", foreground=theme["muted"])
+            tree.tag_configure("hover", background=theme["side_hover"])
         self._meter_cache.clear()
         self._draw_meter()
         self._fix_meter_height()  # die Zeile unter der Eingabe kann je Design anders hoch sein
-        for tree in self._chat_trees():
-            tree.tag_configure("hover", background=theme.get("side_hover", "#e8e8e8"))
         self.cfg["theme"] = self.theme.key
         if save:
             self.save_config()

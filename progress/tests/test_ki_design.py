@@ -1,4 +1,4 @@
-"""Das experimentelle Design muss sich mitten im Chat rückstandsfrei umschalten lassen."""
+"""Night und Day müssen lesbar sein und sich mitten im Chat umschalten lassen, ohne den Verlauf zu ändern."""
 
 import os
 import re
@@ -21,20 +21,40 @@ class Design(unittest.TestCase):
             return sum(weight * (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4)
                        for weight, v in zip((.2126, .7152, .0722), rgb))
 
-        p = THEMES["ai"]
-        c = p["chat"]
-        for colors, bg, roles in [(p, "bg", "fg muted accent"), (p, "accent", "accent_fg"),
-                                  (p, "sidebar", "fg muted accent"), (p, "side_sel", "fg muted accent"),
-                                  (c, "bubble", "bubble_fg"), (c, "code_bg", "code_fg kw str com num"),
-                                  (c, "think_bg", "think_fg muted"), (c, "code_hdr", "muted")]:
-            for role in roles.split():
-                lower, higher = sorted((luminance(colors[bg]), luminance(colors[role])))
-                self.assertGreaterEqual((higher + .05) / (lower + .05), 4.5, (bg, role))
+        def contrast(a, b):
+            lower, higher = sorted((luminance(a), luminance(b)))
+            return (higher + .05) / (lower + .05)
+
+        self.assertEqual([p["label"] for p in THEMES.values()], ["Night", "Day"])
+        night = THEMES["dark"]
+        for key, p in THEMES.items():
+            c, look = p["chat"], p["look"]
+            for part, same in ((p, night), (c, night["chat"]), (look, night["look"])):
+                self.assertEqual(set(part), set(same), key)  # jedes Design hat alle Farben
+            for colors, bg, roles in [(p, p["surface"], "fg muted"), (c, p["surface"], "fg muted accent link"),
+                                      (p, p["bg"], "fg muted accent"), (p, p["sidebar"], "fg muted"),
+                                      (p, p["accent"], "accent_fg"), (c, c["code_bg"], "code_fg kw str num"),
+                                      (c, c["think_bg"], "think_fg muted"), (c, c["code_hdr"], "muted"),
+                                      (c, p["bg"], "link error ok warn"), (p, p["select_bg"], "select_fg"),
+                                      (look, p["surface"], "label"), (look, look["tint"][0], "label"),
+                                      (look, look["tint_hover"][0], "label"), (look, look["hover"][0], "label")]:
+                for role in roles.split():
+                    self.assertGreaterEqual(contrast(colors[role], bg), 4.5, (key, bg, role))
+            for color in look["send"]:  # Pfeil im Senden-Knopf: für Grafiken genügt 3
+                self.assertGreaterEqual(contrast(look["glyph"], color), 3, (key, color))
+
+    def test_old_designs(self):
+        from themes import OLD_KEYS, THEMES, label_to_key
+        self.assertTrue(set(OLD_KEYS.values()) <= set(THEMES))
+        self.assertFalse(set(OLD_KEYS) & set(THEMES))
+        self.assertEqual([label_to_key(p["label"]) for p in THEMES.values()], list(THEMES))
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or sys.platform == "win32", "braucht einen Bildschirm")
     def test_live_theme_change(self):
         # Eigener Tk-Prozess wie im GUI-Rauchtest. Keine echten Chats oder Modelle öffnen.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data:
+            # „Windows-Standard“ gibt es nicht mehr: wer es eingestellt hatte, bekommt „Day“
+            (Path(data) / "config.json").write_text('{"theme": "system"}', encoding="utf-8")
             result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--app"],
                                     env={**os.environ, "MONHIP_DATA": data, "PYTHONDONTWRITEBYTECODE": "1"},
                                     capture_output=True, text=True, timeout=60)
@@ -55,44 +75,46 @@ class Design(unittest.TestCase):
         app.open_settings("look")
 
         def select(theme):
-            app.theme_combo.set(themes.THEMES[theme]["label"])
+            pal = themes.THEMES[theme]
+            app.theme_combo.set(pal["label"])
             app.theme_combo.event_generate("<<ComboboxSelected>>")
             root.update()
-            self.assertEqual(konfig.load_config()["theme"], theme)
-            self.assertEqual(v.modern, theme == "ai")
             self.assertEqual(errors, [])
+            self.assertEqual(konfig.load_config()["theme"], theme)
+            for tag in ("p", "td", "card_author"):
+                self.assertEqual(str(v.t.tag_cget(tag, "background")), pal["surface"])
+            self.assertEqual(str(v.t.cget("background")), pal["bg"])
+            self.assertTrue(app.send_btn.cget("image"))
 
         try:
-            self.assertEqual(app.theme.key, "dark")
+            self.assertEqual(app.theme.key, "day")
+            self.assertEqual(app.theme_combo.get(), "Day")
             app.input.insert("1.0", "Entwurf")
             app.set_quote("Zitat")
-            select("ai")
-            self.assertTrue(v.t.tag_ranges("welcome"))
-            self.assertEqual(app.field.pack_info()["side"], "top")
+            select("dark")
+            self.assertTrue(v.t.tag_ranges("placeholder"))
             self.assertTrue(app.attach_bar.winfo_manager())
-            self.assertTrue(app.send_btn.cget("image"))
             v.user("Frage", actions={})
             v.show_pending()
             self.assertTrue(all(v.t.tag_ranges(f"pulse{i}") for i in range(3)))
             app.motion_var.set(True)
             app._motion_changed()
             self.assertIsNone(v._anim_job)
-            select("system")
-            self.assertFalse(v.t.tag_ranges("pulse0"))
+            select("day")
             self.assertTrue(v._pending)
-            select("ai")
+            self.assertEqual(str(v.t.tag_cget("pulse0", "foreground")), themes.THEMES["day"]["look"]["dots"])
             self.assertTrue(konfig.load_config()["reduce_motion"])
             v.md_append("Eine **Ant")
             self.assertFalse(v._pending)
             self.assertFalse(v.t.tag_ranges("pulse0"))
             select("dark")
             v.md_append("wort")
-            select("ai")
+            select("day")
             v.md_append("**\n\n- Eintrag\n\n```python\nprint(42)\n```")
             spoken, undone = [], []
             v.footer("Original", 3.2, lambda: undone.append(1), spoken.append)
             root.update()
-            self.assertIn("Eine Antwort", v.t.get("1.0", "end"))
+            self.assertIn("Monhip\nEine Antwort\n", v.t.get("1.0", "end"))
             self.assertEqual(len(v.cards_ui.buttons), 3)
             self.assertEqual(v.link_matches(re.compile("Antwort"), "1.0", lambda m: None, {"p"}), 1)
             self.assertEqual(v.t.get(*v.t.tag_ranges("link")), "Antwort")
@@ -100,32 +122,34 @@ class Design(unittest.TestCase):
                 button.invoke()
             self.assertEqual(v.t.clipboard_get(), "Original")
             self.assertEqual((spoken, undone), (["Original"], [1]))
-            select("dark")
             before = v.t.get("1.0", "end")
-            self.assertFalse(v.cards_ui.buttons)
-            self.assertFalse(v.t.tag_ranges("decoration"))
-            self.assertEqual(app.field.pack_info()["side"], "left")
-            select("ai")
-            app.set_mode("room")
-            self.assertFalse(app.talk_btn.winfo_manager())
-            app.set_mode("chat")
-            self.assertTrue(app.talk_btn.winfo_manager())
-            select("dark")
+            for theme in ("dark", "day", "dark"):
+                select(theme)
+                app.set_mode("room")
+                self.assertFalse(app.talk_btn.winfo_manager())
+                app.set_mode("chat")
+                self.assertTrue(app.talk_btn.winfo_manager())
             self.assertEqual(before, v.t.get("1.0", "end"))
+            self.assertEqual(len(v.cards_ui.buttons), 3)
             self.assertEqual(app.input.get("1.0", "end-1c"), "Entwurf")
             self.assertEqual(app.quote, "Zitat")
-            select("ai")
             v.clear()
-            self.assertFalse(v.cards_ui.sections)
             self.assertFalse(v.cards_ui.buttons)
             self.assertEqual(v.t.get("1.0", "end-1c"), "")
-            select("dark")
+            # Tabelle mitten im Stream: Kopf der Karte davor, Spalten ab dem Einzug der Karte
+            v.think_static("Gedanke")
             v.md_append("| Name | Nr |\n|---|---|\n")
-            select("ai")
+            select("day")
             v.md_append("| Monhip | 5 |\n")
             v.md_finish()
-            self.assertTrue(v.t.tag_ranges("card_author"))
+            self.assertEqual(v.t.get("1.0", "end").count("Monhip\n"), 1)
             self.assertIn("Monhip\t5", v.t.get("1.0", "end"))
+            tag = next(t for t in v.t.tag_names() if t.startswith("tbl:"))
+            stop = int(str(root.tk.splitlist(v.t.tag_cget(tag, "tabs"))[0]))
+            self.assertGreater(stop, v.inset + v.f_base.measure("Monhip"))
+            # der Abstand vor der Antwort liegt außerhalb der Karte
+            self.assertTrue(v.t.tag_ranges("gap_out"))
+            self.assertEqual(str(v.t.tag_cget("gap_out", "background")), "")
         finally:
             app.on_close()
 

@@ -54,10 +54,10 @@ from konfig import load_config, same_path
 from modelle import ModelleMixin
 from sprache import SpracheMixin
 from teamwork import RoomMode
-from themes import FAMILY, THEMES, ThemeManager, mix_hex
+from themes import FAMILY, ThemeManager, mix_hex
 from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
-VERSION = "0.0.6"  # Release „v0.0.6“ auf GitHub (danach richtet sich das Update im Installer)
+VERSION = "0.0.7"  # Release „v0.0.7“ auf GitHub (danach richtet sich das Update im Installer)
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
 
 
@@ -254,9 +254,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         top = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         top.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(top, text=tr('CHATS'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
-        self.new_chat_btn = ttk.Button(top, text=tr('Neuer Chat'), style="Sidebar.TButton", command=self.new_chat,
-                                       **icons.opts("add", lower=1))
-        self.new_chat_btn.pack(fill=tk.X)
+        self.new_chat_btn = ttk.Button(top, text=tr('Neuer Chat'), style="New.Sidebar.TButton",
+                                       command=self.new_chat, **icons.opts("add", lower=1))
+        self.new_chat_btn.pack(fill=tk.X, pady=(5, 6))
         self._build_expert_section(self.chat_side)
 
         lf = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 0, 2, 0))
@@ -304,27 +304,29 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         main.pack(fill=tk.BOTH, expand=True)
 
         # ---- Kopfzeile: Chat-Titel links, Modell rechts
-        top = self.top_bar = ttk.Frame(main, style="Top.TFrame", padding=(18, 10, 14, 8))
+        top = self.top_bar = ttk.Frame(main, style="Top.TFrame", padding=(24, 16, 20, 10))
         top.pack(side=tk.TOP, fill=tk.X)
         self.title_var = tk.StringVar(value=tr('Neuer Chat'))
         # width=1 + Gewicht: langer Titel wird abgeschnitten, statt die Modellauswahl zu verdrängen
         self.chat_title = ttk.Label(top, textvariable=self.title_var, style="Title.TLabel", width=1)
         self.chat_title.grid(row=0, column=0, rowspan=2, sticky="ew", padx=(0, 12))
         self.model_var = tk.StringVar()
-        self.model_combo = ttk.Combobox(top, textvariable=self.model_var, state="readonly", width=34)
+        self.model_combo = ttk.Combobox(top, textvariable=self.model_var, state="readonly", width=32)
         self.model_combo.grid(row=0, column=2, sticky="e")
         self.model_combo.bind("<<ComboboxSelected>>", lambda e: self._select_model(self.model_combo.current()))
         self.theme.register_combo(self.model_combo)
-        self.load_btn = ttk.Button(top, text=tr('Modell laden'), style="Accent.TButton", command=self.load_model,
-                                   **icons.opts("play", "accent_fg"))
+        self.load_btn = ttk.Button(top, text=tr('Modell laden'), style="Load.TButton", command=self.load_model,
+                                   **icons.opts("play", "accent"))
         self.load_btn.grid(row=0, column=3, padx=(6, 0))
-        self.unload_btn = ttk.Button(top, width=3, command=self.unload_model, **icons.only("stop"))
+        self.unload_btn = ttk.Button(top, width=3, style="Header.TButton", command=self.unload_model, **icons.only("stop"))
         self.unload_btn.grid(row=0, column=4, padx=(4, 0))
         # Seitenleiste „Quellen & Recherche“ (öffnet sich sonst von selbst, wenn die KI recherchiert)
-        self.sources_btn = ttk.Button(top, width=3, command=lambda: self.sources.toggle(), **icons.only("page"))
+        self.sources_btn = ttk.Button(top, width=3, style="Header.TButton", command=lambda: self.sources.toggle(),
+                                      **icons.only("page"))
         self.sources_btn.grid(row=0, column=5, padx=(10, 0))
         # Browser in der Seitenleiste – teilt das Modell mit dem Nutzer (Anmeldung, Captcha)
-        self.browser_btn = ttk.Button(top, width=3, command=lambda: self.browser.toggle(), **icons.only("globe"))
+        self.browser_btn = ttk.Button(top, width=3, style="Header.TButton", command=lambda: self.browser.toggle(),
+                                      **icons.only("globe"))
         self.browser_btn.grid(row=0, column=6, padx=(4, 0))
         self.status_var = tk.StringVar(value=tr('Kein Modell geladen'))
         self._status_base = (tr('Kein Modell geladen'), False)  # _set_status ohne Zusatz der Rechenstation
@@ -337,7 +339,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         ttk.Separator(main).pack(side=tk.TOP, fill=tk.X)
 
         # ---- Eingabe (zuerst packen, damit sie beim Verkleinern sichtbar bleibt)
-        meter = ttk.Frame(main, padding=(18, 0, 18, 6))  # Kontextanzeige ganz unten, rechts
+        meter = ttk.Frame(main, padding=(0, 6, 0, 6))  # Kontextanzeige ganz unten, rechts
         meter.pack(side=tk.BOTTOM, fill=tk.X)
         self._meter = meter  # feste Höhe: _fix_meter_height
         self.ctx_bar = tk.Canvas(meter, width=round(64 * self.ui_scale), height=max(4, round(5 * self.ui_scale)),
@@ -357,30 +359,32 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             side=tk.LEFT)
         self.expert_links = ttk.Frame(self.expert_bar)
         self.expert_links.pack(side=tk.LEFT)
-        inp = ttk.Frame(main, padding=(18, 6, 18, 4))
+        # ein Rahmen mit rundem Rand: oben das Textfeld, darunter die Knöpfe
+        inp = ttk.Frame(main, style="Composer.TFrame", padding=(12, 8, 12, 10))
         inp.pack(side=tk.BOTTOM, fill=tk.X)
         self._inp_frame = inp
-        self.send_btn = ttk.Button(inp, text=tr('Senden'), style="Accent.TButton", width=8, command=self._send_or_stop)
-        self.send_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
-        self.attach_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.pick_attachments,
+        self.input = tk.Text(inp, height=2, width=1, wrap=tk.WORD, font=(FAMILY, 11), padx=8, pady=4)
+        self.input.pack(side=tk.TOP, fill=tk.X, pady=(3, 5))
+        self.input.bind("<Return>", self._on_enter)
+        self.input.bind("<<Paste>>", self._on_paste)
+        self.theme.register_text(self.input, role="inner")
+        self.input.bind("<FocusIn>", lambda e: inp.state(["focus"]), add="+")
+        self.input.bind("<FocusOut>", lambda e: inp.state(["!focus"]), add="+")
+        inp.bind("<Button-1>", lambda e: self.input.focus_set())
+        self.send_btn = ttk.Button(inp, text=tr('Senden'), style="Send.Tool.TButton", command=self._send_or_stop)
+        self.send_btn.pack(side=tk.RIGHT)
+        self.attach_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.pick_attachments,
                                      **icons.only("add", size=18))
         self.attach_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        self.mic_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.toggle_dictation,
+        self.mic_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_dictation,
                                   **icons.only("mic", size=18))
         self.mic_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
         # Gesprächsmodus (nur im Chat): sprechen → Mikrofon aus schickt ab → Antwort wird vorgelesen
-        self.talk_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.toggle_talk,
+        self.talk_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_talk,
                                    **icons.only("headset", size=18))
         self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        field = self.field = ttk.Frame(inp, style="Input.TFrame")  # zeichnet Fläche und runden Rand um das Textfeld
-        field.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.input = tk.Text(field, height=2, width=1, wrap=tk.WORD, font=(FAMILY, 11), padx=8, pady=4)
-        self.input.pack(fill=tk.BOTH, expand=True)
-        self.input.bind("<Return>", self._on_enter)
-        self.input.bind("<<Paste>>", self._on_paste)
-        self.theme.register_field(field, self.input)
         # Anhänge/Zitat – nur sichtbar, wenn etwas da ist
-        self.attach_bar = ttk.Frame(main, padding=(18, 8, 18, 0))
+        self.attach_bar = ttk.Frame(main, padding=(0, 6, 0, 6))
 
         # ---- Verlauf: normaler Chat und Gruppenchat übereinander, set_mode() holt einen nach vorn
         box = self.theme.register_frame(tk.Frame(main, borderwidth=0, highlightthickness=0))
@@ -390,6 +394,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.chat_frame, self.chat, self.view = self._make_chat_view(box)
         self.room_frame, self.room_chat, self.room_view = self._make_chat_view(box)
         self.view.cards_ui = ki_design.AnswerCards(self.view)
+        self.chat.configure(takefocus=True)
         self.view.on_quote = self.set_quote  # „Antworten“ nur im normalen Chat
         self.chat_frame.grid(row=0, column=0, sticky="nsew")
         self.room_frame.grid(row=0, column=0, sticky="nsew")
@@ -397,7 +402,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     def _make_chat_view(self, parent):
         # tk.Frame statt ttk: ChatView setzt das Textfeld mit fester Breite mittig hinein (fixed_column)
         frame = tk.Frame(parent, borderwidth=0, highlightthickness=0)
-        # randlos auch in „Windows-Standard“ – sonst umrahmt eine Linie die Spalte
         text = tk.Text(frame, wrap=tk.WORD, font=(FAMILY, 11), pady=14, width=1, height=1, borderwidth=0,
                        highlightthickness=0, relief=tk.FLAT)
         sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=text.yview)
@@ -519,7 +523,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     def theme_chat(self) -> dict:
         """Chatfarben des aktuellen Designs (für RoomMode, z. B. Namensfarben)."""
-        return THEMES[self.theme.key]["chat"]
+        return self.theme.pal["chat"]
 
     # ================================================================ Chatliste
 
@@ -1205,10 +1209,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         KI."""
         c = self.ctx_bar
         c.delete("all")
-        if self.theme.pal:
-            bg = self.theme.pal["bg"]
-        else:
-            bg = "#%02x%02x%02x" % tuple(v // 257 for v in self.root.winfo_rgb(self.root.cget("background")))
+        bg = self.theme.pal["bg"]
         c.configure(background=bg)
         total = self.server.n_ctx if self.server.model else None
         room = self.mode == "room"
@@ -1225,8 +1226,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.ctx_text.set(f"{label} {'' if exact else '≈ '}{fmt(used)} / {fmt(total)}  ·  {round(frac * 100)} %")
         col = self.theme_chat()
         color = col["ok"] if frac < 0.75 else col["warn"] if frac < 0.9 else col["error"]
-        if self.layout.enabled and frac < 0.75:
-            color = "#10b981"
         w, h = int(c.cget("width")), int(c.cget("height"))
         track = mix_hex(bg, col["muted"], 0.35)
         rounded(c, self._meter_cache, 0, 0, w, h, h // 2, track, bg)

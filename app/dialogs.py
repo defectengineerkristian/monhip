@@ -18,11 +18,11 @@ _root: tk.Tk | None = None
 _theme = None
 _scale = 1.0
 
-# Art → Symbol, Farbschlüssel, Farbe für „Windows-Standard“, Hinweiston
+# Art → Symbol, Farbschlüssel, Hinweiston
 _KINDS = {
-    "info": ("i", "accent", "#0067c0", 0x40),
-    "error": ("!", "error", "#c42b1c", 0x10),
-    "question": ("?", "accent", "#0067c0", 0x20),
+    "info": ("i", "accent", 0x40),
+    "error": ("!", "error", 0x10),
+    "question": ("?", "accent", 0x20),
 }
 
 
@@ -101,17 +101,13 @@ def ask_with_option(title: str, message: str, option: str, yes: str, no: str,
     return answer, answer and box.get("checked", False)
 
 
-def _color(key: str, fallback: str) -> str:
-    pal = _theme.pal if _theme else None
-    return (pal.get(key) or pal.get("chat", {}).get(key) or fallback) if pal else fallback
-
-
 def _show(kind: str, title: str, message: str, parent: tk.Misc | None, extra: dict | None = None) -> bool:
     message = error_text(message)
     if _theme is None:
         fallback = {"info": messagebox.showinfo, "error": messagebox.showerror, "question": messagebox.askyesno}
         return bool(fallback[kind](title, message, parent=parent))
-    symbol, color_key, fallback_color, sound = _KINDS[kind]
+    symbol, color_key, sound = _KINDS[kind]
+    color = _theme.pal.get(color_key) or _theme.pal["chat"][color_key]
     win = window(title, parent)
     body = ttk.Frame(win, padding=(_s(18), _s(16), _s(18), _s(14)))
     body.pack(fill=tk.BOTH, expand=True)
@@ -120,7 +116,7 @@ def _show(kind: str, title: str, message: str, parent: tk.Misc | None, extra: di
     size = _s(30)
     icon = tk.Canvas(top, width=size, height=size, highlightthickness=0, borderwidth=0,
                      background=ttk.Style().lookup("TFrame", "background") or "#ffffff")
-    icon.create_oval(1, 1, size - 1, size - 1, fill=_color(color_key, fallback_color), outline="")
+    icon.create_oval(1, 1, size - 1, size - 1, fill=color, outline="")
     icon.create_text(size // 2, size // 2, text=symbol, fill="#ffffff", font=(FAMILY, 12, "bold"))
     icon.pack(side=tk.LEFT, anchor="n", padx=(0, _s(14)))
     ttk.Label(top, text=message, wraplength=_s(420), justify=tk.LEFT).pack(side=tk.LEFT, anchor="w", fill=tk.X,

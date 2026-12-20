@@ -15,7 +15,6 @@ import chats
 import context
 import dialogs
 import experte
-import icons
 import rechenstand
 import web
 from konfig import DEFAULTS
@@ -94,11 +93,7 @@ class AntwortMixin:
     def _send_label(self, stop: bool):
         """Senden-Knopf: „Senden“ bzw. während einer Antwort „Stopp“ mit Icon."""
         label = tr('Stopp') if stop else tr('Senden')
-        if self.layout.enabled:
-            self.send_btn.configure(text=label, image=self.layout.send_image(stop), compound="image")
-        else:
-            self.send_btn.configure(text=label, **(icons.opts("stop", "accent_fg") if stop else
-                                                   {"image": "", "compound": "left"}))
+        self.send_btn.configure(text=label, image=self.layout.send_image(stop), compound="image")
 
     def send(self):
         text = self.input.get("1.0", tk.END).strip()

@@ -83,8 +83,7 @@ def gui_worker():
                 app.open_settings(tab)
                 yield
             # Designs: alle, zuletzt wieder dunkel. Das offene Einstellungsfenster passt seine Breite jeweils an: jede
-            # Seite hat Platz, und der letzte Reiter endet bündig mit dem Rahmen darunter (außer bei nativ gezeichneten
-            # Reitern wie „Windows-Standard“ – die stehen links wie in Windows-Dialogen)
+            # Seite hat Platz, und der letzte Reiter endet bündig mit dem Rahmen darunter
             nb, last = app.settings_nb, len(app.settings_nb.tabs()) - 1
 
             def tab_at(x):
@@ -103,7 +102,6 @@ def gui_worker():
                     end -= 1
                 pane = nb.nametowidget(nb.select()).winfo_width()
                 flush[key] = {"end": end, "width": nb.winfo_width(),
-                              "native": not app._pixels(app.theme.style.lookup("TNotebook.Tab", "padding")),
                               "fits": max(f.winfo_reqwidth() for f in app.settings_tabs.values()) <= pane}
             app.close_settings()
             app.set_theme("dark", save=False)
@@ -391,7 +389,7 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(report["browser"], {"shown": True, "setup": sys.platform == "win32", "header": True,
                                              "hidden": True}, report["browser"])
         self.assertEqual({k: v for k, v in report["tabs_flush"].items()
-                          if not v["fits"] or (v["end"] != v["width"] and not v["native"])}, {},
+                          if not v["fits"] or v["end"] != v["width"]}, {},
                          "Einstellungen: Seite passt nicht ins Fenster oder Reiter enden nicht bündig mit dem Rahmen")
         img = report["images"]
         self.assertEqual((img["listed"], img["shown"], img["page"], img["hidden"]), (1, True, True, True), img)

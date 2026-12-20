@@ -1,7 +1,5 @@
 """Farbschemata (Designs) für Monhip – ein neues Design ist ein weiterer Eintrag in THEMES mit denselben Schlüsseln."""
 
-from i18n import tr
-
 import base64
 import functools
 import math
@@ -21,7 +19,7 @@ FONT = (FAMILY, 9)
 
 THEMES = {
     "dark": {
-        "label": tr('Dunkel (Grau/Orange)'),
+        "label": "Night",
         "dark": True,
         "bg": "#262624",          # Hauptfläche / Chat
         "sidebar": "#1f1e1d",     # Chatliste links
@@ -49,44 +47,45 @@ THEMES = {
             # Namensfarben der Teilnehmer im Gruppenchat (Teamwork)
             "people": ["#e3896a", "#7ec699", "#8fb4f0", "#d7a0e8", "#e8c46a", "#6fd1d1"],
         },
-    },
-    "ai": {
-        "label": tr("AI-Native (experimentell)"),
-        "dark": False,
-        "bg": "#f5f5f5", "sidebar": "#ffffff", "side_sel": "#e9eaff", "side_hover": "#f3f4fa",
-        "surface": "#ffffff", "raised": "#ebedf2", "hover": "#dfe3ef", "border": "#d9dce6",
-        "fg": "#202438", "muted": "#555e74", "accent": "#4945bd", "accent_hover": "#3731a5",
-        "accent_fg": "#ffffff", "select_bg": "#d4e4ff", "select_fg": "#172554",
-        "chat": {
-            "fg": "#202438", "muted": "#555e74", "accent": "#4945bd",
-            "bubble": "#e5e7ff", "bubble_fg": "#27255e",
-            "code_bg": "#eff2f8", "code_hdr": "#e6eaf2", "code_fg": "#232a46",
-            "think_bg": "#eceef7", "think_fg": "#454c63", "link": "#1d4eb0", "rule": "#d9dce6",
-            "error": "#b42331", "ok": "#047454", "warn": "#914009",
-            "kw": "#6b31a6", "str": "#126449", "com": "#545e74", "num": "#934112",
-            "people": ["#4945bd", "#047454", "#1d4eb0", "#792ca8", "#914009", "#106173"],
+        # Antwortkarten, Eingabe und Kopfzeile (_style_look, ki_design.py); Paare: Fläche und Rand bzw. Verlauf
+        "look": {
+            "send": ("#d0704a", "#b3573a"), "send_focus": "#8a3f25", "glyph": "#fff8f3",
+            "focus": "#d97757", "label": "#e3896a",
+            "composer": "#57544d", "composer_focus": "#d97757",
+            "hover": ("#363531", "#57544d"), "pressed": "#45433e",
+            "tint": ("#372a25", "#533a30"), "tint_hover": ("#44312a", "#6b4636"),
+            "selected": ("#45403a", "#ece9e1"), "dots": "#d97757",
         },
     },
-    "system": {  # Aussehen des Systems: unter Windows „vista“, sonst „clam“
-        "label": tr('Windows-Standard') if sys.platform == "win32" else tr('Tk-Standard'),
+    "day": {  # wie „Night“, nur hell: warmes Hellgrau statt Weiß, damit es nicht blendet
+        "label": "Day",
         "dark": False,
+        "bg": "#dddad4", "sidebar": "#d2cec7", "side_sel": "#c3beb5", "side_hover": "#cac5bd",
+        "surface": "#eae8e3", "raised": "#cfcbc3", "hover": "#c3beb5", "border": "#b8b2a8",
+        "fg": "#2a2826", "muted": "#4d4944", "accent": "#994411", "accent_hover": "#83390d",
+        "accent_fg": "#fff8f3", "select_bg": "#e4bfa0", "select_fg": "#2a2826",
         "chat": {
-            "fg": "#1b1b1b", "muted": "#6b6b6b", "accent": "#0b63c5",
-            "bubble": "#e4e4e9", "bubble_fg": "#1b1b1b",
-            "code_bg": "#f5f5f5", "code_hdr": "#e9e9e9", "code_fg": "#1b1b1b",
-            "think_bg": "#f7f7f7", "think_fg": "#555555", "link": "#0b63c5", "rule": "#d0d0d0",
-            "error": "#c01c28", "ok": "#26a269", "warn": "#a15c00",
-            "kw": "#1a5fb4", "str": "#a31515", "com": "#008000", "num": "#098658",
-            "people": ["#c2410c", "#15803d", "#1d4ed8", "#9333ea", "#a16207", "#0e7490"],
+            "fg": "#2a2826", "muted": "#4d4944", "accent": "#8a3c0e",
+            "bubble": "#ae5829", "bubble_fg": "#fff8f3",
+            "code_bg": "#dad7d0", "code_hdr": "#cecac2", "code_fg": "#2c2a27",
+            "think_bg": "#d4d0c9", "think_fg": "#494540", "link": "#8a3c0e", "rule": "#b8b2a8",
+            "error": "#9c1f27", "ok": "#235d38", "warn": "#704308",
+            "kw": "#74327f", "str": "#25592b", "com": "#58534c", "num": "#80390b",
+            "people": ["#8a3c0e", "#235d38", "#2b5797", "#74327f", "#704308", "#155e63"],
+        },
+        "look": {
+            "send": ("#cb6b39", "#ae5829"), "send_focus": "#7a3410", "glyph": "#fff8f3",
+            "focus": "#994411", "label": "#83390d",
+            "composer": "#a19b91", "composer_focus": "#994411",
+            "hover": ("#dcd9d2", "#b0aaa0"), "pressed": "#cfcbc3",
+            "tint": ("#e6ccb6", "#d5b093"), "tint_hover": ("#e1c2a7", "#c99f7c"),
+            "selected": ("#bbb5ab", "#2a2826"), "dots": "#b5602f",
         },
     },
 }
 
-TEXT_OPTS = ("background", "foreground", "insertbackground", "selectbackground", "selectforeground",
-             "highlightthickness", "highlightbackground", "highlightcolor", "borderwidth", "relief")
-LIST_OPTS = ("background", "foreground", "selectbackground", "selectforeground",
-             "highlightthickness", "highlightbackground", "highlightcolor", "borderwidth", "relief")
-MENU_OPTS = ("background", "foreground", "activebackground", "activeforeground", "borderwidth", "relief")
+# Frühere Designs (config.json) → heutiges
+OLD_KEYS = {"system": "day", "light": "day", "ai": "day"}
 
 
 def label_to_key(label: str) -> str:
@@ -246,7 +245,7 @@ def _frame_hwnd(win: tk.Misc) -> int:
         return ctypes.windll.user32.GetParent(win.winfo_id())
 
 
-def set_titlebar(win: tk.Misc, pal: dict | None):
+def set_titlebar(win: tk.Misc, pal: dict):
     """Färbt die Windows-Titelleiste passend (Windows 11; Windows 10 nur hell/dunkel); wirkt nur bei angezeigten
     Fenstern, daher auch bei <Map>."""
     if sys.platform != "win32":
@@ -257,12 +256,11 @@ def set_titlebar(win: tk.Misc, pal: dict | None):
         if not hwnd:
             return
         dwm = ctypes.windll.dwmapi
-        dark = ctypes.c_int(1 if pal and pal["dark"] else 0)
+        dark = ctypes.c_int(1 if pal["dark"] else 0)
         if dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark)) != 0:
             dwm.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark), ctypes.sizeof(dark))
-        default = 0xFFFFFFFF
-        caption = ctypes.c_uint(_colorref(pal["bg"]) if pal else default)
-        text = ctypes.c_uint(_colorref(pal["fg"]) if pal else default)
+        caption = ctypes.c_uint(_colorref(pal["bg"]))
+        text = ctypes.c_uint(_colorref(pal["fg"]))
         dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))
         dwm.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text), ctypes.sizeof(text))
         # Rahmen neu zeichnen lassen (SWP_NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED)
@@ -326,23 +324,17 @@ class ThemeManager:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.style = ttk.Style(root)
-        names = self.style.theme_names()
-        # Linux: „clam“ statt Tks Grundthema „default“ (graue 90er-Optik); macOS behält „aqua“
-        self.native = ("vista" if "vista" in names else
-                       "clam" if sys.platform.startswith("linux") and "clam" in names else self.style.theme_use())
-        self.key = "system"
+        self.key = "dark"
         self.reduce_motion = False
-        self.pal: dict | None = None
+        self.pal: dict = THEMES[self.key]
         self._texts: list[tk.Text] = []
         self._lists: list[tk.Listbox] = []
         self._combos: list[ttk.Combobox] = []
-        self._menus: list[tk.Menu] = []
+        self._menus: list = []  # widgets.PopupMenu
         self._windows: list[tk.Misc] = [root]
         self._fields: list[ttk.Frame] = []
         self._frames: list[tk.Frame] = []
-        self._orig: dict[str, dict] = {}
         self._roles: dict[str, str] = {}
-        self._root_bg = root.cget("background")
         line = tkfont.Font(root=root, font=(FONT[0], 10)).metrics("linespace")
         self.row_height = round(line * 2.1)
         # Häkchen-Bilder, mitwachsend mit der Windows-Skalierung
@@ -361,28 +353,21 @@ class ThemeManager:
 
     # ------------------------------------------------------------ Registrierung
 
-    def _remember(self, w, opts):
-        self._orig[str(w)] = {k: w.cget(k) for k in opts}
-
     def register_text(self, w: tk.Text, role: str = "field"):
         """role "field": Eingabefeld mit Rahmen, "plain": randlos (Chatverlauf), "inner": randlos in einem runden
         Rahmen."""
-        self._remember(w, TEXT_OPTS)
         self._roles[str(w)] = role
         self._texts.append(w)
         self._style_text(w)
         return w
 
     def register_menu(self, m):
-        """tk.Menu oder widgets.PopupMenu (eigenes Menüfenster, bekommt nur die Palette über set_palette)."""
-        if not hasattr(m, "set_palette"):
-            self._remember(m, MENU_OPTS)
+        """widgets.PopupMenu: bekommt die Palette über set_palette."""
         self._menus.append(m)
-        self._style_menu(m)
+        m.set_palette(self.pal)
         return m
 
     def register_list(self, w: tk.Listbox):
-        self._remember(w, LIST_OPTS)
         self._lists.append(w)
         self._style_list(w)
         return w
@@ -406,7 +391,7 @@ class ThemeManager:
         """Schlichter tk.Frame in Hintergrundfarbe für große, verdeckte Behälter (ein ttk.Frame malt bei jeder
         Größenänderung seine ganze Fläche neu)."""
         self._frames.append(f)
-        f.configure(background=self.pal["bg"] if self.pal else self._root_bg)
+        f.configure(background=self.pal["bg"])
         return f
 
     def register_window(self, win: tk.Toplevel):
@@ -432,48 +417,25 @@ class ThemeManager:
     # ------------------------------------------------------------ Anwenden
 
     def apply(self, key: str) -> dict:
-        if key not in THEMES:
-            key = "dark"
-        self.key = key
-        self.pal = None if key == "system" else THEMES[key]
-        if self.pal:
-            self._style_ttk(self.pal)
-        else:
-            s = self.style
-            s.theme_use(self.native)
-            s.configure("Muted.TLabel", foreground="#555555")
-            s.configure("Accent.TButton", font=(FONT[0], 9, "bold"))
-            s.configure("Sidebar.Treeview", rowheight=self.row_height, font=(FONT[0], 10))
-            s.configure("Sidebar.TButton", anchor="w", padding=(10, 6), font=(FONT[0], 10))
-            s.configure("Sidebar.TLabel", padding=0, foreground="#555555", font=(FONT[0], 8, "bold"))
-            s.configure("Title.TLabel", font=(FONT[0], 11, "bold"))
-            s.configure("Chip.TFrame", relief="solid", borderwidth=1)
-            s.configure("Chip.TLabel", font=(FONT[0], 9))
-            s.configure("ChipInfo.TLabel", foreground="#666666", font=(FONT[0], 8))
-            s.configure("ChipError.TLabel", foreground="#c01c28", font=(FONT[0], 8))
-            s.configure("Chip.TButton", padding=(2, 0), width=2)
-            s.configure("SidebarText.TLabel", font=(FONT[0], 9))
-            s.configure("SidebarMuted.TLabel", foreground="#666666", font=(FONT[0], 8))
-            s.configure("SidebarTitle.TLabel", font=(FONT[0], 11, "bold"))
-            s.configure("SidebarOk.TLabel", foreground="#26a269", font=(FONT[0], 8))
-            s.configure("SidebarWarn.TLabel", foreground="#c01c28", font=(FONT[0], 8))
-            s.configure("Attach.TButton", font=(FONT[0], 14), padding=(6, 0))
-        if key == "ai":
-            self._style_ai()
+        """Design anwenden. Frühere Schlüssel (OLD_KEYS) und unbekannte (→ „dark“) sind erlaubt."""
+        key = OLD_KEYS.get(key, key)
+        self.key = key if key in THEMES else "dark"
+        p = self.pal = THEMES[self.key]
+        c = p["chat"]
+        self._style_ttk(p)
+        self._style_look(p["look"])
         # Icons: Abstand zum Text und Farben des Designs (die Icon-Bilder werden neu gemalt)
         self.style.configure(".", space=round(7 * self.scale))
-        p, c = self.pal, THEMES[key]["chat"]
-        icons.retint({"fg": p["fg"] if p else c["fg"], "muted": p["muted"] if p else c["muted"],
-                      "accent": p["accent"] if p else c["accent"], "accent_fg": p["accent_fg"] if p else c["fg"],
-                      "ok": c["ok"], "error": c["error"], "warn": c["warn"]})
+        icons.retint({**{k: p[k] for k in ("fg", "muted", "accent", "accent_fg")},
+                      **{k: c[k] for k in ("ok", "error", "warn")}})
         for lst, fn in ((self._texts, self._style_text), (self._lists, self._style_list),
-                        (self._combos, self._style_combo), (self._menus, self._style_menu),
+                        (self._combos, self._style_combo), (self._menus, lambda m: m.set_palette(p)),
                         (self._windows, self._style_window), (self._fields, self._style_field),
-                        (self._frames, lambda f: f.configure(background=p["bg"] if p else self._root_bg))):
+                        (self._frames, lambda f: f.configure(background=p["bg"]))):
             lst[:] = [w for w in lst if self._alive(w)]
             for w in lst:
                 fn(w)
-        return THEMES[key]
+        return p
 
     @staticmethod
     def _alive(w) -> bool:
@@ -483,7 +445,7 @@ class ThemeManager:
             return False
 
     def _style_window(self, win):
-        win.configure(background=self.pal["bg"] if self.pal else self._root_bg)
+        win.configure(background=self.pal["bg"])
         if not getattr(win, "_titlebar_hook", False):
             # bei jedem Erscheinen die Titelleiste färben – vorher gibt es sie nicht
             win.bind("<Map>", lambda e, w=win: set_titlebar(w, self.pal) if e.widget is w else None, add="+")
@@ -493,9 +455,6 @@ class ThemeManager:
 
     def _style_text(self, w: tk.Text):
         p = self.pal
-        if not p:
-            w.configure(**self._orig[str(w)])
-            return
         role = self._roles.get(str(w))
         w.configure(background=p["bg"] if role == "plain" else p["surface"], foreground=p["fg"],
                     insertbackground=p["fg"], selectbackground=p["select_bg"], selectforeground=p["select_fg"],
@@ -504,24 +463,10 @@ class ThemeManager:
 
     def _style_field(self, frame: ttk.Frame):
         # Abstand zum runden Rand, damit das eckige Textfeld nicht über die Ecken ragt
-        frame.configure(padding=round(5 * self.scale) if self.pal else 0)
-
-    def _style_menu(self, m):
-        p = self.pal
-        if hasattr(m, "set_palette"):
-            m.set_palette(p)
-            return
-        if not p:
-            m.configure(**self._orig[str(m)])
-            return
-        m.configure(background=p["surface"], foreground=p["fg"], activebackground=p["select_bg"],
-                    activeforeground=p["select_fg"], borderwidth=1, relief=tk.SOLID)
+        frame.configure(padding=round(5 * self.scale))
 
     def _style_list(self, w: tk.Listbox):
         p = self.pal
-        if not p:
-            w.configure(**self._orig[str(w)])
-            return
         w.configure(background=p["surface"], foreground=p["fg"], selectbackground=p["select_bg"],
                     selectforeground=p["select_fg"], highlightthickness=1, highlightbackground=p["border"],
                     highlightcolor=p["accent"], borderwidth=0, relief=tk.FLAT)
@@ -531,15 +476,9 @@ class ThemeManager:
         try:
             popdown = cb.tk.eval(f"ttk::combobox::PopdownWindow {cb}")
             lb = f"{popdown}.f.l"
-            if self.pal:
-                p = self.pal
-                cb.tk.call(lb, "configure", "-background", p["surface"], "-foreground", p["fg"],
-                           "-selectbackground", p["select_bg"], "-selectforeground", p["select_fg"],
-                           "-font", FONT)
-            else:
-                for opt in ("-background", "-foreground", "-selectbackground", "-selectforeground"):
-                    default = cb.tk.call(lb, "configure", opt)[3]
-                    cb.tk.call(lb, "configure", opt, default)
+            p = self.pal
+            cb.tk.call(lb, "configure", "-background", p["surface"], "-foreground", p["fg"],
+                       "-selectbackground", p["select_bg"], "-selectforeground", p["select_fg"], "-font", FONT)
         except tk.TclError:
             pass
 
@@ -566,19 +505,19 @@ class ThemeManager:
                                       sticky="nsew", width=2 * r + 3, height=2 * r + 3)
             self._elements.add(element)
 
-    def _round_button(self, style: str, element: str, r: float, under: str, looks: list):
+    def _round_button(self, style: str, element: str, r: float, under: str, looks: list, mid: int = 64,
+                      wide: int = 512):
         """Knopf-Stil mit runden Ecken (die Fläche malt das Bild, Hintergrund-Optionen spielen keine Rolle)."""
-        self._round(element, r, under, looks)
+        self._round(element, r, under, looks, mid=mid, wide=wide)
         self.style.layout(style, [(element, {"sticky": "nswe", "children": [
             ("Button.padding", {"sticky": "nswe", "children": [
                 ("Button.label", {"sticky": "nswe"})]})]})])
 
-    def _style_ai(self):
-        """Stile für die helle Chatansicht. Eigene Elemente halten die normalen Designs unverändert."""
+    def _style_look(self, look: dict):
+        """Stile für Seitenleiste, Kopfzeile, Eingabe und Antwortkarten (nach _style_ttk)."""
         s, p = self.style, self.pal
-        white, ink = p["surface"], p["fg"]
-        focus, hover = "#4945bd", "#eef0ff"
-        s.configure("Brand.TLabel", background=white, foreground=ink, font=(FAMILY, 15, "bold"))
+        paper, side, ink, focus = p["surface"], p["sidebar"], p["fg"], look["focus"]
+        hover, hover_line = look["hover"]
         s.configure("Title.TLabel", font=(FAMILY, 13, "bold"))
         s.configure("Sidebar.TLabel", padding=(9, 4))
         s.configure("Sidebar.TButton", padding=(10, 8))
@@ -586,33 +525,34 @@ class ThemeManager:
         s.configure("TCheckbutton", focuscolor=focus)
         s.configure("TRadiobutton", focuscolor=focus)
         s.configure("Sidebar.TCheckbutton", focuscolor=focus)
-        self._round("AI.Composer", 20, p["bg"], [("focus", white, "#6366f1"), (None, white, "#858da3")])
-        s.layout("Composer.TFrame", [("AI.Composer", {"sticky": "nswe"})])
-        s.configure("Composer.TFrame", background=white)
-        s.configure("ComposerField.TFrame", background=white)
+        self._round("MS.Composer.field", 20, p["bg"], [("focus", paper, look["composer_focus"]),
+                                                       (None, paper, look["composer"])])
+        s.layout("Composer.TFrame", [("MS.Composer.field", {"sticky": "nswe"})])
+        s.configure("Composer.TFrame", background=paper)
+        s.configure("ComposerField.TFrame", background=paper)
         s.configure("Send.Tool.TButton", padding=2)
-        self._round_button("New.Sidebar.TButton", "AI.New", 11, white, [
-            ("focus", hover, focus), ("active", "#e0e3ff", "#d0d5ff"), (None, hover, "#e1e4ff")])
-        s.configure("New.Sidebar.TButton", font=(FAMILY, 10, "bold"), foreground=focus, padding=(12, 9))
+        tint, tint_line = look["tint"]
+        self._round_button("New.Sidebar.TButton", "MS.New.border", 11, side, [
+            ("focus", tint, focus), ("active", *look["tint_hover"]), (None, tint, tint_line)], mid=32, wide=256)
+        s.configure("New.Sidebar.TButton", font=(FAMILY, 10, "bold"), foreground=look["label"], padding=(12, 9))
         for name, under, fill, border, radius, pad in [
-                ("Tool", white, white, white, 12, (7, 6)),
+                ("Tool", paper, paper, paper, 12, (7, 6)),
                 ("Header", p["bg"], p["bg"], p["bg"], 9, (7, 6)),
-                ("Load", p["bg"], white, p["border"], 10, (12, 6)),
-                ("Reply", p["bg"], white, p["border"], 13, (10, 4))]:
-            self._round_button(name + ".TButton", "AI." + name, radius, under, [
-                ("focus", hover, focus), ("pressed", "#dfe2ff", focus),
-                ("active", hover, "#c8cdf8"), (None, fill, border)])
+                ("Load", p["bg"], paper, p["border"], 10, (12, 6)),
+                ("Reply", p["bg"], paper, p["border"], 13, (10, 4))]:
+            self._round_button(name + ".TButton", f"MS.{name}.border", radius, under, [
+                ("focus", hover, focus), ("pressed", look["pressed"], focus),
+                ("active", hover, hover_line), (None, fill, border)], mid=32, wide=128)
             s.configure(name + ".TButton", padding=pad, foreground=ink, font=FONT)
-        s.configure("Load.TButton", foreground=focus, font=(FAMILY, 9, "bold"))
+        s.configure("Load.TButton", foreground=look["label"], font=(FAMILY, 9, "bold"))
         s.configure("Reply.TButton", foreground=p["muted"])
         s.configure("TCombobox", padding=(8, 6))
-        s.configure("TSeparator", lightcolor=p["bg"], darkcolor=p["border"])
-        s.map("Sidebar.Treeview", background=[("selected", "focus", "#d4d7ff"), ("selected", p["side_sel"])],
-              foreground=[("selected", focus)])
+        selected, selected_fg = look["selected"]
+        s.map("Sidebar.Treeview", background=[("selected", "focus", selected), ("selected", p["side_sel"])],
+              foreground=[("selected", selected_fg)])
 
     def _style_ttk(self, p: dict):
         s = self.style
-        # Eigene Stile nie in das native Linux-Thema schreiben (Rückkehr zu Tk-Standard).
         if "monhip" not in s.theme_names():
             s.theme_create("monhip", parent="clam")
         s.theme_use("monhip")
@@ -670,7 +610,7 @@ class ThemeManager:
               selectbackground=[("readonly", p["surface"])], selectforeground=[("readonly", p["fg"])])
         s.configure("ComboboxPopdownFrame", background=p["surface"], bordercolor=p["border"],
                     relief="solid", borderwidth=1)
-        # Großes Eingabefeld im Chat (Rahmen um ein tk.Text, siehe register_field)
+        # Großes Eingabefeld in „Medien“ (Rahmen um ein tk.Text, siehe register_field)
         self._round("MS.Input.field", 12, p["bg"], [("focus", p["surface"], p["accent"]),
                                                     (None, p["surface"], p["border"])])
         s.layout("Input.TFrame", [("MS.Input.field", {"sticky": "nswe"})])
@@ -713,7 +653,15 @@ class ThemeManager:
         s.layout("TNotebook.Tab", [("MS.Tab.tab", {"sticky": "nswe", "children": [
             ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
                 ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
-        s.configure("TSeparator", background=p["border"], lightcolor=p["bg"], darkcolor=p["bg"])
+        # Trennlinien in der Randfarbe (die eingebauten zeichnen eine helle Kante)
+        dots = [bytes(_rgb(p["border"])) * 32] * 32
+        line = self._image("MS.Separator", _png(32, 32, dots))
+        if "MS.Separator" not in self._elements:
+            thick = max(1, round(self.scale))
+            s.element_create("MS.Separator", "image", line, sticky="nswe", width=thick, height=thick)
+            self._elements.add("MS.Separator")
+        for orient in ("Horizontal", "Vertical"):
+            s.layout(f"{orient}.TSeparator", [("MS.Separator", {"sticky": "nswe"})])
         s.configure("TPanedwindow", background=p["bg"])
         s.configure("Sash", sashthickness=8, background=p["bg"], lightcolor=p["bg"], bordercolor=p["bg"])
 
@@ -776,7 +724,7 @@ class ThemeManager:
         s.configure("Top.TFrame", background=p["bg"])
         s.configure("Title.TLabel", background=p["bg"], foreground=p["fg"], font=(FONT[0], 11, "bold"))
 
-        # Anhänge über dem Eingabefeld („Kärtchen“) und Büroklammer-Knopf
+        # Anhänge über dem Eingabefeld („Kärtchen“)
         chip = p["raised"]
         self._round("MS.Chip.field", 8, p["bg"], [(None, chip, chip)], padding=0)
         s.configure("Chip.TFrame", relief="flat", borderwidth=0)
@@ -788,4 +736,3 @@ class ThemeManager:
         s.map("Chip.TButton", foreground=[("active", p["fg"])])
         self._round_button("Chip.TButton", "MS.Chip.border", 5, chip, [
             ("pressed", p["border"], p["border"]), ("active", p["hover"], p["hover"]), (None, chip, chip)])
-        s.configure("Attach.TButton", font=(FONT[0], 14), padding=(6, 0))

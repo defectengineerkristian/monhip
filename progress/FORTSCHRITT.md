@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.0.5
+## v0.0.6
 - 20.12.2026: Neue Programmier-Helfer: Tests laufen mit kurzer Auswertung (nur Fehlschläge mit Codestelle), jedes
   Python-Projekt bekommt auf Wunsch eine eigene Umgebung, und selbst gestartete Webserver lassen sich prüfen.
 - 20.12.2026: Der Agent ändert mehrere Stellen einer Datei in einem Schritt und kann den PC ansehen (Programme,

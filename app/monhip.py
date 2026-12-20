@@ -57,7 +57,7 @@ from teamwork import RoomMode
 from themes import FAMILY, THEMES, ThemeManager, mix_hex
 from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
-VERSION = "0.0.5"  # Release „v0.0.5“ auf GitHub (danach richtet sich das Update im Installer)
+VERSION = "0.0.6"  # Release „v0.0.6“ auf GitHub (danach richtet sich das Update im Installer)
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
 
 

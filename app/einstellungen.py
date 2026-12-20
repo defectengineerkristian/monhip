@@ -406,7 +406,8 @@ class EinstellungenMixin:
         self.motion_var = tk.BooleanVar(value=self.cfg["reduce_motion"])
         ttk.Checkbutton(t, text=tr("Animationen reduzieren"), variable=self.motion_var,
                         command=self._motion_changed).grid(row=0, column=2, padx=16, sticky="w")
-        ttk.Label(t, text=tr('Eigene Farben: in themes.py einen Eintrag in THEMES anpassen oder hinzufügen.'),
+        ttk.Label(t, text=tr('Solange du hier nichts wählst, richtet sich Monhip beim Start nach dem System.\n'
+                             'Eigene Farben: in themes.py einen Eintrag in THEMES anpassen oder hinzufügen.'),
                   style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
         ttk.Separator(t).grid(row=2, column=0, columnspan=2, sticky="ew", pady=14)
         self.think_title_var = tk.BooleanVar(value=self.cfg["think_titles"])
@@ -727,8 +728,8 @@ class EinstellungenMixin:
         self._meter_cache.clear()
         self._draw_meter()
         self._fix_meter_height()  # die Zeile unter der Eingabe kann je Design anders hoch sein
-        self.cfg["theme"] = self.theme.key
-        if save:
+        if save:  # selbst gewählt: gilt ab jetzt fest, auch wenn das System umstellt
+            self.cfg["theme"] = self.theme.key
             self.save_config()
 
     # ---------------------------------------------------------------- Konfiguration speichern
@@ -775,7 +776,6 @@ class EinstellungenMixin:
             "tts_speed": self._tts_speed_key(),
             "tts_auto": self.tts_auto_var.get(),
             "audiobook_voice": self._audiobook_voice(),
-            "theme": self.theme.key,
             "reduce_motion": self.motion_var.get(),
             **(self.images.settings() if hasattr(self, "images") else {}),
         })

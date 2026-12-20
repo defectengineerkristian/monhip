@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 APP = Path(__file__).resolve().parents[2] / "app"
 sys.path.insert(0, str(APP))
@@ -49,6 +50,16 @@ class Design(unittest.TestCase):
         self.assertFalse(set(OLD_KEYS) & set(THEMES))
         self.assertEqual([label_to_key(p["label"]) for p in THEMES.values()], list(THEMES))
 
+    def test_start_follows_the_system_until_chosen(self):
+        import konfig
+        import themes
+        self.assertEqual(konfig.DEFAULTS["theme"], "")
+        for dark, key in ((True, "dark"), (False, "day"), (None, "dark")):
+            with mock.patch("plattform.system_dark", return_value=dark):
+                self.assertEqual(themes.start_key(""), key)
+                for chosen in themes.THEMES:
+                    self.assertEqual(themes.start_key(chosen), chosen)
+
     @unittest.skipUnless(os.environ.get("DISPLAY") or sys.platform == "win32", "braucht einen Bildschirm")
     def test_live_theme_change(self):
         # Eigener Tk-Prozess wie im GUI-Rauchtest. Keine echten Chats oder Modelle öffnen.
@@ -87,6 +98,8 @@ class Design(unittest.TestCase):
             self.assertTrue(app.send_btn.cget("image"))
 
         try:
+            app.save_config()  # ohne eigene Wahl merkt sich Monhip kein Design
+            self.assertEqual(konfig.load_config()["theme"], "system")
             self.assertEqual(app.theme.key, "day")
             self.assertEqual(app.theme_combo.get(), "Day")
             app.input.insert("1.0", "Entwurf")

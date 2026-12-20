@@ -88,6 +88,11 @@ THEMES = {
 OLD_KEYS = {"system": "day", "light": "day", "ai": "day"}
 
 
+def start_key(chosen: str) -> str:
+    """Design beim Start: das selbst gewählte (config.json); ohne eigene Wahl hell oder dunkel wie das System."""
+    return chosen or ("day" if plattform.system_dark() is False else "dark")
+
+
 def label_to_key(label: str) -> str:
     return next((k for k, t in THEMES.items() if t["label"] == label), "dark")
 

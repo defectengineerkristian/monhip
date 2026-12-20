@@ -15,6 +15,12 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## v0.0.8
+- 20.12.2026: Ohne eigene Wahl richtet sich das Design beim Start nach dem System (hell → „Day“, dunkel → „Night“).
+  Was du unter Einstellungen → Darstellung wählst, gilt ab dann fest.
+- 20.12.2026: Der Windows-Installer sieht jetzt aus wie Monhip: Karten, runde Knöpfe und Häkchen in „Night“ und „Day“.
+  Schon Vorhandenes hat einen grünen Haken, und Pflichtteile bleiben im dunklen Design lesbar.
+
 ## v0.0.7
 - 20.12.2026: Zwei Designs in Grau/Orange: „Night“ (bisher „Dunkel“) und das neue, helle „Day“ mit gedämpftem Grau
   statt Weiß. „Windows-Standard“ und „AI-Native“ entfallen; wer sie nutzte, bekommt „Day“. Der Installer passt dazu.

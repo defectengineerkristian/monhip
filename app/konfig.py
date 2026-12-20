@@ -57,7 +57,7 @@ DEFAULTS = {
     "tts_auto": False,             # jede Antwort gleich vorlesen (im Gesprächsmodus immer)
     "audiobook_voice": hoerbuch.DEFAULT_VOICE,  # Stimme für hoerbuch_erstellen (hoerbuch.VOICES)
     "last_model": "",
-    "theme": "dark",
+    "theme": "",                   # selbst gewähltes Design (themes.THEMES); leer = wie das System
     "reduce_motion": False,
     # Teamwork
     "mode": "chat",

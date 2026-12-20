@@ -75,8 +75,8 @@ brew install ffmpeg whisper-cpp poppler   # videos, audiobooks and the microphon
 
 ## Notes
 
-- **Settings → Appearance:** choose the dark **Night** or the light **Day** theme, or tick **Reduce motion** for less
-  animation.
+- **Settings → Appearance:** choose the dark **Night** or the light **Day** theme (until you do, Monhip follows the
+  system's light or dark setting), or tick **Reduce motion** for less animation.
 - Data (settings, chats, models) is stored next to the app; set `MONHIP_DATA` to use another
   folder. The Linux package uses `~/.local/share/monhip`.
 - AMD graphics: if Qwen-Image shows color noise, choose **Compatible (slower)** under

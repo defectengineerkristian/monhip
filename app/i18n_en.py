@@ -270,7 +270,7 @@ ENGLISH = {
     'EINGABE': 'INPUT',
     'ERGEBNIS': 'RESULT',
     'Eigene': 'Custom',
-    'Eigene Farben: in themes.py einen Eintrag in THEMES anpassen oder hinzufügen.': 'Custom colors: edit or add an entry in THEMES in themes.py.',
+    'Solange du hier nichts wählst, richtet sich Monhip beim Start nach dem System.\nEigene Farben: in themes.py einen Eintrag in THEMES anpassen oder hinzufügen.': 'Until you choose one here, Monhip follows the system when it starts.\nCustom colors: edit or add an entry in THEMES in themes.py.',
     'Eigene llama-server.exe…': 'Custom llama-server.exe…',
     'Eigener Ordner': 'Built-in folder',
     'Ein freigegebener Ordner selbst kann nicht gelöscht werden.': 'A shared root folder itself cannot be deleted.',

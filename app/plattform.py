@@ -6,6 +6,7 @@ import ctypes
 import functools
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -56,6 +57,38 @@ def system_reduces_motion():
         return subprocess.run(cmd, capture_output=True, timeout=1, text=True).stdout.strip() == expected
     except (OSError, subprocess.TimeoutExpired, AttributeError):
         return False
+
+
+def system_dark() -> bool | None:
+    """Ist das System auf dunkel gestellt? None, wenn es sich nicht sagen lässt."""
+    try:
+        if WINDOWS:
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+                    return not winreg.QueryValueEx(key, "AppsUseLightTheme")[0]
+            except FileNotFoundError:  # nie umgestellt: Windows ist hell
+                return False
+        if MAC:  # der Wert fehlt, solange macOS hell ist
+            r = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, timeout=1,
+                               text=True)
+            return r.stdout.strip() == "Dark"
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            return None
+        # Portal (GNOME, KDE, Cinnamon …): 1 = dunkel, 2 = hell, 0 = keine Vorgabe; sonst die Einstellung von GNOME
+        r = subprocess.run(["gdbus", "call", "--session", "--timeout", "1", "--dest", "org.freedesktop.portal.Desktop",
+                            "--object-path", "/org/freedesktop/portal/desktop", "--method",
+                            "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"],
+                           capture_output=True, timeout=2, text=True)
+        found = re.search(r"uint32 (\d)", r.stdout)
+        if found:
+            return found.group(1) == "1"
+        r = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"], capture_output=True,
+                           timeout=1, text=True)
+        return "dark" in r.stdout if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def data_home() -> Path:

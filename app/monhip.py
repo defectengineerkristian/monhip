@@ -54,10 +54,10 @@ from konfig import load_config, same_path
 from modelle import ModelleMixin
 from sprache import SpracheMixin
 from teamwork import RoomMode
-from themes import FAMILY, ThemeManager, mix_hex
+from themes import FAMILY, ThemeManager, mix_hex, start_key
 from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
-VERSION = "0.0.7"  # Release „v0.0.7“ auf GitHub (danach richtet sich das Update im Installer)
+VERSION = "0.0.8"  # Release „v0.0.8“ auf GitHub (danach richtet sich das Update im Installer)
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
 
 
@@ -176,7 +176,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.images = bilder.ImageMode(self, self.image_side, self.main_frame)  # Bereich „Medien“ (Bilder, Videos, 3D)
         self.layout = ki_design.Layout(self)
         self._build_settings()
-        self.set_theme(self.cfg.get("theme", "dark"), save=False)
+        self.set_theme(start_key(self.cfg["theme"]), save=False)
         self.sources = quellen.SourcePanel(self, before=self.main_frame)
         self._sources_open = False           # vor dem Wechsel ins Teamwork offen? (danach wieder)
         self.browser = browserpanel.BrowserPanel(self, before=self.main_frame,

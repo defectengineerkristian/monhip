@@ -56,6 +56,27 @@ class PlatformBasics(unittest.TestCase):
         if plattform.WINDOWS:
             self.assertEqual(WHEEL_EVENTS, ("<MouseWheel>",))  # Windows: Bindungen wie bisher
 
+    def test_system_dark(self):
+        """Hell oder dunkel wie das System; Antworten von macOS, dem Portal und GNOME nachgestellt."""
+        self.assertIn(plattform.system_dark(), (True, False) if plattform.WINDOWS else (True, False, None))
+
+        def asked(mac, *answers):
+            runs = [a if isinstance(a, Exception) else subprocess.CompletedProcess([], a[0], a[1], "") for a in answers]
+            with mock.patch.multiple(plattform, WINDOWS=False, MAC=mac), \
+                    mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x"}), \
+                    mock.patch("plattform.subprocess.run", side_effect=runs):
+                return plattform.system_dark()
+        self.assertIs(asked(True, (0, "Dark\n")), True)
+        self.assertIs(asked(True, (1, "")), False)
+        for number, dark in ((0, False), (1, True), (2, False)):
+            self.assertIs(asked(False, (0, f"(<<uint32 {number}>>,)\n")), dark)
+        self.assertIs(asked(False, (1, ""), (0, "'prefer-dark'\n")), True)
+        self.assertIs(asked(False, (1, ""), (0, "'default'\n")), False)
+        self.assertIsNone(asked(False, (1, ""), (1, "")))
+        self.assertIsNone(asked(False, FileNotFoundError()))
+        with mock.patch.multiple(plattform, WINDOWS=False, MAC=False), mock.patch.dict(os.environ, clear=True):
+            self.assertIsNone(plattform.system_dark())
+
     def test_start_detached(self):
         """Neustart (z. B. nach dem Sprachwechsel): unabhängiger Prozess, der von selbst läuft."""
         with tempfile.TemporaryDirectory() as d:

@@ -212,7 +212,7 @@ class SourcePanel:
             self.outer.after_cancel(self._slide)
             self._slide = None
         start = int(float(self.outer.cget("width")))
-        if not animate or start == goal or not self.app.root.winfo_viewable():
+        if not animate or self.app.theme.reduce_motion or start == goal or not self.app.root.winfo_viewable():
             self._settle(goal)
             return
         t0 = last = time.monotonic()

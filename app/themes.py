@@ -50,6 +50,23 @@ THEMES = {
             "people": ["#e3896a", "#7ec699", "#8fb4f0", "#d7a0e8", "#e8c46a", "#6fd1d1"],
         },
     },
+    "ai": {
+        "label": tr("AI-Native (experimentell)"),
+        "dark": False,
+        "bg": "#f5f5f5", "sidebar": "#ffffff", "side_sel": "#e9eaff", "side_hover": "#f3f4fa",
+        "surface": "#ffffff", "raised": "#ebedf2", "hover": "#dfe3ef", "border": "#d9dce6",
+        "fg": "#202438", "muted": "#555e74", "accent": "#4945bd", "accent_hover": "#3731a5",
+        "accent_fg": "#ffffff", "select_bg": "#d4e4ff", "select_fg": "#172554",
+        "chat": {
+            "fg": "#202438", "muted": "#555e74", "accent": "#4945bd",
+            "bubble": "#e5e7ff", "bubble_fg": "#27255e",
+            "code_bg": "#eff2f8", "code_hdr": "#e6eaf2", "code_fg": "#232a46",
+            "think_bg": "#eceef7", "think_fg": "#454c63", "link": "#1d4eb0", "rule": "#d9dce6",
+            "error": "#b42331", "ok": "#047454", "warn": "#914009",
+            "kw": "#6b31a6", "str": "#126449", "com": "#545e74", "num": "#934112",
+            "people": ["#4945bd", "#047454", "#1d4eb0", "#792ca8", "#914009", "#106173"],
+        },
+    },
     "system": {  # Aussehen des Systems: unter Windows „vista“, sonst „clam“
         "label": tr('Windows-Standard') if sys.platform == "win32" else tr('Tk-Standard'),
         "dark": False,
@@ -314,6 +331,7 @@ class ThemeManager:
         self.native = ("vista" if "vista" in names else
                        "clam" if sys.platform.startswith("linux") and "clam" in names else self.style.theme_use())
         self.key = "system"
+        self.reduce_motion = False
         self.pal: dict | None = None
         self._texts: list[tk.Text] = []
         self._lists: list[tk.Listbox] = []
@@ -409,7 +427,7 @@ class ThemeManager:
         win.update_idletasks()      # jetzt existiert der Windows-Rahmen …
         set_titlebar(win, self.pal)  # … und die Farbe greift
         no_resize_redraw(win)
-        fade(win, 0.0, 1.0, fade_ms)
+        fade(win, 0.0, 1.0, 0 if self.reduce_motion else fade_ms)
 
     # ------------------------------------------------------------ Anwenden
 
@@ -427,7 +445,7 @@ class ThemeManager:
             s.configure("Accent.TButton", font=(FONT[0], 9, "bold"))
             s.configure("Sidebar.Treeview", rowheight=self.row_height, font=(FONT[0], 10))
             s.configure("Sidebar.TButton", anchor="w", padding=(10, 6), font=(FONT[0], 10))
-            s.configure("Sidebar.TLabel", foreground="#555555", font=(FONT[0], 8, "bold"))
+            s.configure("Sidebar.TLabel", padding=0, foreground="#555555", font=(FONT[0], 8, "bold"))
             s.configure("Title.TLabel", font=(FONT[0], 11, "bold"))
             s.configure("Chip.TFrame", relief="solid", borderwidth=1)
             s.configure("Chip.TLabel", font=(FONT[0], 9))
@@ -440,6 +458,8 @@ class ThemeManager:
             s.configure("SidebarOk.TLabel", foreground="#26a269", font=(FONT[0], 8))
             s.configure("SidebarWarn.TLabel", foreground="#c01c28", font=(FONT[0], 8))
             s.configure("Attach.TButton", font=(FONT[0], 14), padding=(6, 0))
+        if key == "ai":
+            self._style_ai()
         # Icons: Abstand zum Text und Farben des Designs (die Icon-Bilder werden neu gemalt)
         self.style.configure(".", space=round(7 * self.scale))
         p, c = self.pal, THEMES[key]["chat"]
@@ -554,9 +574,49 @@ class ThemeManager:
             ("Button.padding", {"sticky": "nswe", "children": [
                 ("Button.label", {"sticky": "nswe"})]})]})])
 
+    def _style_ai(self):
+        """Stile für die helle Chatansicht. Eigene Elemente halten die normalen Designs unverändert."""
+        s, p = self.style, self.pal
+        white, ink = p["surface"], p["fg"]
+        focus, hover = "#4945bd", "#eef0ff"
+        s.configure("Brand.TLabel", background=white, foreground=ink, font=(FAMILY, 15, "bold"))
+        s.configure("Title.TLabel", font=(FAMILY, 13, "bold"))
+        s.configure("Sidebar.TLabel", padding=(9, 4))
+        s.configure("Sidebar.TButton", padding=(10, 8))
+        s.configure("Sidebar.Treeview", rowheight=round(37 * self.scale))
+        s.configure("TCheckbutton", focuscolor=focus)
+        s.configure("TRadiobutton", focuscolor=focus)
+        s.configure("Sidebar.TCheckbutton", focuscolor=focus)
+        self._round("AI.Composer", 20, p["bg"], [("focus", white, "#6366f1"), (None, white, "#858da3")])
+        s.layout("Composer.TFrame", [("AI.Composer", {"sticky": "nswe"})])
+        s.configure("Composer.TFrame", background=white)
+        s.configure("ComposerField.TFrame", background=white)
+        s.configure("Send.Tool.TButton", padding=2)
+        self._round_button("New.Sidebar.TButton", "AI.New", 11, white, [
+            ("focus", hover, focus), ("active", "#e0e3ff", "#d0d5ff"), (None, hover, "#e1e4ff")])
+        s.configure("New.Sidebar.TButton", font=(FAMILY, 10, "bold"), foreground=focus, padding=(12, 9))
+        for name, under, fill, border, radius, pad in [
+                ("Tool", white, white, white, 12, (7, 6)),
+                ("Header", p["bg"], p["bg"], p["bg"], 9, (7, 6)),
+                ("Load", p["bg"], white, p["border"], 10, (12, 6)),
+                ("Reply", p["bg"], white, p["border"], 13, (10, 4))]:
+            self._round_button(name + ".TButton", "AI." + name, radius, under, [
+                ("focus", hover, focus), ("pressed", "#dfe2ff", focus),
+                ("active", hover, "#c8cdf8"), (None, fill, border)])
+            s.configure(name + ".TButton", padding=pad, foreground=ink, font=FONT)
+        s.configure("Load.TButton", foreground=focus, font=(FAMILY, 9, "bold"))
+        s.configure("Reply.TButton", foreground=p["muted"])
+        s.configure("TCombobox", padding=(8, 6))
+        s.configure("TSeparator", lightcolor=p["bg"], darkcolor=p["border"])
+        s.map("Sidebar.Treeview", background=[("selected", "focus", "#d4d7ff"), ("selected", p["side_sel"])],
+              foreground=[("selected", focus)])
+
     def _style_ttk(self, p: dict):
         s = self.style
-        s.theme_use("clam")
+        # Eigene Stile nie in das native Linux-Thema schreiben (Rückkehr zu Tk-Standard).
+        if "monhip" not in s.theme_names():
+            s.theme_create("monhip", parent="clam")
+        s.theme_use("monhip")
         flat = dict(lightcolor=p["bg"], darkcolor=p["bg"], bordercolor=p["border"])
 
         s.configure(".", background=p["bg"], foreground=p["fg"], fieldbackground=p["surface"],
@@ -654,7 +714,7 @@ class ThemeManager:
         s.layout("TNotebook.Tab", [("MS.Tab.tab", {"sticky": "nswe", "children": [
             ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
                 ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
-        s.configure("TSeparator", background=p["border"])
+        s.configure("TSeparator", background=p["border"], lightcolor=p["bg"], darkcolor=p["bg"])
         s.configure("TPanedwindow", background=p["bg"])
         s.configure("Sash", sashthickness=8, background=p["bg"], lightcolor=p["bg"], bordercolor=p["bg"])
 
@@ -684,7 +744,7 @@ class ThemeManager:
         # Seitenleiste mit Chatliste
         sb = p["sidebar"]
         s.configure("Sidebar.TFrame", background=sb)
-        s.configure("Sidebar.TLabel", background=sb, foreground=p["muted"], font=(FONT[0], 8, "bold"))
+        s.configure("Sidebar.TLabel", padding=0, background=sb, foreground=p["muted"], font=(FONT[0], 8, "bold"))
         s.configure("Sidebar.TButton", foreground=p["fg"], anchor="w", padding=(10, 6), font=(FONT[0], 10))
         # „selected“: gewählter Unterbereich bleibt markiert
         self._round_button("Sidebar.TButton", "MS.Sidebar.border", 8, sb, [

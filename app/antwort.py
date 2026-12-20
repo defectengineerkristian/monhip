@@ -94,8 +94,12 @@ class AntwortMixin:
 
     def _send_label(self, stop: bool):
         """Senden-Knopf: „Senden“ bzw. während einer Antwort „Stopp“ mit Icon."""
-        self.send_btn.configure(text=tr('Stopp') if stop else tr('Senden'),
-                                **(icons.opts("stop", "accent_fg") if stop else {"image": ""}))
+        label = tr('Stopp') if stop else tr('Senden')
+        if self.layout.enabled:
+            self.send_btn.configure(text=label, image=self.layout.send_image(stop), compound="image")
+        else:
+            self.send_btn.configure(text=label, **(icons.opts("stop", "accent_fg") if stop else
+                                                   {"image": "", "compound": "left"}))
 
     def send(self):
         text = self.input.get("1.0", tk.END).strip()
@@ -297,7 +301,7 @@ class AntwortMixin:
             q = self.stream_q
             backlog = sum(len(d) for k, d in q if k == "content")
             # nach „Stopp“ den Rest sofort zeigen statt weiter zu „tippen“
-            budget = backlog if self.stop_event.is_set() else max(3, -(-backlog // 6))
+            budget = backlog if self.stop_event.is_set() or self.theme.reduce_motion else max(3, -(-backlog // 6))
             text, reasoning = [], []
 
             def flush():

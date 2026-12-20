@@ -194,6 +194,14 @@ class ModeSwitch(tk.Canvas):
         self.bind("<Button-1>", self._on_click)
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", lambda e: self._set_hover(None))
+        self.bind("<Left>", lambda e: self._move(-1))
+        self.bind("<Right>", lambda e: self._move(1))
+
+    def _move(self, step):
+        keys = [key for key, _ in self.items]
+        if self.value in keys:
+            self.command(keys[(keys.index(self.value) + step) % len(keys)])
+        return "break"
 
     # ------------------------------------------------------------ Außen
 

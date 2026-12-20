@@ -75,6 +75,9 @@ brew install ffmpeg whisper-cpp poppler   # videos, audiobooks and the microphon
 
 ## Notes
 
+- Try **Settings → Appearance → Theme → AI-Native (experimental)** for a light conversation view. Choose your
+  previous design to switch back. **Reduce motion** is available on the same tab.
+
 - Data (settings, chats, models) is stored next to the app; set `MONHIP_DATA` to use another
   folder. The Linux package uses `~/.local/share/monhip`.
 - AMD graphics: if Qwen-Image shows color noise, choose **Compatible (slower)** under

@@ -401,6 +401,9 @@ class EinstellungenMixin:
         self.theme_combo.bind("<<ComboboxSelected>>",
                               lambda e: self.set_theme(label_to_key(self.theme_var.get())))
         self.theme.register_combo(self.theme_combo)
+        self.motion_var = tk.BooleanVar(value=self.cfg["reduce_motion"])
+        ttk.Checkbutton(t, text=tr("Animationen reduzieren"), variable=self.motion_var,
+                        command=self._motion_changed).grid(row=0, column=2, padx=16, sticky="w")
         ttk.Label(t, text=tr('Eigene Farben: in themes.py einen Eintrag in THEMES anpassen oder hinzufügen.'),
                   style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
         ttk.Separator(t).grid(row=2, column=0, columnspan=2, sticky="ew", pady=14)
@@ -693,9 +696,19 @@ class EinstellungenMixin:
         self.save_config()
         self.settings_win.withdraw()
 
+    def _motion_changed(self):
+        self.theme.reduce_motion = self.motion_var.get() or plattform.system_reduces_motion()
+        for view in (self.view, self.room_view):
+            view.reduce_motion = self.theme.reduce_motion
+            if view.reduce_motion:
+                view._stop_scroll()
+            view.refresh_motion()
+
     def set_theme(self, key: str, save: bool = True):
         theme = self.theme.apply(key)
         self.theme_var.set(theme["label"])
+        self._motion_changed()
+        self.layout.apply(self.theme.key == "ai")
         self.view.apply_theme(theme["chat"])
         self.room_view.apply_theme(theme["chat"])
         p = self.theme.pal
@@ -772,6 +785,7 @@ class EinstellungenMixin:
             "tts_auto": self.tts_auto_var.get(),
             "audiobook_voice": self._audiobook_voice(),
             "theme": self.theme.key,
+            "reduce_motion": self.motion_var.get(),
             **(self.images.settings() if hasattr(self, "images") else {}),
         })
         try:

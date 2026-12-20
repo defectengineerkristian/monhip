@@ -1,6 +1,11 @@
 """Englische Oberflächentexte; deutsche Originale dienen als stabile Übersetzungsschlüssel."""
 
 ENGLISH = {
+    'AI-Native (experimentell)': 'AI-Native (experimental)',
+    'Animationen reduzieren': 'Reduce motion',
+    'Dateien anhängen': 'Attach files',
+    'Modell entladen': 'Unload model',
+    'Diktieren': 'Dictate',
     '\n\n*(Fehler auf dem Rechner von {0}: {1})*': "\n\n*(Error on {0}'s computer: {1})*",
     '\n\n*[gestoppt]*': '\n\n*[stopped]*',
     '\n\nAchtung: direkt auf den Haupt-Branch.': '\n\nCaution: directly onto the main branch.',

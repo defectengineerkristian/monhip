@@ -42,7 +42,7 @@ class SpracheMixin:
             try:
                 path = self.recorder.stop()
             except RuntimeError as e:
-                self.mic_btn.configure(width=2, **icons.only("mic", size=18))
+                self.mic_btn.configure(width=2, **icons.only("mic", size=18, label=tr("Diktieren")))
                 dialogs.showerror(tr('Spracherkennung'), tr('Die Aufnahme konnte nicht gespeichert werden: {0}', e))
                 return
             self._transcribing = True
@@ -86,7 +86,7 @@ class SpracheMixin:
 
     def _dictated(self, text: str, err: str | None):
         self._transcribing = False
-        self.mic_btn.configure(width=2, **icons.only("mic", size=18))
+        self.mic_btn.configure(width=2, **icons.only("mic", size=18, label=tr("Diktieren")))
         if err:
             dialogs.showerror(tr('Spracherkennung'), err)
             return
@@ -197,7 +197,7 @@ class SpracheMixin:
                     self.download_tts(confirm=False)
             return
         self.talk_mode = True
-        self.talk_btn.configure(**icons.only("headset", "accent", size=18))
+        self.talk_btn.configure(**icons.only("headset", "accent", size=18, label=tr("Gesprächsmodus")))
         self.view.note(tr('Gesprächsmodus: Sprich einfach – ein Klick aufs Mikrofon schickt ab, die Antwort wird '
                           'vorgelesen. Der Kopfhörer-Knopf beendet ihn.'))
         if not (self.recorder.active or self._transcribing or self.busy):
@@ -207,10 +207,10 @@ class SpracheMixin:
         if not self.talk_mode:
             return
         self.talk_mode = False
-        self.talk_btn.configure(**icons.only("headset", size=18))
+        self.talk_btn.configure(**icons.only("headset", size=18, label=tr("Gesprächsmodus")))
         if self.recorder.active:
             self.recorder.cancel()
-            self.mic_btn.configure(width=2, **icons.only("mic", size=18))
+            self.mic_btn.configure(width=2, **icons.only("mic", size=18, label=tr("Diktieren")))
         self.speaker.stop()
 
     def download_tts(self, confirm=True):

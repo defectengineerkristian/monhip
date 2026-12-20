@@ -29,6 +29,7 @@ import experte
 import filedrop
 import icons
 import images
+import ki_design
 import konfig
 import llamacpp
 import teamwork_projekt as projekt
@@ -56,7 +57,7 @@ from teamwork import RoomMode
 from themes import FAMILY, THEMES, ThemeManager, mix_hex
 from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
-VERSION = "0.0.4"  # Release „v0.0.4“ auf GitHub (danach richtet sich das Update im Installer)
+VERSION = "0.0.5"  # Release „v0.0.5“ auf GitHub (danach richtet sich das Update im Installer)
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
 
 
@@ -173,6 +174,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._build_sidebar()
         self._build_main()
         self.images = bilder.ImageMode(self, self.image_side, self.main_frame)  # Bereich „Medien“ (Bilder, Videos, 3D)
+        self.layout = ki_design.Layout(self)
         self._build_settings()
         self.set_theme(self.cfg.get("theme", "dark"), save=False)
         self.sources = quellen.SourcePanel(self, before=self.main_frame)
@@ -252,8 +254,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         top = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         top.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(top, text=tr('CHATS'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
-        ttk.Button(top, text=tr('Neuer Chat'), style="Sidebar.TButton", command=self.new_chat,
-                   **icons.opts("add", lower=1)).pack(fill=tk.X)
+        self.new_chat_btn = ttk.Button(top, text=tr('Neuer Chat'), style="Sidebar.TButton", command=self.new_chat,
+                                       **icons.opts("add", lower=1))
+        self.new_chat_btn.pack(fill=tk.X)
         self._build_expert_section(self.chat_side)
 
         lf = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 0, 2, 0))
@@ -305,8 +308,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         top.pack(side=tk.TOP, fill=tk.X)
         self.title_var = tk.StringVar(value=tr('Neuer Chat'))
         # width=1 + Gewicht: langer Titel wird abgeschnitten, statt die Modellauswahl zu verdrängen
-        ttk.Label(top, textvariable=self.title_var, style="Title.TLabel", width=1).grid(
-            row=0, column=0, rowspan=2, sticky="ew", padx=(0, 12))
+        self.chat_title = ttk.Label(top, textvariable=self.title_var, style="Title.TLabel", width=1)
+        self.chat_title.grid(row=0, column=0, rowspan=2, sticky="ew", padx=(0, 12))
         self.model_var = tk.StringVar()
         self.model_combo = ttk.Combobox(top, textvariable=self.model_var, state="readonly", width=34)
         self.model_combo.grid(row=0, column=2, sticky="e")
@@ -315,13 +318,14 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.load_btn = ttk.Button(top, text=tr('Modell laden'), style="Accent.TButton", command=self.load_model,
                                    **icons.opts("play", "accent_fg"))
         self.load_btn.grid(row=0, column=3, padx=(6, 0))
-        ttk.Button(top, width=3, command=self.unload_model, **icons.only("stop")).grid(row=0, column=4, padx=(4, 0))
+        self.unload_btn = ttk.Button(top, width=3, command=self.unload_model, **icons.only("stop"))
+        self.unload_btn.grid(row=0, column=4, padx=(4, 0))
         # Seitenleiste „Quellen & Recherche“ (öffnet sich sonst von selbst, wenn die KI recherchiert)
         self.sources_btn = ttk.Button(top, width=3, command=lambda: self.sources.toggle(), **icons.only("page"))
         self.sources_btn.grid(row=0, column=5, padx=(10, 0))
         # Browser in der Seitenleiste – teilt das Modell mit dem Nutzer (Anmeldung, Captcha)
-        ttk.Button(top, width=3, command=lambda: self.browser.toggle(), **icons.only("globe")).grid(
-            row=0, column=6, padx=(4, 0))
+        self.browser_btn = ttk.Button(top, width=3, command=lambda: self.browser.toggle(), **icons.only("globe"))
+        self.browser_btn.grid(row=0, column=6, padx=(4, 0))
         self.status_var = tk.StringVar(value=tr('Kein Modell geladen'))
         self._status_base = (tr('Kein Modell geladen'), False)  # _set_status ohne Zusatz der Rechenstation
         self._status_labels = [ttk.Label(top, textvariable=self.status_var, style="Muted.TLabel")]
@@ -358,8 +362,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._inp_frame = inp
         self.send_btn = ttk.Button(inp, text=tr('Senden'), style="Accent.TButton", width=8, command=self._send_or_stop)
         self.send_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
-        ttk.Button(inp, style="Attach.TButton", width=2, command=self.pick_attachments, **icons.only("add", size=18)).pack(
-            side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+        self.attach_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.pick_attachments,
+                                     **icons.only("add", size=18))
+        self.attach_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
         self.mic_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.toggle_dictation,
                                   **icons.only("mic", size=18))
         self.mic_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
@@ -367,7 +372,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.talk_btn = ttk.Button(inp, style="Attach.TButton", width=2, command=self.toggle_talk,
                                    **icons.only("headset", size=18))
         self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        field = ttk.Frame(inp, style="Input.TFrame")  # zeichnet Fläche und runden Rand um das Textfeld
+        field = self.field = ttk.Frame(inp, style="Input.TFrame")  # zeichnet Fläche und runden Rand um das Textfeld
         field.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.input = tk.Text(field, height=2, width=1, wrap=tk.WORD, font=(FAMILY, 11), padx=8, pady=4)
         self.input.pack(fill=tk.BOTH, expand=True)
@@ -384,6 +389,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         box.columnconfigure(0, weight=1)
         self.chat_frame, self.chat, self.view = self._make_chat_view(box)
         self.room_frame, self.room_chat, self.room_view = self._make_chat_view(box)
+        self.view.cards_ui = ki_design.AnswerCards(self.view)
         self.view.on_quote = self.set_quote  # „Antworten“ nur im normalen Chat
         self.chat_frame.grid(row=0, column=0, sticky="nsew")
         self.room_frame.grid(row=0, column=0, sticky="nsew")
@@ -412,7 +418,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         first, before = self.mode is None, self.mode
         self.mode = self.cfg["mode"] = mode
         room, images = mode == "room", mode == "images"
-        self.mode_switch.select(mode, animate=not first)
+        self.mode_switch.select(mode, animate=not first and not self.theme.reduce_motion)
         self.room.mentions.hide()
         self._draw_meter()  # im Teamwork: Kontext der eigenen KI
         if room:
@@ -1068,6 +1074,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             bar.pack_forget()
             return
         bar.pack(side=tk.BOTTOM, fill=tk.X, after=self._inp_frame)
+        self.layout.align(self.main_content.winfo_width())
         if self.quote:
             short = " ".join(self.quote.split())
             short = short if len(short) <= 90 else short[:89].rstrip() + "…"
@@ -1218,6 +1225,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.ctx_text.set(f"{label} {'' if exact else '≈ '}{fmt(used)} / {fmt(total)}  ·  {round(frac * 100)} %")
         col = self.theme_chat()
         color = col["ok"] if frac < 0.75 else col["warn"] if frac < 0.9 else col["error"]
+        if self.layout.enabled and frac < 0.75:
+            color = "#10b981"
         w, h = int(c.cget("width")), int(c.cget("height"))
         track = mix_hex(bg, col["muted"], 0.35)
         rounded(c, self._meter_cache, 0, 0, w, h, h // 2, track, bg)

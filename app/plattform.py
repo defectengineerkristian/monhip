@@ -37,6 +37,27 @@ DEVNULL = subprocess.DEVNULL
 CODE_DIR = Path(__file__).resolve().parent.parent  # Monhip.pyw und app/
 
 
+@functools.lru_cache(maxsize=1)
+def system_reduces_motion():
+    """Die vom jeweiligen Desktop angebotene Einstellung verwenden, sofern verfügbar."""
+    try:
+        if WINDOWS:
+            enabled = ctypes.c_int()
+            return bool(ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
+                        and not enabled.value)
+        if MAC:
+            cmd = ["defaults", "read", "com.apple.universalaccess", "reduceMotion"]
+            expected = "1"
+        elif os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            cmd = ["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"]
+            expected = "false"
+        else:
+            return False
+        return subprocess.run(cmd, capture_output=True, timeout=1, text=True).stdout.strip() == expected
+    except (OSError, subprocess.TimeoutExpired, AttributeError):
+        return False
+
+
 def data_home() -> Path:
     """Basis für Programmdaten nach XDG (~/.local/share)."""
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")

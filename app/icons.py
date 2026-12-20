@@ -174,10 +174,10 @@ def opts(name: str, role: str = "fg", size: int = 16, **kw) -> dict:
     return {"image": s, "compound": "left"} if s else {}
 
 
-def only(name: str, role: str = "fg", size: int = 16, **kw) -> dict:
+def only(name: str, role: str = "fg", size: int = 16, label: str = "", **kw) -> dict:
     """Optionen für einen ttk-Knopf nur mit Icon (ohne Icon-Schrift: das Ersatzzeichen als Text)."""
     s = spec(name, role, size, **kw)
-    return {"image": s, "compound": "image", "text": ""} if s else {"text": GLYPHS[name][1], "image": ""}
+    return {"image": s, "compound": "image", "text": label} if s else {"text": GLYPHS[name][1], "image": ""}
 
 
 def retint(colors: dict):

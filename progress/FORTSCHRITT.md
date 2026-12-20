@@ -14,7 +14,9 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.0.4
+## v0.0.5
+- 20.12.2026: Unter Einstellungen → Darstellung gibt es das optionale Design „AI-Native (experimentell)“ mit
+  Antwortkarten, kompakter Eingabe und Tippanzeige. Animationen lassen sich reduzieren.
 - 19.12.2026: Der Agent ändert Textdateien, ohne ihre Zeichenkodierung oder Zeilenenden umzustellen – Umlaute in alten
   CSV-Dateien und PowerShell-Skripten bleiben lesbar (auch im Teamwork-Projektordner).
 - 19.12.2026: Die Suche in Dateien ist beim zweiten Mal viel schneller und findet Text jetzt auch in großen PDFs.

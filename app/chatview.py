@@ -18,6 +18,7 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 import icons
+import ki_design
 import plattform
 from markdown_lite import ListLevels, classify, closes_fence, inline, is_separator_row, plain, split_row
 from themes import FAMILY, mix_hex
@@ -102,6 +103,8 @@ class ChatView:
         self._stick = True  # unten „kleben“ – nur eigenes Scrollen des Nutzers hebt es auf
         self._padx = None
         self._sb = None              # Scrollbalken (attach_scrollbar) – fixed_column lässt ihm seinen Platz
+        self.cards_ui = None  # Nur der Einzelchat bekommt Karten. Teamwork hat eigene Absender und Slots.
+        self.reduce_motion = False
         self.active = True           # vorn sichtbar (set_active)
         self._bubble_w = None
         self._layout_job = None
@@ -306,6 +309,11 @@ class ChatView:
         T("uver_off", foreground=mix_hex(self.bg, col["muted"], 0.4))
         self._corners.clear()
         self._refresh_actions()
+        if self.cards_ui:
+            self.cards_ui.apply(col is ki_design.PALETTE["chat"])
+            if self._pending:
+                self.hide_pending()
+                self.show_pending(self._pending_label)
         self._redraw_bubbles()
 
     def _readonly(self):
@@ -320,6 +328,10 @@ class ChatView:
                "Control_R", "Alt_L", "Alt_R", "Escape", "Caps_Lock"}
 
         def key(e):
+            if e.keysym in ("Tab", "ISO_Left_Tab") and str(e.widget.cget("takefocus")) == "1":
+                target = e.widget.tk_focusPrev() if e.state & 1 else e.widget.tk_focusNext()
+                target.focus_set()
+                return "break"
             ctrl = e.state & 0x0004
             if e.keysym in nav or (ctrl and e.keysym.lower() in ("c", "a", "insert", "slash")):
                 return None
@@ -368,6 +380,10 @@ class ChatView:
         self._sb = sb
         sb.configure(command=command, cursor="arrow")  # sonst erbte er den Zeiger des Rahmens (_set_cursor)
 
+    @property
+    def modern(self):
+        return bool(self.cards_ui and self.cards_ui.enabled)
+
     def fixed_column(self):
         """Textfeld mit fester Breite mittig in seinen Rahmen setzen statt über die ganze Breite – beim Ziehen am
         Fensterrand
@@ -397,7 +413,7 @@ class ChatView:
         sb = self._sb.winfo_reqwidth() if self._sb else 0
         avail = max(1, (e.width if e else frame.winfo_width()) - sb)
         height = e.height if e else frame.winfo_height()
-        width = min(avail, self._s(MAX_COLUMN) + 2 * self._padx)
+        width = min(avail, self._s(ki_design.COLUMN if self.modern else MAX_COLUMN) + 2 * self._padx)
         if self._col_job:
             self.t.after_cancel(self._col_job)
             self._col_job = None
@@ -450,6 +466,8 @@ class ChatView:
         self._live.clear()
         self._pending = False
         self._pendings.clear()
+        if self.cards_ui:
+            self.cards_ui.clear()
         self._slots.clear()
         self._at, self._pend_tag = "end-1c", "pending"
         self.md = None
@@ -479,6 +497,8 @@ class ChatView:
     def placeholder(self, title: str, sub: str):
         self.clear()
         with self._edit(follow=False):
+            if self.cards_ui:
+                self.cards_ui.add("welcome")
             self.t.insert("end", title + "\n", "placeholder")
             self.t.insert("end", sub, "placeholder_sub")
         self.is_placeholder = True
@@ -674,7 +694,8 @@ class ChatView:
         w, h = x2 + pad, max(y2 - y1 + 2 * pad, 2 * r + 2)
         c.configure(width=w, height=h, background=self.bg)
         self._rounded(c, 0, 0, w, h, r, self.col["code_hdr"])
-        c.create_rectangle(pad, pad, pad + bar, h - pad, fill=self.col["accent"], outline="")
+        accent = "#3b82f6" if self.modern else self.col["accent"]
+        c.create_rectangle(pad, pad, pad + bar, h - pad, fill=accent, outline="")
         c.tag_raise(tid)
 
     # ---------------------------------------------------------------- Gruppenchat: andere Teilnehmer (links)
@@ -758,7 +779,7 @@ class ChatView:
     def _area_width(self) -> int:
         w = self.t.winfo_width()
         if w <= 1:
-            w = self._s(MAX_COLUMN) + 2 * self._s(24)
+            w = self._s(ki_design.COLUMN if self.modern else MAX_COLUMN) + 2 * self._s(24)
         pad = self._padx if self._padx is not None else int(self.t.cget("padx"))
         return max(self._s(200), w - 2 * pad - 4)
 
@@ -929,6 +950,8 @@ class ChatView:
         self._layout_job = None
         if self.t.winfo_width() <= 1:
             return
+        if self.cards_ui:
+            self.cards_ui.resize()
         if self._bubble_max() != self._bubble_w:
             self._redraw_bubbles()
         if self._stick:
@@ -970,6 +993,8 @@ class ChatView:
             if new and self._after_block():
                 self.t.insert(self._at, "\n", "gap")
                 self.t.mark_set(self.md["mark"], self._at)
+            if new and self.cards_ui:
+                self.cards_ui.add("start")
             if lines or not self.incremental:  # fertige Zeilen: angefangene weg, dann endgültig setzen
                 self.t.delete(self.md["mark"], self._at)
                 md["shown"] = []
@@ -1043,6 +1068,8 @@ class ChatView:
                 self._code_end()
             while self.t.get(f"{self._at}-1c") == "\n" and "gap" in self.t.tag_names(f"{self._at}-1c"):
                 self.t.delete(f"{self._at}-1c")
+            if self.cards_ui:
+                self.cards_ui.add("end")
         self.md = None
 
     def _md_line(self, line: str, partial: bool, following: str | None = None):
@@ -1133,6 +1160,8 @@ class ChatView:
             # Tabstopp genau beim Einzug: Text nach dem Aufzählungszeichen und Folgezeilen stehen bündig
             self.t.tag_configure(tag, lmargin1=lm1, lmargin2=lm2, tabs=(lm2,))
             self._indent_tags.add(tag)
+            if self.modern:
+                self.cards_ui.indent(tag)
         base = ("li", tag)
         self._ins(prefix, base + ("bullet",))
         self._ins("\t", base)
@@ -1206,7 +1235,7 @@ class ChatView:
             font = self.f_bold if header and ri == 0 else self.f_base
             for c, txt in enumerate(row):
                 natural[c] = max(natural[c], font.measure(txt))
-        avail = self._area_width() - self._s(8) - gutter * (ncols - 1)
+        avail = self._area_width() - self._s(48 if self.modern else 8) - gutter * (ncols - 1)
         widths = self._fit(natural, max(avail, ncols * self._s(40)))
         stops, x = [], 0
         for w in widths[:-1]:
@@ -1270,7 +1299,14 @@ class ChatView:
         self._ensure()
         self.md_finish()
         with self._edit():
-            self._put(self._at, self._icon("think", 10, "  ") + [(label, ())], ("think_hdr", "live", self._pend_tag))
+            self._pending_label = label
+            if self.modern:
+                for i in range(3):
+                    self.t.insert(self._at, "● ", ("think_hdr", f"pulse{i}", self._pend_tag))
+                self.t.insert(self._at, "  " + label, ("think_hdr", self._pend_tag))
+                self._dots(time.monotonic())
+            else:
+                self._put(self._at, self._icon("think", 10, "  ") + [(label, ())], ("think_hdr", "live", self._pend_tag))
             self.t.insert(self._at, "\n", ("think_hdr", self._pend_tag))
         self._pending = True
         self._pendings.add(self._pend_tag)
@@ -1484,6 +1520,7 @@ class ChatView:
         self.md_finish()
         n = self._new("copy", text=raw)
         with self._edit():
+            start = self.t.index(self._at)
             self._put(self._at, self._copy_label(), ("footer", "clickable", f"cpy:{n}"))
             if speak:
                 k = self._new("action", fn=lambda: speak(raw))
@@ -1494,6 +1531,9 @@ class ChatView:
             if tps:
                 self.t.insert(self._at, tr('      {0:.1f} Tokens/s', tps).replace(".", ","), "footer")
             self.t.insert(self._at, "\n", "footer")
+            if self.cards_ui:
+                self.t.tag_add("classic_actions", start, self._at)
+                self.cards_ui.add("actions", raw, tps, undo, speak)
 
     def undo_link(self, undo, inline: bool = False):
         """„Rückgängig“: in der Fußzeile oder als eigene Zeile, wenn eine Antwort ohne Text endete."""
@@ -1519,10 +1559,12 @@ class ChatView:
         text = self.t.get(start, "end-1c")
         count = 0
         for m in pattern.finditer(text):
-            a = f"{start}+{self._tk_len(text[:m.start()])}c"
+            # Text.get überspringt eingebettete Bilder/Fenster. „any chars“ zählt ebenfalls nur Text,
+            # einschließlich verdeckter Zeilen, und zählt ein Emoji wie Python als ein Zeichen.
+            a = f"{start}+{m.start()} any chars"
             if not where & set(self.t.tag_names(a)) or "clickable" in self.t.tag_names(a):
                 continue
-            b = f"{a}+{self._tk_len(m.group(0))}c"
+            b = f"{a}+{len(m.group(0))} any chars"
             n = self._new("action", fn=lambda m=m: on_click(m))
             for tag in ("link", "clickable", f"act:{n}"):
                 self.t.tag_add(tag, a, b)
@@ -1547,7 +1589,25 @@ class ChatView:
 
     # ================================================================ Animation
 
+    def _dots(self, now):
+        for i in range(3):
+            alpha = 1 if self.reduce_motion else 0.7 + 0.3 * math.sin(now * 5 - i * 1.1)
+            self.t.tag_configure(f"pulse{i}", foreground=mix_hex(self.bg, "#606779", alpha))
+
+    def refresh_motion(self):
+        if self._anim_job:
+            self.t.after_cancel(self._anim_job)
+            self._anim_job = None
+        if self.modern and self._pending:
+            self._dots(time.monotonic())
+        if self.col:
+            self.t.tag_configure("live", foreground=self.col["muted"])
+        if self._live or self._pendings:
+            self._animate()
+
     def _animate(self):
+        if self.reduce_motion and not self._live:
+            return
         if self._anim_job is None:
             self._anim_job = self.t.after(PULSE_MS, self._anim_step)
 
@@ -1556,8 +1616,11 @@ class ChatView:
         if not (self._live or self._pendings) or not self.col:
             return
         now = time.monotonic()
-        k = (math.sin(now * 3.4) + 1) / 2
-        self.t.tag_configure("live", foreground=mix_hex(self.col["muted"], self.col["accent"], k))
+        if not self.reduce_motion:
+            k = (math.sin(now * 3.4) + 1) / 2
+            self.t.tag_configure("live", foreground=mix_hex(self.col["muted"], self.col["accent"], k))
+            if self.modern and self._pending:
+                self._dots(now)
         for n in list(self._live):
             b = self.blocks.get(n)
             if b and b["kind"] == "think":
@@ -1565,14 +1628,18 @@ class ChatView:
                 if secs != b.get("shown"):
                     b["shown"] = secs
                     self._update_header(n)
-        self._anim_job = self.t.after(PULSE_MS, self._anim_step)
+        if self._live or not self.reduce_motion:
+            self._anim_job = self.t.after(500 if self.reduce_motion else PULSE_MS, self._anim_step)
 
     # ================================================================ Maus & Zwischenablage
 
     def _on_wheel(self, e):
         self._hide_quote_pop()  # steht an fester Stelle – beim Scrollen würde es verrutschen
         delta = wheel_delta(e)
-        if delta:
+        if delta and self.reduce_motion:
+            self.t.yview_scroll(-int(math.copysign(max(1, round(abs(delta) / 40)), delta)), "units")
+            self._stick = self._at_bottom()
+        elif delta:
             self._scroll_left -= delta / 120 * 3 * self.f_base.metrics("linespace")
             if self._scroll_job is None:
                 precise_timer(True)
@@ -1693,7 +1760,7 @@ class ChatView:
                 self.t.mark_set("flash", rr[0])
                 self.t.mark_gravity("flash", "right")
                 self.t.delete(rr[0], rr[-1])
-                self._put("flash", parts, tags + (tag,))
+                self._put("flash", parts, tags + (tag,) + (("classic_actions",) if "footer" in tags else ()))
 
         put(self._copy_label(True))
         self.t.after(1500, lambda: put(self._copy_label()))

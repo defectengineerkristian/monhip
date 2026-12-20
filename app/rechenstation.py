@@ -959,6 +959,7 @@ class RemoteWorker:
                           screenshot=app._screenshot_from_worker if vision and cfg.get("screenshots_enabled") else None,
                           control=bool(vision and cfg.get("control_enabled")), groups=groups,
                           git=bool(files and cfg.get("git_enabled")), network=bool(groups.get("network", True)),
+                          devices=bool(groups.get("devices", True)),
                           send_file=(lambda p: self._send(link, p)) if files else None)
             system = "\n\n".join(part for part in (
                 str(cfg.get("system_prompt") or "").strip(), date_line("die Uhrzeit steht am Ende jeder Nachricht"),

@@ -202,8 +202,9 @@ class AntwortMixin:
         expert = (self.chat_data or {}).get("experte")
         library = experte.Library(Path(expert["quelle"])) if expert else None  # Experten-Chat: Dokumente durchsuchen
         net = self.group_vars["network"].get()  # Netzwerk ansehen (nur lesend, nur hier im Chat – nicht im Teamwork)
+        dev = self.group_vars["devices"].get()  # Geräte ansehen, seriell (ebenso nur im Chat)
         tor = web.tor_enabled()
-        if not (files or commands or web_access or mem or rem or shots or control or library or net):
+        if not (files or commands or web_access or mem or rem or shots or control or library or net or dev):
             return None
         return Agent(self._confirm_from_worker, files=files, commands=commands, workspace=self.ws_var.get(),
                      folders=self.extra_folders, confirm_actions=self.confirm_var.get(),
@@ -213,7 +214,8 @@ class AntwortMixin:
                      groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
                      # über Tor nie die Seitenleiste: deren Browser ginge direkt ins Netz
                      browser=self.browser_tools if web_access and browser.available() and not tor else None,
-                     browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net)
+                     browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net,
+                     devices=dev)
 
     def _system_prompt(self, agent: Agent | None) -> str:
         system = self.sys_text.get("1.0", tk.END).strip()

@@ -1,6 +1,15 @@
 """Englische Oberflächentexte; deutsche Originale dienen als stabile Übersetzungsschlüssel."""
 
 ENGLISH = {
+    'Code-Gliederung': 'Code outline',
+    'Geräte ansehen': 'View devices',
+    'Serielles Gerät': 'Serial device',
+    'Serielles Gerät ansprechen?': 'Talk to the serial device?',
+    '{0}\n\nSenden: {1}': '{0}\n\nSend: {1}',
+    '{0} – nur lesen': '{0} – read only',
+    'Viele Boards und 3D-Drucker starten beim Öffnen des Anschlusses neu.':
+        'Many boards and 3D printers restart when the port is opened.',
+    'Geräte (USB, Bluetooth, seriell)': 'Devices (USB, Bluetooth, serial)',
     'AI-Native (experimentell)': 'AI-Native (experimental)',
     'Animationen reduzieren': 'Reduce motion',
     'Dateien anhängen': 'Attach files',

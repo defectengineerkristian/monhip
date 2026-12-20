@@ -27,6 +27,7 @@ import browser
 import checkpoints
 import documents
 import filedrop
+import geraete
 import gitwork
 import images
 import memory
@@ -38,8 +39,10 @@ import pdfwerk
 import plattform
 import projektvorlagen as projects
 import prozesse
+import quelltext
 import rechner
 import reminders
+import seriell
 import speicher
 import steuerung
 import web
@@ -98,6 +101,9 @@ FILE_TOOLS = [
           pattern={"type": "string", "description": "Namensmuster, z. B. '*.py' oder '*bericht*'"},
           text={"type": "string", "description": "Text, der in der Datei vorkommen muss"},
           path={"type": "string", "description": "Standard: Arbeitsordner"}),
+    _tool("code_gliederung", "Zeigt den Aufbau von Quelltext: Klassen, Funktionen und Methoden mit Zeilennummern – "
+          "für eine Datei oder einen ganzen Ordner (dann je Datei die oberste Ebene). Schneller als ganze Dateien "
+          "zu lesen.", path=PATH),
     _tool("open_path", "Öffnet eine Datei oder einen Ordner mit dem Standardprogramm (Word, Excel, Browser, "
           "Explorer …), damit der Nutzer das Ergebnis sieht.", path=PATH),
     _tool("create_project", "Legt ein neues Programmierprojekt mit passender Grundstruktur an (Build-Datei, "
@@ -494,6 +500,27 @@ NETWORK_TOOLS = [  # nur im Chat, Gruppe „network“: Netzwerk ansehen (nur le
                    "description": "Standard: dieser_pc"}),
 ]
 
+DEVICE_TOOLS = [  # nur im Chat (und Fernarbeit), Gruppe „devices“: angeschlossene Geräte (nur lesend)
+    _tool("geraete_ansehen", "Zeigt angeschlossene Geräte – nur lesend: USB (Name, Hersteller-/Produktnummer, Art), "
+          "serielle Anschlüsse, Bluetooth (Adapter, gekoppelte Geräte), Laufwerke (auch USB-Sticks), Kamera und Audio, "
+          "Drucker.", optional=("art",),
+          art={"type": "string", "enum": ["alle", "usb", "seriell", "bluetooth", "laufwerke", "kamera_audio",
+                                          "drucker"], "description": "Standard: alle"}),
+]
+SERIAL_TOOLS = [  # Gruppe „devices“ und Befehle: sendet an Geräte
+    _tool("seriell", "Spricht ein Gerät am seriellen Anschluss an (Arduino, ESP32, 3D-Drucker, Messgerät): öffnet den "
+          "Port nur für diesen Aufruf, sendet optional Text und liest die Antwort. Viele Boards starten beim Öffnen "
+          "neu – vor dem Senden wird deshalb kurz gewartet.",
+          optional=("baud", "senden", "zeilenende", "lesen_ms", "warten_ms"),
+          port={"type": "string", "description": "z. B. COM3 bzw. /dev/ttyUSB0 (aus geraete_ansehen)"},
+          baud={"type": "integer", "description": "Standard 9600 (ESP32 und 3D-Drucker meist 115200)"},
+          senden={"type": "string", "description": "ohne: nur lesen"},
+          zeilenende={"type": "string", "enum": ["LF", "CRLF", "CR", "keins"], "description": "hinter senden, "
+                                                                                             "Standard LF"},
+          lesen_ms={"type": "integer", "description": "so lange lesen (Standard 2000, höchstens 30000)"},
+          warten_ms={"type": "integer", "description": "vor dem Senden (Standard 1500)"}),
+]
+
 # Teamwork „Strikt“ (ask_every): vor jedem Werkzeug fragen – außer bei Koordination im Raum, Rechnen und Werkzeugen,
 # die selbst immer vorher fragen. In CONFIRMS_ITSELF nur, was vor der Rückfrage höchstens Pfade prüft (nicht
 # edit_file/pdf_bearbeiten, nicht projekt_download).
@@ -501,18 +528,20 @@ QUIET_TOOLS = frozenset({"rechnen", "plan_setzen", "arbeitsstand_speichern", "au
                          "aufgabe_erledigt", "aufgaben_liste", "status_setzen", "ki_fragen"})
 # Nur lesend, ohne Rückfrage und ohne gemeinsamen Zustand: ruft das Modell mehrere davon direkt hintereinander auf,
 # laufen sie gleichzeitig (lohnt vor allem bei fetch_url). Nicht web_search – schnelle Suchen sperrt DuckDuckGo.
-PARALLEL_TOOLS = frozenset({"read_file", "list_directory", "search_files", "fetch_url"})
+PARALLEL_TOOLS = frozenset({"read_file", "list_directory", "search_files", "fetch_url", "code_gliederung",
+                            "geraete_ansehen"})
 CONFIRMS_ITSELF = frozenset({
     "write_file", "move_path", "copy_path", "delete_path", "open_path", "create_project", "create_word_document",
     "create_excel_workbook", "create_presentation", "create_pdf", "run_command", "run_python", "projekt_write",
     "projekt_edit", "projekt_delete", "projekt_upload", "datei_teilen", "dateien_ordnen", "bilder_bearbeiten",
     "checkpoint_zurueck", "prozess_starten", "download_file", "clipboard_read", "clipboard_write",
-    "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "video_erzeugen", "hoerbuch_erstellen", "datei_senden"})
+    "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "video_erzeugen", "hoerbuch_erstellen", "datei_senden",
+    "seriell"})
 
 # Abschaltbare Werkzeuggruppen (jede kostet Kontext) – nur mit ihrer Voraussetzung aktiv; Agent(groups={name: False})
 # schaltet ab
 TOOL_GROUPS = ("calc", "checkpoints", "plan", "office", "organize", "media", "processes", "download", "clipboard",
-               "network")
+               "network", "devices")
 
 LABELS = {
     "list_directory": tr('Ordner ansehen'), "read_file": tr('Datei lesen'), "write_file": tr('Datei schreiben'),
@@ -548,7 +577,8 @@ LABELS = {
     "fenster_bedienen": tr('Fenster bedienen'), "bild_erzeugen": tr('Bild erzeugen'),
     "bild_bearbeiten": tr('Bild bearbeiten'), "video_erzeugen": tr('Video erzeugen'),
     "hoerbuch_erstellen": tr('Hörbuch erstellen'),
-    "netzwerk_ansehen": tr('Netzwerk ansehen'),
+    "netzwerk_ansehen": tr('Netzwerk ansehen'), "code_gliederung": tr('Code-Gliederung'),
+    "geraete_ansehen": tr('Geräte ansehen'), "seriell": tr('Serielles Gerät'),
 }
 ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "browser_lesen": "🌐", "browser_klicken": "🌐",
          "browser_eingeben": "🌐", "browser_nutzer_fragen": "🌐", "search_files": "⌕", "write_file": "✎", "edit_file": "✎",
@@ -561,7 +591,8 @@ ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "
          "prozess_ausgabe": "❯", "prozess_stoppen": "❯", "dateien_ordnen": "📁", "speicher_analysieren": "⌕",
          "pdf_bearbeiten": "✎", "bilder_bearbeiten": "▣", "rechnen": "=", "download_file": "⬇",
          "clipboard_read": "📋", "clipboard_write": "📋", "fenster_liste": "▣", "fenster_bedienen": "⌨",
-         "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "video_erzeugen": "▶", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐"}  # Experten-Modus sonst ohne
+         "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "video_erzeugen": "▶", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐",
+         "code_gliederung": "☰", "geraete_ansehen": "🔌", "seriell": "🔌"}  # Experten-Modus sonst ohne
 # Bildzeichen
 
 FILE_PROMPT = (
@@ -614,6 +645,13 @@ ORGANIZE_PROMPT = (
 MEDIA_PROMPT = "PDFs bearbeitest du mit pdf_bearbeiten, viele Bilder mit bilder_bearbeiten (beide legen neue Dateien an)."
 NETWORK_PROMPT = ("Fragen zum Netzwerk (Verbindungen dieses PCs, Geräte im Heimnetz, Internet-Geschwindigkeit): "
                   "netzwerk_ansehen – statt eigener Befehle.")
+OUTLINE_PROMPT = ("Suchst du in Code eine Funktion, Klasse oder Methode oder willst du seinen Aufbau verstehen: zuerst "
+                  "code_gliederung (zeigt alle mit Zeilenbereich), dann gezielt read_file mit start_line/end_line.")
+DEVICES_PROMPT = ("Fragen zu angeschlossenen Geräten (USB, Bluetooth, serielle Anschlüsse, Laufwerke, Kamera, Drucker): "
+                  "geraete_ansehen – statt eigener Befehle.")
+SERIAL_PROMPT = ("Mikrocontroller (Arduino, ESP32 …): Code schreiben, mit run_command bauen und hochladen (z. B. "
+                 "arduino-cli, esptool, platformio – Port aus geraete_ansehen), danach mit seriell die Ausgabe prüfen. "
+                 "seriell hält den Port nicht offen, Hochladen geht also jederzeit.")
 AUDIOBOOK_PROMPT = ("Hörbuch, Vorlesen oder Audio aus einer PDF: IMMER hoerbuch_erstellen – keine eigenen Skripte, keine "
                     "Pakete installieren, keine Online-Stimmen. Ruf es gleich ohne vorschau auf: Monhip zeigt dem Nutzer "
                     "vor dem Erzeugen selbst Kapitel, Dauer und Ordner zur Bestätigung. vorschau=true nur, wenn er "
@@ -922,6 +960,15 @@ def _preview(text: str, limit: int = 1500) -> str:
     return text if len(text) <= limit else text[:limit] + "\n…"
 
 
+def _syntax(name: str, text: str, before: str | None = None) -> str:
+    """Hinweis auf einen Syntaxfehler nach dem Schreiben (Python, JSON, TOML, XML) – spart eine Runde."""
+    problem = quelltext.check(name, text)
+    if not problem:
+        return ""
+    old = " Er bestand schon vor dieser Änderung." if before is not None and quelltext.check(name, before) else ""
+    return f"\nAchtung – {problem}\nBitte korrigieren.{old}"
+
+
 class ToolError(Exception):
     """Fehler, den das Modell als verständlichen Satz bekommt („Fehler: …“, ohne Typnamen)."""
 
@@ -1134,7 +1181,8 @@ class Agent:
                  share_files: bool = False, expert=None, expert_start=None, notes=None, room=None,
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
-                 audiobook: bool = False, network: bool = False, send_file=None, videos: str = ""):
+                 audiobook: bool = False, network: bool = False, send_file=None, videos: str = "",
+                 devices: bool = False):
         self.confirm = confirm              # confirm(titel, text) -> "yes" | "no" | "all", blockiert bis Antwort
         # abgeschaltete Werkzeuggruppen stehen weder in den Werkzeugen noch im System-Prompt
         self.groups = {g: bool((groups or {}).get(g, True)) for g in TOOL_GROUPS}
@@ -1205,6 +1253,8 @@ class Agent:
                       + (MEDIA_TOOLS if files and g["media"] else [])
                       + (AUDIOBOOK_TOOLS if audiobook and files and g["media"] else [])
                       + (NETWORK_TOOLS if network and g["network"] else [])
+                      + (DEVICE_TOOLS if devices and g["devices"] else [])
+                      + (SERIAL_TOOLS if devices and g["devices"] and commands else [])
                       + (CMD_TOOLS if commands else []) + (PROCESS_TOOLS if commands and g["processes"] else [])
                       + (PLAN_TOOLS if (files or commands) and g["plan"] else [])
                       + ((GIT_TOOLS if self.repo else GIT_CLONE_TOOLS) if self.git else [])
@@ -1266,6 +1316,12 @@ class Agent:
             parts.append(CONTROL_PROMPT)
         if "netzwerk_ansehen" in on:
             parts.append(NETWORK_PROMPT)
+        if "code_gliederung" in on:
+            parts.append(OUTLINE_PROMPT)
+        if "geraete_ansehen" in on:
+            parts.append(DEVICES_PROMPT)
+        if "seriell" in on:
+            parts.append(SERIAL_PROMPT)
         if self.memory:
             parts.append(MEMORY_PROMPT.format(notes=memory.prompt_block()))
         if self.reminders:
@@ -1422,7 +1478,7 @@ class Agent:
                 pass
         data, used = encode_text(with_newlines(content, newline), encoding)
         p.write_bytes(data)
-        return f"{len(content)} Zeichen nach {p} geschrieben." + encoding_note(encoding, used)
+        return f"{len(content)} Zeichen nach {p} geschrieben." + encoding_note(encoding, used) + _syntax(p.name, content)
 
     def tool_edit_file(self, path, old_text, new_text):
         p = self._path(path)
@@ -1434,9 +1490,10 @@ class Agent:
         if not self._ok(tr('Datei ändern?'), tr('{0}\n\n– bisher –\n{1}\n\n– neu –\n{2}', p, _preview(old_text, 800), _preview(new_text, 800))):
             return "Vom Nutzer abgelehnt."
         self._sichern(p)
-        data, used = encode_text(text.replace(old_text, new_text, 1), encoding)  # Kodierung und BOM der Datei
+        changed = text.replace(old_text, new_text, 1)
+        data, used = encode_text(changed, encoding)  # Kodierung und BOM der Datei
         p.write_bytes(data)
-        return f"{p} geändert." + encoding_note(encoding, used)
+        return f"{p} geändert." + encoding_note(encoding, used) + _syntax(p.name, changed, before=text)
 
     def tool_create_directory(self, path):
         p = self._path(path)
@@ -1790,7 +1847,7 @@ class Agent:
     def tool_projekt_write(self, path, content):
         if not self._ok(tr('Im Projektordner schreiben?'), f"{path}\n\n{_preview(content)}"):
             return "Vom Nutzer abgelehnt."
-        return self.team("write", path=path, content=content)["text"]
+        return self.team("write", path=path, content=content)["text"] + _syntax(str(path), content)
 
     def tool_projekt_edit(self, path, old_text, new_text):
         if not self._ok(tr(
@@ -2143,6 +2200,28 @@ class Agent:
 
     def tool_netzwerk_ansehen(self, bereich="dieser_pc"):
         return netzwerk.report(str(bereich or "dieser_pc"), ask=self._ok)
+
+    def tool_code_gliederung(self, path="."):
+        return quelltext.outline(self._path(path), SKIP_DIRS)
+
+    def tool_geraete_ansehen(self, art="alle"):
+        return geraete.report(str(art or "alle"), roots=self.roots, serial_tool="seriell" in self._allowed)
+
+    def tool_seriell(self, port, baud=9600, senden=None, zeilenende="LF", lesen_ms=2000, warten_ms=None):
+        try:
+            name, _ = seriell.normalize(port)
+            text = f"{name} mit {int(baud or 9600)} Baud"
+            if senden:
+                body = tr('{0}\n\nSenden: {1}', text, _preview(str(senden), 800))
+            else:
+                body = tr('{0} – nur lesen', text)
+            if not self._ok(tr('Serielles Gerät ansprechen?'), body + "\n\n" + tr(
+                    'Viele Boards und 3D-Drucker starten beim Öffnen des Anschlusses neu.')):
+                return "Vom Nutzer abgelehnt."
+            return _head_tail(seriell.talk(port, baud, str(senden) if senden else None, str(zeilenende or "LF"),
+                                           lesen_ms, warten_ms, stop=self.stop))
+        except (seriell.SerialError, ValueError) as e:
+            raise ToolError(str(e)) from None
 
     def tool_hoerbuch_erstellen(self, path, kapitel="", seiten="", ziel="", vorschau=False):
         src = self._path(path)

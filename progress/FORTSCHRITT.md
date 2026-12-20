@@ -16,6 +16,10 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.0.5
+- 20.12.2026: Neue Werkzeuggruppe „Geräte“: Der Agent sieht angeschlossene USB- und Bluetooth-Geräte, serielle
+  Anschlüsse, Laufwerke, Kamera und Drucker und spricht mit Arduino, ESP32 & Co. (Linux: Gruppe dialout nötig).
+- 20.12.2026: Der Agent bemerkt Syntaxfehler (Python, JSON, TOML, XML) gleich beim Schreiben und kann sich den Aufbau
+  von Quelltext zeigen lassen (Klassen und Funktionen mit Zeilen), statt ganze Dateien zu lesen.
 - 20.12.2026: Der Agent ruft unabhängige Werkzeuge in einem Schritt auf und liest mehrere Dateien bzw. Webseiten
   gleichzeitig – das spart ganze Runden.
 - 20.12.2026: Bei langen Befehlsausgaben sieht der Agent Anfang und Ende (dort stehen die Fehler). Git-Werkzeuge

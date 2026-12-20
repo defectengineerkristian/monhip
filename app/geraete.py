@@ -198,7 +198,7 @@ def linux_usb(sys_root: Path = Path("/sys")) -> list[str]:
         maker, product = _read(d / "manufacturer"), _read(d / "product")
         name = product if maker and product.startswith(maker) else " ".join(x for x in (maker, product) if x)
         kinds = []
-        for intf in sorted(d.glob(f"{d.name}:*")):
+        for intf in sorted(base.glob(f"{d.name}:*")):  # Schnittstellen stehen in /sys/bus/usb/devices daneben
             cls, proto = _read(intf / "bInterfaceClass").lower(), _read(intf / "bInterfaceProtocol")
             kind = ({"01": "Tastatur", "02": "Maus"}.get(proto, "Eingabegerät") if cls == "03"
                     else USB_CLASSES.get(cls, ""))

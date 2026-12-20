@@ -26,10 +26,11 @@ def _duration(seconds: float) -> str:
 
 
 class Prozess:
-    def __init__(self, nr: int, name: str, argv: list[str], cwd):
+    def __init__(self, nr: int, name: str, argv: list[str], cwd, env: dict | None = None):
         self.nr, self.name, self.cwd = nr, name, str(cwd)
         self.started = time.time()
-        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")  # Python-Ausgabe sofort sehen
+        # Python-Ausgabe sofort sehen; env: z. B. die Python-Umgebung des Projekts
+        env = dict(os.environ if env is None else env, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         # eigene Prozessgruppe (stop beendet Unterprozesse mit); endet mit Monhip, auch nach einem Absturz
         self.proc = plattform.popen(argv, bound=True, group=True, cwd=cwd, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
@@ -110,13 +111,13 @@ _procs: dict[int, Prozess] = {}
 _lock = threading.Lock()
 
 
-def start(argv: list[str], cwd, name: str) -> Prozess:
+def start(argv: list[str], cwd, name: str, env: dict | None = None) -> Prozess:
     with _lock:
         if sum(p.running() for p in _procs.values()) >= MAX_RUNNING:
             raise ProzessError(f"Es laufen schon {MAX_RUNNING} Hintergrund-Prozesse – erst einen mit "
                                "prozess_stoppen beenden.")
         nr = max(_procs, default=0) + 1
-        p = _procs[nr] = Prozess(nr, " ".join(str(name).split())[:60] or f"Prozess {nr}", argv, cwd)
+        p = _procs[nr] = Prozess(nr, " ".join(str(name).split())[:60] or f"Prozess {nr}", argv, cwd, env)
     return p
 
 

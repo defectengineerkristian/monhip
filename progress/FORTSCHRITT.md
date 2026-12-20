@@ -16,6 +16,10 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.0.5
+- 20.12.2026: Neue Programmier-Helfer: Tests laufen mit kurzer Auswertung (nur Fehlschläge mit Codestelle), jedes
+  Python-Projekt bekommt auf Wunsch eine eigene Umgebung, und selbst gestartete Webserver lassen sich prüfen.
+- 20.12.2026: Der Agent ändert mehrere Stellen einer Datei in einem Schritt und kann den PC ansehen (Programme,
+  Autostart, was ihn bremst) sowie Fehler und Abstürze im Systemprotokoll finden. Linux: Paket python3-venv.
 - 20.12.2026: Neue Werkzeuggruppe „Geräte“: Der Agent sieht angeschlossene USB- und Bluetooth-Geräte, serielle
   Anschlüsse, Laufwerke, Kamera und Drucker und spricht mit Arduino, ESP32 & Co. (Linux: Gruppe dialout nötig).
 - 20.12.2026: Der Agent bemerkt Syntaxfehler (Python, JSON, TOML, XML) gleich beim Schreiben und kann sich den Aufbau

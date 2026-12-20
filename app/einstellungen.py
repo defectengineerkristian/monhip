@@ -253,7 +253,9 @@ class EinstellungenMixin:
                 ("office", tr('Word, Excel, PowerPoint, PDF')), ("organize", tr('Dateien ordnen & Speicher')),
                 ("media", tr('PDFs & Bilder bearbeiten')), ("processes", tr('Hintergrund-Prozesse')),
                 ("download", tr('Dateien herunterladen')), ("clipboard", tr('Zwischenablage')),
-                ("network", tr('Netzwerk ansehen')), ("devices", tr('Geräte (USB, Bluetooth, seriell)')))):
+                ("network", tr('Netzwerk ansehen')), ("devices", tr('Geräte (USB, Bluetooth, seriell)')),
+                ("dev", tr('Programmier-Helfer (Tests, Python-Umgebung, lokale Webserver)')),
+                ("system", tr('System ansehen (Programme, Protokoll)')))):
             box = ttk.Checkbutton(gf, text=label, variable=self.group_vars[g])
             box.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 18), pady=(2, 0))
             self._group_boxes[g] = box
@@ -797,7 +799,7 @@ class EinstellungenMixin:
     def _update_group_boxes(self):
         """Werkzeuggruppen ohne ihre Voraussetzung (Dateien, Befehle, Internet) gesperrt zeigen."""
         files, cmd, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
-        needs = {"checkpoints": files, "office": files, "organize": files, "media": files, "processes": cmd,
+        needs = {"checkpoints": files, "office": files, "organize": files, "media": files, "processes": cmd, "dev": cmd,
                  "plan": files or cmd, "download": files and web_access}
         for g, box in self._group_boxes.items():
             box.state(["!disabled"] if needs.get(g, True) else ["disabled"])

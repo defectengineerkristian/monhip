@@ -30,6 +30,7 @@ import filedrop
 import geraete
 import gitwork
 import images
+import lokalweb
 import memory
 import netzwerk
 import office
@@ -45,6 +46,9 @@ import reminders
 import seriell
 import speicher
 import steuerung
+import systemblick
+import testlauf
+import umgebung
 import web
 from backend import STOP_POLL, ContextFull, _end_with_app, chat_turn
 
@@ -90,8 +94,11 @@ FILE_TOOLS = [
           "Fehlende Ordner werden angelegt.", path=PATH, content=STR),
     _tool("edit_file", "Ändert eine bestehende Textdatei: ersetzt die Textstelle old_text (muss genau einmal "
           "vorkommen, exakt wie in der Datei – ohne die Zeilennummern aus read_file) durch new_text. Für kleine "
-          "Änderungen statt write_file.",
-          path=PATH, old_text=STR, new_text=STR),
+          "Änderungen statt write_file. Mehrere Stellen derselben Datei auf einmal: edits statt old_text/new_text.",
+          optional=("old_text", "new_text", "edits"), path=PATH, old_text=STR, new_text=STR,
+          edits={"type": "array", "description": "der Reihe nach angewendet; nichts wird geändert, wenn eine fehlt",
+                 "items": {"type": "object", "properties": {"old_text": STR, "new_text": STR},
+                           "required": ["old_text", "new_text"]}}),
     _tool("create_directory", "Legt einen Ordner an (auch mehrere Ebenen).", path=PATH),
     _tool("move_path", "Verschiebt oder benennt eine Datei bzw. einen Ordner um.", source=PATH, destination=PATH),
     _tool("copy_path", "Kopiert eine Datei oder einen ganzen Ordner.", source=PATH, destination=PATH),
@@ -521,6 +528,38 @@ SERIAL_TOOLS = [  # Gruppe „devices“ und Befehle: sendet an Geräte
           warten_ms={"type": "integer", "description": "vor dem Senden (Standard 1500)"}),
 ]
 
+DEV_TOOLS = [  # Gruppe „dev“, nur mit Befehlen: Programmier-Helfer
+    _tool("tests_ausfuehren", "Startet die Tests eines Projekts und zeigt nur das Wesentliche: Ergebnis, "
+          "fehlgeschlagene Tests und die betroffenen Codestellen. Erkennt pytest, unittest, npm, cargo, go, dotnet, "
+          "Maven und Gradle selbst.", optional=("path", "befehl", "filter", "timeout_seconds"),
+          path={"type": "string", "description": "Projektordner (Standard: Arbeitsordner)"},
+          befehl={"type": "string", "description": "eigener Testbefehl, falls nichts erkannt wird"},
+          filter={"type": "string", "description": "nur Tests, deren Name dies enthält"},
+          timeout_seconds={"type": "integer", "description": "Standard 600, höchstens 1800"}),
+    _tool("python_umgebung", "Legt im Projektordner eine eigene Python-Umgebung (.venv) an und installiert Pakete "
+          "hinein. Befehle, run_python, Tests und Prozesse in diesem Ordner laufen danach automatisch darin.",
+          optional=("path", "pakete"), path={"type": "string", "description": "Projektordner (Standard: "
+                                                                             "Arbeitsordner)"},
+          pakete={"type": "array", "items": STR, "description": "z. B. [\"flask\", \"requests==2.32\"] oder "
+                                                                "[\"requirements.txt\"]"}),
+    _tool("webserver_pruefen", "Ruft eine Adresse auf diesem PC ab (localhost, z. B. ein selbst gestarteter "
+          "Entwicklungsserver) und zeigt Status, Dauer und Inhalt. Fragt beim ersten Mal je Port.",
+          optional=("methode", "daten"), url={"type": "string", "description": "z. B. http://localhost:5000/api"},
+          methode={"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"],
+                   "description": "Standard GET"},
+          daten={"type": "string", "description": "Inhalt der Anfrage, z. B. JSON"}),
+]
+SYSTEM_TOOLS = [  # Gruppe „system“, nur im Chat (und Fernarbeit): diesen PC ansehen (nur lesend)
+    _tool("system_ansehen", "Zeigt diesen PC – nur lesend. ueberblick: System, Laufzeit, Prozessor, Arbeits- und "
+          "Grafikspeicher, Laufwerke; programme: installierte Programme; autostart: was beim Anmelden startet; "
+          "prozesse: was gerade Arbeitsspeicher und CPU belegt.", optional=("art", "suche"),
+          art={"type": "string", "enum": list(systemblick.ARTEN), "description": "Standard: ueberblick"},
+          suche={"type": "string", "description": "nur bei programme: Teil des Namens"}),
+    _tool("systemprotokoll", "Fehler, Abstürze und unerwartete Neustarts aus dem Systemprotokoll – nur lesend, "
+          "gruppiert und gezählt.", optional=("stunden",),
+          stunden={"type": "integer", "description": "so weit zurück (Standard 48, höchstens 720)"}),
+]
+
 # Teamwork „Strikt“ (ask_every): vor jedem Werkzeug fragen – außer bei Koordination im Raum, Rechnen und Werkzeugen,
 # die selbst immer vorher fragen. In CONFIRMS_ITSELF nur, was vor der Rückfrage höchstens Pfade prüft (nicht
 # edit_file/pdf_bearbeiten, nicht projekt_download).
@@ -529,19 +568,19 @@ QUIET_TOOLS = frozenset({"rechnen", "plan_setzen", "arbeitsstand_speichern", "au
 # Nur lesend, ohne Rückfrage und ohne gemeinsamen Zustand: ruft das Modell mehrere davon direkt hintereinander auf,
 # laufen sie gleichzeitig (lohnt vor allem bei fetch_url). Nicht web_search – schnelle Suchen sperrt DuckDuckGo.
 PARALLEL_TOOLS = frozenset({"read_file", "list_directory", "search_files", "fetch_url", "code_gliederung",
-                            "geraete_ansehen"})
+                            "geraete_ansehen", "system_ansehen", "systemprotokoll"})
 CONFIRMS_ITSELF = frozenset({
     "write_file", "move_path", "copy_path", "delete_path", "open_path", "create_project", "create_word_document",
     "create_excel_workbook", "create_presentation", "create_pdf", "run_command", "run_python", "projekt_write",
     "projekt_edit", "projekt_delete", "projekt_upload", "datei_teilen", "dateien_ordnen", "bilder_bearbeiten",
     "checkpoint_zurueck", "prozess_starten", "download_file", "clipboard_read", "clipboard_write",
     "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "video_erzeugen", "hoerbuch_erstellen", "datei_senden",
-    "seriell"})
+    "seriell", "tests_ausfuehren", "python_umgebung"})
 
 # Abschaltbare Werkzeuggruppen (jede kostet Kontext) – nur mit ihrer Voraussetzung aktiv; Agent(groups={name: False})
 # schaltet ab
 TOOL_GROUPS = ("calc", "checkpoints", "plan", "office", "organize", "media", "processes", "download", "clipboard",
-               "network", "devices")
+               "network", "devices", "dev", "system")
 
 LABELS = {
     "list_directory": tr('Ordner ansehen'), "read_file": tr('Datei lesen'), "write_file": tr('Datei schreiben'),
@@ -579,6 +618,9 @@ LABELS = {
     "hoerbuch_erstellen": tr('Hörbuch erstellen'),
     "netzwerk_ansehen": tr('Netzwerk ansehen'), "code_gliederung": tr('Code-Gliederung'),
     "geraete_ansehen": tr('Geräte ansehen'), "seriell": tr('Serielles Gerät'),
+    "tests_ausfuehren": tr('Tests ausführen'), "python_umgebung": tr('Python-Umgebung'),
+    "webserver_pruefen": tr('Lokalen Webserver prüfen'), "system_ansehen": tr('System ansehen'),
+    "systemprotokoll": tr('Systemprotokoll'),
 }
 ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "browser_lesen": "🌐", "browser_klicken": "🌐",
          "browser_eingeben": "🌐", "browser_nutzer_fragen": "🌐", "search_files": "⌕", "write_file": "✎", "edit_file": "✎",
@@ -592,7 +634,8 @@ ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "
          "pdf_bearbeiten": "✎", "bilder_bearbeiten": "▣", "rechnen": "=", "download_file": "⬇",
          "clipboard_read": "📋", "clipboard_write": "📋", "fenster_liste": "▣", "fenster_bedienen": "⌨",
          "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "video_erzeugen": "▶", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐",
-         "code_gliederung": "☰", "geraete_ansehen": "🔌", "seriell": "🔌"}  # Experten-Modus sonst ohne
+         "code_gliederung": "☰", "geraete_ansehen": "🔌", "seriell": "🔌", "tests_ausfuehren": "❯",
+         "python_umgebung": "❯", "webserver_pruefen": "🌐", "system_ansehen": "⌕", "systemprotokoll": "⌕"}  # Experten-Modus sonst ohne
 # Bildzeichen
 
 FILE_PROMPT = (
@@ -600,7 +643,8 @@ FILE_PROMPT = (
     "Arbeitsordner (Standard für relative Pfade): {ws}\n"
     "Freigegebene Ordner – nur hier darfst du lesen und schreiben, absolute Pfade sind erlaubt:\n{folders}\n"
     "Gehe selbstständig vor: erst erkunden, dann handeln, dann das Ergebnis prüfen. Lege neue Projekte "
-    "und größere Ergebnisse in einem eigenen Unterordner an.")
+    "und größere Ergebnisse in einem eigenen Unterordner an. Mehrere Stellen derselben Datei änderst du mit einem "
+    "edit_file-Aufruf (edits).")
 
 OFFICE_PROMPT = (
     "Word-, Excel-, PowerPoint- und PDF-Dateien erstellst du mit create_word_document, create_excel_workbook, "
@@ -652,6 +696,14 @@ DEVICES_PROMPT = ("Fragen zu angeschlossenen Geräten (USB, Bluetooth, serielle 
 SERIAL_PROMPT = ("Mikrocontroller (Arduino, ESP32 …): Code schreiben, mit run_command bauen und hochladen (z. B. "
                  "arduino-cli, esptool, platformio – Port aus geraete_ansehen), danach mit seriell die Ausgabe prüfen. "
                  "seriell hält den Port nicht offen, Hochladen geht also jederzeit.")
+TESTS_PROMPT = ("Tests startest du mit tests_ausfuehren statt mit run_command – es zeigt nur Fehlschläge mit "
+                "Codestelle. Schlagen Tests fehl oder soll etwas repariert werden: zuerst tests_ausfuehren, dann gezielt "
+                "lesen.")
+VENV_PROMPT = ("Python-Pakete installierst du nie ins System-Python: python_umgebung legt im Projektordner eine .venv "
+               "an – Befehle, run_python, Tests und Prozesse in diesem Ordner laufen dann automatisch darin.")
+LOCALWEB_PROMPT = "Eigene Webserver auf diesem PC (localhost) prüfst du mit webserver_pruefen – fetch_url sperrt localhost."
+SYSTEM_PROMPT = ("Fragen zu diesem PC (installierte Programme, Autostart, was ihn bremst, Fehler, Abstürze): "
+                 "system_ansehen bzw. systemprotokoll – statt eigener Befehle.")
 AUDIOBOOK_PROMPT = ("Hörbuch, Vorlesen oder Audio aus einer PDF: IMMER hoerbuch_erstellen – keine eigenen Skripte, keine "
                     "Pakete installieren, keine Online-Stimmen. Ruf es gleich ohne vorschau auf: Monhip zeigt dem Nutzer "
                     "vor dem Erzeugen selbst Kapitel, Dauer und Ordner zur Bestätigung. vorschau=true nur, wenn er "
@@ -960,6 +1012,30 @@ def _preview(text: str, limit: int = 1500) -> str:
     return text if len(text) <= limit else text[:limit] + "\n…"
 
 
+def _edit_pairs(old_text, new_text, edits) -> list[tuple[str, str]]:
+    """edit_file: eine Stelle (old_text/new_text) und/oder eine Liste (edits) → [(alt, neu)]."""
+    pairs = []
+    if edits not in (None, "", []):
+        if isinstance(edits, str):
+            try:
+                edits = json.loads(edits)
+            except ValueError:
+                raise ToolError("edits muss eine Liste von {old_text, new_text} sein.") from None
+        if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
+            raise ToolError("edits muss eine Liste von {old_text, new_text} sein.")
+        for e in edits:
+            if "old_text" not in e or "new_text" not in e:
+                raise ToolError("Jeder Eintrag in edits braucht old_text und new_text.")
+            pairs.append((str(e["old_text"]), str(e["new_text"])))
+    if old_text is not None or new_text is not None:
+        if old_text is None or new_text is None:
+            raise ToolError("old_text und new_text gehören zusammen.")
+        pairs.insert(0, (str(old_text), str(new_text)))
+    if not pairs:
+        raise ToolError("Gib old_text und new_text an – oder edits für mehrere Stellen.")
+    return pairs
+
+
 def _syntax(name: str, text: str, before: str | None = None) -> str:
     """Hinweis auf einen Syntaxfehler nach dem Schreiben (Python, JSON, TOML, XML) – spart eine Runde."""
     problem = quelltext.check(name, text)
@@ -1182,7 +1258,7 @@ class Agent:
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
                  audiobook: bool = False, network: bool = False, send_file=None, videos: str = "",
-                 devices: bool = False):
+                 devices: bool = False, system_info: bool = False):
         self.confirm = confirm              # confirm(titel, text) -> "yes" | "no" | "all", blockiert bis Antwort
         # abgeschaltete Werkzeuggruppen stehen weder in den Werkzeugen noch im System-Prompt
         self.groups = {g: bool((groups or {}).get(g, True)) for g in TOOL_GROUPS}
@@ -1255,6 +1331,8 @@ class Agent:
                       + (NETWORK_TOOLS if network and g["network"] else [])
                       + (DEVICE_TOOLS if devices and g["devices"] else [])
                       + (SERIAL_TOOLS if devices and g["devices"] and commands else [])
+                      + (DEV_TOOLS if commands and g["dev"] else [])
+                      + (SYSTEM_TOOLS if system_info and g["system"] else [])
                       + (CMD_TOOLS if commands else []) + (PROCESS_TOOLS if commands and g["processes"] else [])
                       + (PLAN_TOOLS if (files or commands) and g["plan"] else [])
                       + ((GIT_TOOLS if self.repo else GIT_CLONE_TOOLS) if self.git else [])
@@ -1275,6 +1353,7 @@ class Agent:
                       + (EXPERT_START_TOOLS if expert_start and files and not expert else [])
                       + (NOTES_TOOLS if notes else []) + (ROOM_TOOLS if room else []))
         self.team_write = bool(team and team_write)
+        self._web_ports: set[int] = set()  # webserver_pruefen: in dieser Antwort schon erlaubte Ports
         self._allowed = {t["function"]["name"] for t in self.tools}
 
     def system_prompt(self) -> str:
@@ -1322,6 +1401,9 @@ class Agent:
             parts.append(DEVICES_PROMPT)
         if "seriell" in on:
             parts.append(SERIAL_PROMPT)
+        parts += [p for p, tool in ((TESTS_PROMPT, "tests_ausfuehren"), (VENV_PROMPT, "python_umgebung"),
+                                    (LOCALWEB_PROMPT, "webserver_pruefen"), (SYSTEM_PROMPT, "system_ansehen"))
+                  if tool in on]
         if self.memory:
             parts.append(MEMORY_PROMPT.format(notes=memory.prompt_block()))
         if self.reminders:
@@ -1480,20 +1562,37 @@ class Agent:
         p.write_bytes(data)
         return f"{len(content)} Zeichen nach {p} geschrieben." + encoding_note(encoding, used) + _syntax(p.name, content)
 
-    def tool_edit_file(self, path, old_text, new_text):
+    def tool_edit_file(self, path, old_text=None, new_text=None, edits=None):
+        pairs = _edit_pairs(old_text, new_text, edits)
         p = self._path(path)
         text, encoding = _read_text_with_encoding(p)
         if not encoding:
             raise unknown_encoding(p.name)
-        old_text, new_text = match_edit(text, old_text, new_text)
-        new_text = with_newlines(new_text, newline_of(text))  # keine gemischten Zeilenenden
-        if not self._ok(tr('Datei ändern?'), tr('{0}\n\n– bisher –\n{1}\n\n– neu –\n{2}', p, _preview(old_text, 800), _preview(new_text, 800))):
+        changed, shown = text, []
+        for i, (old, new) in enumerate(pairs, 1):  # der Reihe nach – eine spätere Stelle sieht die früheren
+            try:
+                old, new = match_edit(changed, old, new)
+            except ToolError as e:
+                raise ToolError(f"Änderung {i} von {len(pairs)}: {e} Es wurde nichts geändert." if len(pairs) > 1
+                                else str(e)) from None
+            new = with_newlines(new, newline_of(text))  # keine gemischten Zeilenenden
+            changed = changed.replace(old, new, 1)
+            shown.append((old, new))
+        if len(shown) == 1:
+            ok = self._ok(tr('Datei ändern?'), tr('{0}\n\n– bisher –\n{1}\n\n– neu –\n{2}', p,
+                                                  _preview(shown[0][0], 800), _preview(shown[0][1], 800)))
+        else:
+            each = max(150, 2400 // len(shown))
+            ok = self._ok(tr('Datei ändern ({0} Stellen)?', len(shown)), f"{p}\n\n" + "\n\n".join(
+                tr('– Stelle {0}, bisher –\n{1}\n– neu –\n{2}', i, _preview(o, each), _preview(n, each))
+                for i, (o, n) in enumerate(shown, 1)))
+        if not ok:
             return "Vom Nutzer abgelehnt."
         self._sichern(p)
-        changed = text.replace(old_text, new_text, 1)
         data, used = encode_text(changed, encoding)  # Kodierung und BOM der Datei
         p.write_bytes(data)
-        return f"{p} geändert." + encoding_note(encoding, used) + _syntax(p.name, changed, before=text)
+        where = f" ({len(shown)} Stellen)" if len(shown) > 1 else ""
+        return f"{p} geändert{where}." + encoding_note(encoding, used) + _syntax(p.name, changed, before=text)
 
     def tool_create_directory(self, path):
         p = self._path(path)
@@ -1704,7 +1803,9 @@ class Agent:
         title = tr('PowerShell-Befehl ausführen?') if plattform.WINDOWS else tr('Bash-Befehl ausführen?')
         if not self._ok(title, tr('Ordner: {0}\n\n{1}', d, command)):
             return "Vom Nutzer abgelehnt."
-        return _process_output(self._run(_shell(command), d, timeout))
+        venv = self._venv(d)
+        out = _process_output(self._run(_shell(command), d, timeout, umgebung.env(venv) if venv else None))
+        return out + (f"\n(lief in der Python-Umgebung {venv})" if venv else "")
 
     def _run(self, argv: list[str], cwd: Path, timeout: float, env: dict | None = None) -> subprocess.CompletedProcess:
         """Wie subprocess.run mit capture_output, aber „Stopp“ beendet den Prozess samt Unterprozessen sofort; endet mit
@@ -1732,14 +1833,13 @@ class Agent:
         d = self._cwd(cwd)
         if not self._ok(tr('Python-Code ausführen?'), tr('Ordner: {0}\n\n{1}', d, _preview(code, 3000))):
             return "Vom Nutzer abgelehnt."
-        exe = Path(sys.executable)
-        if exe.name.lower() == "pythonw.exe" and exe.with_name("python.exe").exists():
-            exe = exe.with_name("python.exe")
+        venv = self._venv(d)
+        exe = umgebung.python(venv) if venv else Path(umgebung.base_python())
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
             f.write(code)
         try:
             env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-            r = self._run([str(exe), f.name], d, self.cmd_timeout, env)
+            r = self._run([str(exe), f.name], d, self.cmd_timeout, umgebung.env(venv, env) if venv else env)
         finally:
             Path(f.name).unlink(missing_ok=True)
         return _process_output(r)
@@ -2201,6 +2301,67 @@ class Agent:
     def tool_netzwerk_ansehen(self, bereich="dieser_pc"):
         return netzwerk.report(str(bereich or "dieser_pc"), ask=self._ok)
 
+    def _venv(self, d: Path) -> Path | None:
+        """Python-Umgebung des Projekts (in d oder darüber, innerhalb der Freigabe) – Befehle laufen darin."""
+        return umgebung.find(d, self.roots + ([self.team_local] if self.team_local else []))
+
+    def tool_tests_ausfuehren(self, path=".", befehl="", filter="", timeout_seconds=None):
+        d = self._cwd(path)
+        venv = self._venv(d)
+        if befehl:
+            kind, command = "eigener Befehl", str(befehl)
+        else:
+            found = testlauf.detect(d, umgebung.base_python(), str(umgebung.python(venv)) if venv else None,
+                                    str(filter or ""))
+            if not found:
+                raise ToolError(f"In {d} erkenne ich kein Testsystem (pytest, unittest, npm, cargo, go, dotnet, "
+                                "Maven, Gradle) – gib den Testbefehl mit befehl an.")
+            kind, command = found
+        timeout = max(10, min(int(timeout_seconds or max(600, self.cmd_timeout)), 1800))
+        if not self._ok(tr('Tests ausführen?'), tr('Ordner: {0}\n\n{1}', d, command)):
+            return "Vom Nutzer abgelehnt."
+        env = dict(umgebung.env(venv) if venv else os.environ, CI="1", PYTHONIOENCODING="utf-8", FORCE_COLOR="0",
+                   NO_COLOR="1")  # CI: npm-Testprogramme warten sonst auf Eingaben
+        t = time.monotonic()
+        r = self._run(_shell(command), d, timeout, env)
+        out = (r.stdout + r.stderr).decode("utf-8", "replace")
+        return _head_tail(testlauf.summarize(kind, command, r.returncode, out, time.monotonic() - t, d, self.roots))
+
+    def tool_python_umgebung(self, path=".", pakete=None):
+        d = self._cwd(path)
+        if isinstance(pakete, str):
+            pakete = [x for x in re.split(r"[,\s]+", pakete) if x]
+        try:
+            umgebung.pip_args(d, pakete)  # Namen prüfen, bevor gefragt wird
+            have = self._venv(d)
+            text = tr('Ordner: {0}', d) + "\n\n" + (tr('Umgebung: {0}', have) if have else
+                                                       tr('Neue Umgebung: {0}', d / ".venv"))
+            if pakete:
+                text += "\n" + tr('Pakete (aus dem Internet): {0}', ", ".join(map(str, pakete)))
+            if not self._ok(tr('Python-Umgebung einrichten?'), text):
+                return "Vom Nutzer abgelehnt."
+            return umgebung.setup(d, pakete, self._run)
+        except umgebung.UmgebungError as e:
+            raise ToolError(str(e)) from None
+
+    def tool_webserver_pruefen(self, url, methode="GET", daten=None):
+        try:
+            url, port = lokalweb.check_url(url)
+            if port not in self._web_ports:
+                if not self._ok(tr('Lokalen Webserver abrufen?'), tr(
+                        '{0}\n\nNur Adressen auf diesem PC. Monhip fragt einmal je Port und Antwort.', url)):
+                    return "Vom Nutzer abgelehnt."
+                self._web_ports.add(port)
+            return lokalweb.fetch(url, str(methode or "GET"), daten)
+        except lokalweb.LocalError as e:
+            raise ToolError(str(e)) from None
+
+    def tool_system_ansehen(self, art="ueberblick", suche=""):
+        return systemblick.report(str(art or "ueberblick"), str(suche or ""))
+
+    def tool_systemprotokoll(self, stunden=48):
+        return systemblick.log_report(int(stunden or 48))
+
     def tool_code_gliederung(self, path="."):
         return quelltext.outline(self._path(path), SKIP_DIRS)
 
@@ -2290,7 +2451,8 @@ class Agent:
                 'Ordner: {0}\n\n{1}\n\nLäuft weiter, bis er sich selbst beendet, gestoppt oder Monhip geschlossen wird.',
                 d, command)):
             return "Vom Nutzer abgelehnt."
-        p = prozesse.start(_shell(command), d, name or command)
+        venv = self._venv(d)
+        p = prozesse.start(_shell(command), d, name or command, env=umgebung.env(venv) if venv else None)
         p.wait_end(3)  # erste Ausgaben: Adresse des Servers, sofortige Fehler
         return (f"Prozess [{p.nr}] „{p.name}“ – {p.status()}\n{p.read_new() or '(noch keine Ausgabe)'}\n\n"
                 f"Weiter mit prozess_ausgabe nr={p.nr}, beenden mit prozess_stoppen nr={p.nr}.")

@@ -54,7 +54,7 @@ On Linux, install these packages first:
 
 ```sh
 sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 mesa-vulkan-drivers \
-    poppler-utils libnotify-bin xclip wl-clipboard tkdnd pipewire-bin alsa-utils
+    poppler-utils libnotify-bin xclip wl-clipboard tkdnd pipewire-bin alsa-utils python3-venv
 ```
 
 On macOS, use Python from [python.org](https://www.python.org/downloads/macos/) (it includes Tkinter). Monhip

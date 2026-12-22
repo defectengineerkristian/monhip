@@ -372,7 +372,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.input.bind("<FocusIn>", lambda e: inp.state(["focus"]), add="+")
         self.input.bind("<FocusOut>", lambda e: inp.state(["!focus"]), add="+")
         inp.bind("<Button-1>", lambda e: self.input.focus_set())
-        self.send_btn = ttk.Button(inp, text=tr('Senden'), style="Send.Tool.TButton", command=self._send_or_stop)
+        self.send_btn = ttk.Button(inp, text=tr('Senden'), style="Send.TButton", command=self._send_or_stop)
         self.send_btn.pack(side=tk.RIGHT)
         self.attach_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.pick_attachments,
                                      **icons.only("add", size=18))

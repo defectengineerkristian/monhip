@@ -510,7 +510,9 @@ class ThemeManager:
                                                        (None, paper, look["composer"])])
         s.layout("Composer.TFrame", [("MS.Composer.field", {"sticky": "nswe"})])
         s.configure("Composer.TFrame", background=paper)
-        s.configure("Send.Tool.TButton", padding=2)
+        s.layout("Send.TButton", [("Button.padding", {"sticky": "nswe", "children": [  # nur der Kreis, ohne Kasten
+            ("Button.label", {"sticky": "nswe"})]})])
+        s.configure("Send.TButton", background=paper, padding=3)
         tint, tint_line = look["tint"]
         self._round_button("New.Sidebar.TButton", "MS.New.border", 11, side, [
             ("focus", tint, focus), ("active", *look["tint_hover"]), (None, tint, tint_line)], mid=32, wide=256)

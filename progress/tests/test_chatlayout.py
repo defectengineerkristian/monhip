@@ -96,6 +96,10 @@ class Design(unittest.TestCase):
                 self.assertEqual(str(v.t.tag_cget(tag, "background")), pal["surface"])
             self.assertEqual(str(v.t.cget("background")), pal["bg"])
             self.assertTrue(app.send_btn.cget("image"))
+            style, name = app.theme.style, app.send_btn.cget("style")
+            self.assertNotIn("border", str(style.layout(name)))  # nur der Kreis, auch unter der Maus und mit Fokus
+            for state in ([], ["active"], ["focus"], ["pressed", "active"]):
+                self.assertEqual(style.lookup(name, "background", state), pal["surface"])
 
         try:
             app.save_config()  # ohne eigene Wahl merkt sich Monhip kein Design

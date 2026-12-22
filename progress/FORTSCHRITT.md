@@ -15,6 +15,9 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.0.9
+- 22.12.2026: Um den runden Senden-Knopf erscheint kein Kasten mehr, nur noch der Kreis.
+
 ## v0.0.9
 - 22.12.2026: „Denken“ (Einstellungen → Modelle: aus, kurz, normal, unbegrenzt) begrenzt, wie lange das Modell
   überlegt. „Jetzt antworten“ beendet es sofort – auch im Teamwork und mit einer Rechenstation.

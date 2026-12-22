@@ -1,8 +1,5 @@
-"""Antwort-Ablauf im Chat: Nachricht senden, Werkzeuge (Agent) und Kontext vorbereiten, die Antwort im Hintergrund
-holen und ihren Text-Strom gleichmäßig in den Chat schreiben (Denkprozess, Werkzeuge, Abschluss). Teil von monhip.App
-(AntwortMixin)."""
-
-from i18n import error_text, tr
+"""Antwort-Ablauf im Chat (Teil von monhip.App): Nachricht senden, Werkzeuge und Kontext vorbereiten, die Antwort im
+Hintergrund holen und ihren Text-Strom gleichmäßig in den Chat schreiben."""
 
 import threading
 import time
@@ -17,28 +14,24 @@ import dialogs
 import experte
 import rechenstand
 import web
+from agent import Agent, run_conversation
+from backend import chat_turn, end_thinking, think_params, thinking_title
+from context import TIME_FMT, TIME_NOTE, tool_budget, with_time
+from i18n import error_text, number, tr
 from konfig import DEFAULTS
-from agent import Agent, date_line, describe_call, format_args, off_hint, result_ok, run_conversation, time_label, tool_budget
-from backend import thinking_title
+from werkzeugtexte import describe_call, format_args, off_hint, result_ok
 from widgets import precise_timer
 
 
-TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht: ihre Uhrzeit fürs Modell (_api_message)
 
 
 class AntwortMixin:
     """Teil von monhip.App – self ist die App."""
 
     def _api_message(self, m: dict) -> dict:
-        """Nachricht mit gespeicherten Bildern für den Server vorbereiten (`_image_files`); ohne Bildverständnis nur ein
-        Hinweis. Nutzernachrichten bekommen ihre feste Uhrzeit (`_time`)."""
-        if m.get("role") == "user" and m.get("_time"):
-            try:
-                label = time_label(datetime.strptime(m["_time"], TIME_FMT))
-            except ValueError:
-                label = ""
-            if label:
-                m = {**m, "content": f"{m.get('content') or ''}\n\n[{label}]"}
+        """Nachricht für den Server: Nutzernachrichten mit ihrer festen Uhrzeit, gespeicherte Bilder als `_image_files`
+        (ohne Bildverständnis nur ein Hinweis)."""
+        m = with_time(m)
         rels = m.get("_images")
         if not rels:
             return m
@@ -56,7 +49,7 @@ class AntwortMixin:
         return {**m, "content": text, "_image_files": files}
 
     def _compose_message(self, text: str, docs: list) -> tuple[str, list[dict]]:
-        """Nachricht ans Modell: Text + Dokumente in <dokument>-Blöcken, zu lange gekürzt (~60 % des Kontexts)."""
+        """Nachricht ans Modell: Text + Dokumente, zusammen höchstens etwa 60 % des Kontexts."""
         if not docs:
             return text, []
         per_doc = max(4000, int(self._ctx_value() * 0.6 * 3) // len(docs))
@@ -65,8 +58,8 @@ class AntwortMixin:
             body, note = doc.text, ""
             if len(body) > per_doc:
                 body = body[:per_doc]
-                note = (f"\n[… gekürzt: nur die ersten {per_doc:,} von {len(doc.text):,} Zeichen passen in den "
-                        "Kontext]").replace(",", ".")
+                note = (f"\n[… gekürzt: nur die ersten {per_doc} von {len(doc.text)} Zeichen passen in den "
+                        "Kontext]")
             parts.append(f'<dokument name="{doc.name}" art="{doc.kind}">\n{body}{note}\n</dokument>')
             meta.append({"name": doc.name, "info": doc.info + (" · gekürzt" if note else ""), "path": str(doc.path)})
         return "\n\n".join(parts), meta
@@ -84,14 +77,13 @@ class AntwortMixin:
             self.send()
 
     def _set_busy(self, busy: bool):
-        if busy != self.busy:  # gleichmäßiges „Tippen“: Ereignisschleife im 15-ms-Takt
+        if busy != self.busy:  # fürs gleichmäßige „Tippen“
             precise_timer(busy)
         self.busy = busy
-        if self.mode == "chat":  # im Raum bleibt der Knopf „Senden“ (die eigene KI stoppt man links)
+        if self.mode == "chat":  # im Raum bleibt der Knopf „Senden“
             self._send_label(busy)
 
     def _send_label(self, stop: bool):
-        """Senden-Knopf: „Senden“ bzw. während einer Antwort „Stopp“ mit Icon."""
         label = tr('Stopp') if stop else tr('Senden')
         self.send_btn.configure(text=label, image=self.layout.send_image(stop), compound="image")
 
@@ -106,8 +98,8 @@ class AntwortMixin:
         if not text and not docs:
             return
         pics = [d for d in docs if d.image]
-        quote = self.quote if text else None  # ein Zitat allein ist keine Nachricht
-        if self.mode == "room":  # Gruppenchat: Text + lesbare Dokumente an die KIs, jede Datei zum Herunterladen
+        quote = self.quote if text else None
+        if self.mode == "room":  # Text und lesbare Dokumente an die KIs, jede Datei zum Herunterladen
             content, _meta = self._compose_message(text, [d for d in docs if not d.image and not d.share_only])
             notes = [f"[{'Bild' if d.image else 'Datei'} geteilt: {d.name}]" for d in docs if d.image or d.share_only]
             content = "\n\n".join(p for p in (content, "\n".join(notes)) if p)
@@ -137,8 +129,8 @@ class AntwortMixin:
             self.chat_data["title"] = chats.make_title(text or docs[0].name)
             self._set_title(self.chat_data["title"])
 
-        try:  # Bilder zum Chat kopieren, damit sie später noch ans Modell gehen
-            rels = [chats.store_image(self.chat_data["id"], d.path, d.thumb) for d in pics]
+        try:  # Bilder zum Chat kopieren: sie gehen auch später noch ans Modell
+            rels = [chats.store_image(self.chat_data["id"], d.shown or d.path, d.thumb) for d in pics]
         except OSError as e:
             dialogs.showerror("Monhip", tr('Bild konnte nicht gespeichert werden: {0}', e))
             return
@@ -148,7 +140,7 @@ class AntwortMixin:
         self._clear_compose()
         self.view.user(text, self._display_files(files_meta), quote, self._msg_actions(len(self.history)))
         msg = {"role": "user", "content": self._with_quote(quote, content), "_time": datetime.now().strftime(TIME_FMT)}
-        if docs or quote:  # Anzeige: eigener Text + Kärtchen/Zitat statt des ganzen Modelltexts
+        if docs or quote:  # für die Anzeige statt des ganzen Modelltexts
             msg["_text"] = text
         if docs:
             msg["_files"] = files_meta
@@ -161,7 +153,7 @@ class AntwortMixin:
         self._launch_turn(*prepared)
 
     def _prepare_turn(self):
-        """Prüft, ob eine Antwort gestartet werden kann, und baut die Werkzeuge. → (params, agent) oder None."""
+        """(params, agent) für eine Antwort oder None, wenn gerade keine geht."""
         if not self.server.is_running() or not self.server.model:
             dialogs.showinfo("Monhip", tr('Bitte zuerst oben rechts ein Modell laden.'))
             return None
@@ -186,19 +178,19 @@ class AntwortMixin:
         presence = float(self.presence_var.get().replace(",", ".") or 0)
         if presence:
             params["presence_penalty"] = presence
-        return params
+        return {**params, **think_params(self._think_limit(), params["max_tokens"])}
 
     def _make_agent(self) -> Agent | None:
-        """Werkzeuge nach den aktuellen Einstellungen (ohne Prüfungen – die macht _prepare_turn)."""
+        """Werkzeuge nach den aktuellen Einstellungen."""
         files, commands, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
         mem, rem = self.memory_var.get(), self.reminder_var.get()
         shots = self.screen_var.get() and self.server.vision
-        control = self.control_var.get() and self.server.vision  # ohne Bild sähe es nicht, was es tut
+        control = self.control_var.get() and self.server.vision
         expert = (self.chat_data or {}).get("experte")
-        library = experte.Library(Path(expert["quelle"])) if expert else None  # Experten-Chat: Dokumente durchsuchen
-        net = self.group_vars["network"].get()  # Netzwerk ansehen (nur lesend, nur hier im Chat – nicht im Teamwork)
-        dev = self.group_vars["devices"].get()  # Geräte ansehen, seriell (ebenso nur im Chat)
-        sysinfo = self.group_vars["system"].get()  # System ansehen, Systemprotokoll (ebenso nur im Chat)
+        library = experte.Library(Path(expert["quelle"])) if expert else None
+        net = self.group_vars["network"].get()  # diese drei nur im Chat, nicht im Teamwork
+        dev = self.group_vars["devices"].get()
+        sysinfo = self.group_vars["system"].get()
         tor = web.tor_enabled()
         if not (files or commands or web_access or mem or rem or shots or control or library or net or dev or sysinfo):
             return None
@@ -208,20 +200,19 @@ class AntwortMixin:
                      vision=self.server.vision, screenshot=self._screenshot_from_worker if shots else None,
                      expert=library, expert_start=self._expert_from_worker, git=self.git_var.get(),
                      groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
-                     # über Tor nie die Seitenleiste: deren Browser ginge direkt ins Netz
+                     # über Tor nie: dieser Browser ginge direkt ins Netz
                      browser=self.browser_tools if web_access and browser.available() and not tor else None,
                      browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net,
                      devices=dev, system_info=sysinfo)
 
     def _system_prompt(self, agent: Agent | None) -> str:
-        system = self.sys_text.get("1.0", tk.END).strip()
-        system += "\n\n" + date_line("die Uhrzeit steht am Ende jeder Nachricht")  # ohne Uhrzeit, siehe date_line
+        system = self.sys_text.get("1.0", tk.END).strip() + "\n\n" + TIME_NOTE
         system = (system + "\n\n" + agent.system_prompt()).strip() if agent else system.strip()
         hint = off_hint(self.screen_var.get(), self.control_var.get(), self.server.vision)
         return system + "\n\n" + hint if hint else system
 
     def _image_tokens(self) -> int:
-        """Höchstens so viele Tokens kostet ein Bild im Verlauf (0 ohne Bildverständnis)."""
+        """Höchstens so viele Tokens kostet ein Bild im Verlauf."""
         if not self.server.vision:
             return 0
         try:
@@ -229,58 +220,105 @@ class AntwortMixin:
         except ValueError:
             return DEFAULTS["image_tokens"]
 
+    def _window(self, params: dict, agent: Agent | None, stop: threading.Event, report) -> tuple[context.Window, int]:
+        """(Was vom Verlauf ans Modell geht, Platz für ältere Werkzeug-Ergebnisse in Zeichen)."""
+        system, tools, n_ctx = self._system_prompt(agent), agent.tools if agent else None, self._ctx_value()
+        budget = tool_budget(n_ctx, tools, system)
+        return context.Window(self.server.base_url, system, self.history, [self._api_message(m) for m in self.history],
+                              tools, n_ctx, params.get("max_tokens") or 0, self._image_tokens(), stop, report,
+                              self.compress_var.get(), budget), budget
+
+    def _wait_restored(self):
+        """Im Hintergrund: Laden bzw. Speichern des Rechenstands abwarten."""
+        restoring = self._kv_restoring
+        if restoring:
+            restoring.join()
+        with self._kv_lock:
+            pass
+
+    def _typing(self, _e=None):
+        if self._ahead != self._ahead_state() and self.input.get("1.0", "end-1c").strip():
+            self.read_ahead()
+
+    def _ahead_state(self) -> tuple:
+        return self.server.port, (self.chat_data or {}).get("id"), len(self.history)
+
+    def read_ahead(self):
+        """Das Modell liest schon ein, was vor der nächsten Nachricht feststeht (Werkzeuge, Anweisungen, Verlauf) – die
+        Antwort darauf beginnt dann sofort. Läuft nach dem Laden und beim ersten Zeichen einer neuen Nachricht; Senden
+        bricht es ab."""
+        self._ahead_stop.set()
+        if (self.mode != "chat" or self.busy or self.room.ai_busy or self.expert_job or not self.server.is_running()
+                or not self.server.model):
+            return
+        self._ahead = self._ahead_state()
+        try:
+            params = self.sampling()
+        except ValueError:
+            return
+        agent, stop, used = self._make_agent(), threading.Event(), []
+        self._ahead_stop = stop
+        window, _budget = self._window(params, agent, stop, lambda *_: None)
+        params = {**params, "max_tokens": 1}
+        if self.kv_var.get():
+            params["id_slot"] = rechenstand.SLOT
+        start_only = self.kv_var.get() and not self.history
+
+        def work():
+            self._wait_restored()
+            started, messages = time.monotonic(), None if stop.is_set() else window.ahead()
+            if messages is None:
+                return
+            chat_turn(window.base_url, messages + [{"role": "user", "content": "…"}], params, window.tools, stop,
+                      lambda kind, data: used.append(data) if kind == "usage" else None)
+            if stop.is_set():
+                return
+            seconds = time.monotonic() - started
+            self.events.put(("log", tr('Anfang der nächsten Anfrage schon eingelesen ({0} s).\n', number(seconds))))
+            if start_only and used:
+                self._kv_save_start(used[-1], seconds, stop)
+
+        self.background(work)
+
     def _launch_turn(self, params: dict, agent: Agent | None):
-        """Lässt das Modell auf den Verlauf antworten (Hintergrund-Thread, Ergebnis als „done“); context.Window fasst
-        bei knappem Kontext vorher bzw. mittendrin zusammen."""
+        """Lässt das Modell auf den Verlauf antworten; das Ergebnis kommt als „done“."""
+        self._ahead_stop.set()
+        self._title_stop.set()
         self.turn = {"step": 0, "think": None, "thinks": [], "tool": None, "tps": None, "t0": time.monotonic(),
-                     "agent": agent}  # alter Stand der Dateien („Rückgängig“ unter der Antwort)
+                     "agent": agent}  # für „Rückgängig“ unter der Antwort
         self._start_live_tts()
         asked = next((m.get("_text", m.get("content")) for m in reversed(self.history) if m.get("role") == "user"), "")
         self.sources.question(asked if isinstance(asked, str) else "")
-        self.view.t.mark_set("quellen:start", "end-1c")  # ab hier: Quellenangaben dieser Antwort (_link_citations)
+        self.view.t.mark_set("quellen:start", "end-1c")  # ab hier: Quellenangaben dieser Antwort
         self.view.t.mark_gravity("quellen:start", "left")
-        if self.expert_job:  # Auswertung wartet, solange das Modell antwortet (beide teilen es sich)
+        if self.expert_job:  # beide teilen sich das Modell
             self.expert_job.pause_chat.set()
-        system = self._system_prompt(agent)
-        api_msgs = [self._api_message(m) for m in self.history]
-        history = self.history  # bleibt bis „done“ unverändert
-
         self._set_busy(True)
         self.stop_event.clear()
-        base_url = self.server.base_url
-        n_ctx = self._ctx_value()
-        # ältere Werkzeug-Ergebnisse beim Senden kürzen – was neben Werkzeugen und System-Prompt noch Platz hat
-        budget = tool_budget(n_ctx, agent.tools if agent else None, system)
-        auto, image_tokens, tools = self.compress_var.get(), self._image_tokens(), agent.tools if agent else None
         put = lambda k, t: self.events.put((k, t))
-        window = context.Window(base_url, system, history, api_msgs, tools, n_ctx, params.get("max_tokens") or 0,
-                                image_tokens, self.stop_event, put, auto, budget)
-
-        if self.kv_var.get():  # fester Platz – dessen Stand lässt sich speichern
+        window, budget = self._window(params, agent, self.stop_event, put)
+        if self.kv_var.get():  # fester Platz für den Rechenstand
             params = {**params, "id_slot": rechenstand.SLOT}
-        url = {"base": base_url}  # Sprachmodell nach einem Hörbuch neu geladen → anderer Port
+        url = {"base": window.base_url}  # anderer Port, wenn das Sprachmodell nach einem Hörbuch neu lädt
         if agent and "hoerbuch_erstellen" in agent._allowed:
             agent.audiobook_fn = self._audiobook_job(window, url, self._audiobook_voice())
 
         def work():
-            with self._kv_lock:  # ein Wiederherstellen des Rechenstands abwarten
-                pass
+            self._wait_restored()
             try:
-                messages = window.begin()  # fasst vor dem Senden zusammen, wenn der Verlauf zu voll ist
-            except Exception as e:  # Server beim Zählen nicht erreichbar – dann ohne Zusammenfassen
+                messages = window.begin()
+            except Exception as e:  # Zählen ging nicht
                 put("error", tr('Kontext konnte nicht geprüft werden: {0}', e))
                 messages = window.plain()
-            if self.stop_event.is_set():  # beim Zusammenfassen gestoppt
+            if self.stop_event.is_set():
                 put("done", [])
                 return
             n_before = len(messages)
             try:
-                # bei „Kontext voll“ komprimiert window, der Schritt wird wiederholt
                 run_conversation(lambda: url["base"], messages, params, agent, self.stop_event, put, budget=budget,
                                  prepare=window.prepare, on_overflow=window.overflow)
             except Exception as e:
                 put("error", error_text(e))
-            # Neue Nachrichten (Antworten, Tool-Ergebnisse) in den Verlauf übernehmen
             put("done", messages[n_before:])
 
         threading.Thread(target=work, daemon=True).start()
@@ -288,15 +326,14 @@ class AntwortMixin:
     # ---------------------------------------------------------------- Text-Strom der Antwort
 
     def _drain_stream(self):
-        """Gibt je Durchlauf einen Teil des Textes aus (mehr bei großem Rückstand) – die Antwort erscheint
-        gleichmäßig."""
+        """Je Durchlauf nur einen Teil des Textes ausgeben (mehr bei großem Rückstand) – so erscheint er gleichmäßig."""
         if self._draining or not self.stream_q:
             return
         self._draining = True
         try:
             q = self.stream_q
             backlog = sum(len(d) for k, d in q if k == "content")
-            # nach „Stopp“ den Rest sofort zeigen statt weiter zu „tippen“
+            # nach „Stopp“ den Rest sofort zeigen
             budget = backlog if self.stop_event.is_set() or self.theme.reduce_motion else max(3, -(-backlog // 6))
             text, reasoning = [], []
 
@@ -337,11 +374,24 @@ class AntwortMixin:
 
     def _on_reasoning(self, data: str):
         if self.turn.get("think") is None:
-            if not data.strip():  # nur Leerzeichen/Zeilenumbrüche: (noch) keinen Block anlegen
+            if not data.strip():  # nur Leerzeichen
                 return
-            self.turn["think"] = self.view.think_begin()
+            request = self.turn.get("request")
+            self.turn["think"] = self.view.think_begin(
+                request and (lambda n: self.answer_now(self.view, n, request)))
             self.turn["think_step"] = self.turn.get("step", 0)
         self.view.think_append(self.turn["think"], data)
+
+    def answer_now(self, view, block: int, request: str):
+        """„Jetzt antworten“ an einem laufenden Denkprozess (Chat und Teamwork)."""
+        base_url = self.server.base_url
+
+        def ended(ok, _err):
+            if not ok and view.is_live(block):
+                self._flash_status(tr('„Jetzt antworten“ geht hier noch nicht – bitte llama.cpp aktualisieren.'))
+
+        view.think_no_action(block)
+        self.background(lambda: end_thinking(base_url, request), ended)
 
     def _on_content(self, data: str):
         self._close_think()
@@ -360,7 +410,7 @@ class AntwortMixin:
         view = self.view
         if kind == "assistant_start":
             self._close_think()
-            if self._tts_live:  # neuer Antwortteil (nach Werkzeugen): der vorige ist zu Ende
+            if self._tts_live:
                 self.speaker.flush()
             view.md_finish()
             self.turn["step"] = self.turn.get("step", 0) + 1
@@ -378,9 +428,11 @@ class AntwortMixin:
             self.sources.tool_result(data)
         elif kind == "stats":
             self.turn["tps"] = data
+        elif kind == "request":
+            self.turn["request"] = data
         elif kind == "usage":
             self._set_context(data)
-        elif kind == "context_full":  # mitten in der Antwort – statt der Server-Fehlermeldung
+        elif kind == "context_full":
             self._close_think()
             view.hide_pending()
             view.note(tr(context.FULL_NOTE), "warn")
@@ -388,10 +440,10 @@ class AntwortMixin:
         elif kind == "compress":
             view.hide_pending()
             view.show_pending(tr('Fasse ältere Unterhaltung zusammen …'))
-        elif kind == "progress":  # langes Werkzeug (Hörbuch): Stand unter dem Werkzeug-Block
+        elif kind == "progress":  # langes Werkzeug (Hörbuch)
             view.hide_pending()
             view.show_pending(data)
-        elif kind == "compressed":  # Zusammenfassung an die erste vollständige Nachricht hängen
+        elif kind == "compressed":
             index, summary, count = data
             if 0 <= index < len(self.history):
                 self.history[index]["_summary_before"] = summary
@@ -420,7 +472,7 @@ class AntwortMixin:
         self.view.hide_pending()
         self.view.md_finish()
         self._link_citations("quellen:start")
-        for m in new_messages:  # Bilder aus view_image/take_screenshot zum Chat kopieren
+        for m in new_messages:  # Bilder der Werkzeuge zum Chat kopieren
             shown = m.pop("_image_files", None)
             if shown and self.chat_data:
                 rels = []
@@ -432,7 +484,7 @@ class AntwortMixin:
                 if rels:
                     m["_images"] = rels
         self.history.extend(new_messages)
-        self._fill_memory()  # das Modell hat evtl. etwas gemerkt oder eine Erinnerung gestellt
+        self._fill_memory()  # das Modell hat evtl. etwas gemerkt
         assistants = [m for m in new_messages if m.get("role") == "assistant"]
         jobs = []
         for n, step, secs in self.turn.get("thinks", []):
@@ -446,7 +498,7 @@ class AntwortMixin:
         last = assistants[-1] if assistants else None
         answered = bool(last and last.get("content") and not last.get("tool_calls"))
         cp = getattr(self.turn.get("agent"), "checkpoint", None)
-        if last and cp and cp.nr and cp.entries:  # Dateien geändert → „Rückgängig“ unter der Antwort
+        if last and cp and cp.nr and cp.entries:
             last["_checkpoint"] = cp.nr
         if answered:
             self.view.footer(last["content"], self.turn.get("tps"), undo=self._undo_fn(last), speak=self.read_aloud)
@@ -454,17 +506,17 @@ class AntwortMixin:
             self.view.undo_link(self._undo_fn(last))
         self._end_live_tts(last["content"] if answered else None)
         if self.chat_data and not self.turn.get("failed"):
-            self._kv_chat = self.chat_data["id"]  # sein Stand liegt jetzt auf Platz rechenstand.SLOT
+            self._kv_chat = self.chat_data["id"]  # sein Stand liegt jetzt auf dem festen Platz
         self._set_busy(False)
         self._save_chat()
-        if not self.stop_event.is_set():  # selbst gestoppt: dann ist man ohnehin da
+        if not self.stop_event.is_set():
             self.notify_done(tr('Antwort mit Fehler beendet') if self.turn.get("failed") and not answered
                              else tr('Antwort fertig'), self._chat_title, self.turn.get("t0"))
         if jobs and self.think_title_var.get():
             self._make_think_titles(jobs)
 
     def _make_think_titles(self, jobs: list):
-        """Lässt das Modell im Hintergrund eine kurze Überschrift für jeden Denkprozess formulieren."""
+        """Im Hintergrund eine kurze Überschrift für jeden Denkprozess formulieren."""
         if not self.server.is_running():
             return
         base_url, gen, chat = self.server.base_url, self.view.gen, self.chat_data
@@ -472,10 +524,18 @@ class AntwortMixin:
 
         def work():
             for n, msg, text in items:
-                try:
-                    title = thinking_title(base_url, text)
-                except Exception:
-                    title = ""
+                title = None
+                while title is None:  # die nächste Antwort geht vor
+                    if self.busy or self.room.ai_busy:
+                        time.sleep(0.5)
+                        continue
+                    stop = self._title_stop = threading.Event()
+                    try:
+                        title = thinking_title(base_url, text, stop)
+                    except Exception:
+                        title = ""
+                    if stop.is_set():
+                        title = None
                 if title:
                     self.ui(self._set_think_title, gen, n, msg, chat, title)
 
@@ -486,7 +546,7 @@ class AntwortMixin:
         if gen == self.view.gen:
             self.view.set_think_title(n, title)
         if chat is self.chat_data:
-            if not self.busy:  # sonst wird ohnehin nach der laufenden Antwort gespeichert
+            if not self.busy:  # sonst wird nach der laufenden Antwort gespeichert
                 chats.save_soon(chat, touch=False)
         elif chat and chats.exists(chat["id"]):
             chats.save_soon(chat, touch=False)

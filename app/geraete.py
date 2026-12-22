@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import string
-import subprocess
 from pathlib import Path
 
 import plattform
@@ -30,18 +29,9 @@ def chip(vid: str, pid: str) -> str:
     return CHIPS.get((vid, pid)) or CHIPS.get((vid, None)) or ""
 
 
-def _run(args, timeout=30) -> str:
-    try:
-        r = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=plattform.NO_WINDOW,
-                           env=dict(os.environ, LANG="C", LC_ALL="C"))
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return r.stdout.decode("utf-8", "replace")
-
-
 # ---------------------------------------------------------------- Windows
 
-_PS_SCRIPT = plattform.PS_PREFIX + r"""
+_PS_SCRIPT = r"""
 $d = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Select-Object Class, FriendlyName, InstanceId, Status)
 $b = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue |
        Where-Object { $_.InstanceId -match '^BTH(ENUM|LE)\\DEV_' } | Select-Object FriendlyName, InstanceId, Present)
@@ -64,17 +54,9 @@ FUNCTIONS = {"Keyboard": "Tastatur", "Mouse": "Maus", "Bluetooth": "Bluetooth-Ad
              "PrintQueue": "Drucker", "SmartCardReader": "Kartenleser", "Biometric": "Fingerabdruck"}
 
 
-def _list(value) -> list:
-    """PowerShell 5 macht aus einer Liste mit einem Eintrag gern ein Objekt."""
-    if value is None:
-        return []
-    return value if isinstance(value, list) else [value]
-
-
 def windows_data() -> dict:
-    text = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_SCRIPT], timeout=60).strip()
-    data = json.loads(text) if text.startswith("{") else {}
-    return {"d": _list(data.get("d")), "b": _list(data.get("b")), "n": data.get("n") or {}}
+    data = plattform.ps_json(_PS_SCRIPT) or {}
+    return {"d": plattform.as_list(data.get("d")), "b": plattform.as_list(data.get("b")), "n": data.get("n") or {}}
 
 
 def windows_sections(data: dict) -> dict[str, list[str]]:
@@ -228,12 +210,12 @@ def linux_serial(dev: Path = Path("/dev")) -> list[str]:
         for p in sorted(dev.glob(pattern)):
             line = str(p) + (f" – {names[str(p)]}" if str(p) in names else "")
             if not os.access(p, os.R_OK | os.W_OK):
-                line += " – kein Zugriff" + _group_hint(p)
+                line += " – kein Zugriff" + group_hint(p)
             out.append(line)
     return out
 
 
-def _group_hint(p: Path) -> str:
+def group_hint(p: Path) -> str:
     try:
         import grp
         group = grp.getgrgid(p.stat().st_gid).gr_name
@@ -260,10 +242,10 @@ def linux_bluetooth(sys_root: Path = Path("/sys")) -> list[str]:
         if adapters:
             out.append("gekoppelte Geräte: unbekannt (bluetoothctl fehlt, Paket bluez)")
         return out
-    paired = parse_bluetoothctl(_run(["bluetoothctl", "devices", "Paired"], timeout=5))
+    paired = parse_bluetoothctl(plattform.output(["bluetoothctl", "devices", "Paired"], timeout=5))
     if not paired:
-        paired = parse_bluetoothctl(_run(["bluetoothctl", "paired-devices"], timeout=5))  # ältere BlueZ
-    connected = {a for a, _ in parse_bluetoothctl(_run(["bluetoothctl", "devices", "Connected"], timeout=5))}
+        paired = parse_bluetoothctl(plattform.output(["bluetoothctl", "paired-devices"], timeout=5))  # ältere BlueZ
+    connected = {a for a, _ in parse_bluetoothctl(plattform.output(["bluetoothctl", "devices", "Connected"], timeout=5))}
     for addr, name in paired:
         out.append(f"gekoppelt: {name} ({'verbunden' if addr in connected else 'nicht verbunden'})")
     return out
@@ -299,8 +281,8 @@ def linux_cameras_audio(sys_root: Path = Path("/sys"), proc: Path = Path("/proc"
 def _cups_printers() -> list[str]:
     if not shutil.which("lpstat"):
         return []
-    names = _run(["lpstat", "-e"], timeout=5).split()
-    return names or [line.split()[0] for line in _run(["lpstat", "-a"], timeout=5).splitlines() if line.strip()]
+    names = plattform.output(["lpstat", "-e"], timeout=5).split()
+    return names or [line.split()[0] for line in plattform.output(["lpstat", "-a"], timeout=5).splitlines() if line.strip()]
 
 
 # ---------------------------------------------------------------- macOS
@@ -336,8 +318,8 @@ def mac_sections(data: dict) -> dict[str, list[str]]:
 
 
 def _mac_data() -> dict:
-    text = _run(["system_profiler", "-json", "SPUSBDataType", "SPBluetoothDataType", "SPCameraDataType",
-                 "SPPrintersDataType"], timeout=40)
+    text = plattform.output(["system_profiler", "-json", "SPUSBDataType", "SPBluetoothDataType", "SPCameraDataType",
+                             "SPPrintersDataType"], timeout=40)
     try:
         return json.loads(text)
     except ValueError:

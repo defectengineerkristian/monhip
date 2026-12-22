@@ -1,13 +1,11 @@
-"""Sprache: Diktat, Vorlesen, Gesprächsmodus und Hörbücher (Stimmen und Spracherkennung herunterladen). Teil von
-monhip.App (SpracheMixin)."""
-
-from i18n import tr
+"""Diktat, Vorlesen, Gesprächsmodus und Hörbücher. Teil von monhip.App (SpracheMixin)."""
 
 import threading
 import time
 from pathlib import Path
 
 import dialogs
+import downloads
 import hoerbuch
 import hoerbuchtext
 import icons
@@ -17,17 +15,17 @@ import plattform
 import sdcpp
 import sprachausgabe
 import spracherkennung as speech
-from agent import ToolError
 from backend import model_name
+from fehler import ToolError
+from i18n import tr
 
 
 class SpracheMixin:
-    """Teil von monhip.App – self ist die App."""
 
     # ---------------------------------------------------------------- Spracherkennung (whisper.cpp)
 
     def _speech_settings(self) -> tuple[str, str]:
-        """(Modell-Dateiname, Sprachkürzel) aus den Einstellungen – nur im Tk-Thread lesen."""
+        """(Modell-Dateiname, Sprachkürzel) – nur im Tk-Thread lesen."""
         model = next((k for k, v in speech.MODELS.items() if v == self.speech_model_var.get()), speech.DEFAULT_MODEL)
         return model, speech.LANGUAGES.get(self.speech_lang_var.get(), "de")
 
@@ -54,6 +52,11 @@ class SpracheMixin:
                 finally:
                     path.unlink(missing_ok=True)
 
+            def slow():  # neue Grafikkarten bereiten die CUDA-Programme beim ersten Mal erst auf
+                if self._transcribing:
+                    self._flash_status(tr('Schreibe die Aufnahme ab … (beim ersten Mal bis zu einer Minute)'), 60000)
+
+            self.root.after(6000, slow)
             self.background(work, self._dictated)
             return
         if not speech.ready(model):
@@ -86,6 +89,7 @@ class SpracheMixin:
 
     def _dictated(self, text: str, err: str | None):
         self._transcribing = False
+        self.refresh_status()
         self.mic_btn.configure(width=2, **icons.only("mic", size=18, label=tr("Diktieren")))
         if err:
             dialogs.showerror(tr('Spracherkennung'), err)
@@ -105,31 +109,17 @@ class SpracheMixin:
 
     def download_speech(self, confirm=True):
         model = self._speech_settings()[0]
-
-        def offer(plan):
-            if not plan["program"] and not plan["model"]:
-                self.speech_status.set(tr('Alles aktuell: {0}', speech.describe(model)))
-                return None
-            parts = []
-            if plan["program"]:
-                parts.append(f"whisper.cpp {plan['tag']} ({plan['kind']}): {plan['program'][2] / 1024 ** 2:.0f} MB")
-            if plan["model"]:
-                parts.append(tr('Modell {0}: {1:.0f} MB', plan['model'][0], plan['model'][2] / 1024 ** 2))
-            return (tr('Spracherkennung herunterladen'), (tr('Grafikkarte: {0}\n', plan['gpu']) if plan['gpu'] else "")
-                    + "\n".join(parts)
-                    + tr('\n\nZusammen {0:.0f} MB – jetzt herunterladen?', plan['size'] / 1024 ** 2), tr('Spracherkennung'))
-
-        def finished(plan, _):
-            self.speech_status.set(tr('Installiert: {0} – zum Diktieren auf das Mikrofon neben dem Eingabefeld klicken.',
-                                      speech.describe(model)))
-
-        self._download_flow(self.speech_btn, self.speech_status, lambda: speech.plan(model), offer, speech.install,
-                            finished, confirm)
+        self._download_flow(
+            self.speech_btn, self.speech_status, tr('Spracherkennung'), lambda: speech.plan(model),
+            lambda plan: downloads.file_lines((f"whisper.cpp {plan['tag']} ({plan['kind']})", plan["program"]),
+                                              (tr('Modell {0}', model), plan["weights"])), speech.install,
+            lambda *_: tr('Installiert: {0} – zum Diktieren auf das Mikrofon neben dem Eingabefeld klicken.',
+                          speech.describe(model)), lambda _p: speech.describe(model), confirm=confirm)
 
     # ---------------------------------------------------------------- Sprachausgabe (Piper) und Gesprächsmodus
 
     def _tts_voice(self) -> str:
-        """Gewählte Stimme (Schlüssel in sprachausgabe.VOICES) – nur im Tk-Thread lesen."""
+        """Schlüssel in sprachausgabe.VOICES – nur im Tk-Thread lesen."""
         key = next((k for k, v in sprachausgabe.VOICES.items() if v["label"] == self.tts_voice_var.get()),
                    self.cfg.get("tts_voice"))
         return sprachausgabe.voice_key(key, self.cfg.get("ui_language", "de"))
@@ -215,26 +205,13 @@ class SpracheMixin:
 
     def download_tts(self, confirm=True):
         voice = self._tts_voice()
-
-        def offer(plan):
-            if not plan["program"] and not plan["weights"]:
-                self.tts_status.set(tr('Alles aktuell: {0}', sprachausgabe.describe(voice)))
-                return None
-            parts = []
-            if plan["program"]:
-                parts.append(f"Piper {plan['tag']}: {plan['program'][0][2] / 1024 ** 2:.0f} MB")
-            if plan["weights"]:
-                parts.append(tr('Stimme {0}: {1:.0f} MB', sprachausgabe.VOICES[voice]["label"],
-                                sum(w[2] for w in plan["weights"]) / 1024 ** 2))
-            return (tr('Sprachausgabe herunterladen'), "\n".join(parts)
-                    + tr('\n\nZusammen {0:.0f} MB – jetzt herunterladen?', plan['size'] / 1024 ** 2), tr('Sprachausgabe'))
-
-        def finished(plan, _):
-            self.tts_status.set(tr('Installiert: {0} – „Vorlesen“ steht unter jeder Antwort.',
-                                   sprachausgabe.describe(voice)))
-
-        self._download_flow(self.tts_btn, self.tts_status, lambda: sprachausgabe.plan(voice), offer,
-                            sprachausgabe.install, finished, confirm)
+        self._download_flow(
+            self.tts_btn, self.tts_status, tr('Sprachausgabe'), lambda: sprachausgabe.plan(voice),
+            lambda plan: downloads.file_lines(
+                (f"Piper {plan['tag']}", plan["program"]),
+                (tr('Stimme {0}', sprachausgabe.VOICES[voice]["label"]), plan["weights"])), sprachausgabe.install,
+            lambda *_: tr('Installiert: {0} – „Vorlesen“ steht unter jeder Antwort.', sprachausgabe.describe(voice)),
+            lambda _p: sprachausgabe.describe(voice), confirm=confirm)
 
     # ---------------------------------------------------------------- Hörbuch (hoerbuch.py, hoerbuchtext.py)
 
@@ -245,31 +222,14 @@ class SpracheMixin:
 
     def download_audiobook(self, confirm=True):
         voice = self._audiobook_voice()
-
-        def offer(plan):
-            if not (plan["program"] or plan["nvidia"] or plan["ffmpeg"] or plan["weights"]):
-                self.audiobook_status.set(tr('Alles aktuell: {0}', hoerbuch.describe(voice)))
-                return None
-            mb = lambda n: n / 1024 ** 2  # noqa: E731
-            parts = []
-            if plan["program"]:
-                parts.append(f"audio.cpp {plan['tag']} ({plan['kind']}): {mb(plan['program'][0][2]):.0f} MB")
-            if plan["nvidia"]:
-                parts.append(tr('NVIDIA-Bibliotheken (cuFFT …): {0:.0f} MB', mb(sum(x[2] for x in plan["nvidia"]))))
-            if plan["ffmpeg"]:
-                parts.append(tr('ffmpeg (MP3): {0:.0f} MB', mb(plan["ffmpeg"][2])))
-            for name, _url, size, _dest, _sha in plan["weights"]:
-                parts.append(tr('Sprachmodell {0}: {1:.1f} GB', name, size / 1e9))
-            return (tr('Hörbuch-Stimme herunterladen'), (tr('Grafikkarte: {0}\n', plan['gpu']) if plan['gpu'] else "")
-                    + "\n".join(parts) + tr('\n\nZusammen {0:.1f} GB – jetzt herunterladen?', plan['size'] / 1e9)
-                    + "\n\n" + hoerbuch.LICENSE, tr('Hörbuch-Stimme'))
-
-        def finished(plan, _):
-            self.audiobook_status.set(tr('Installiert: {0} – im Chat z. B. „Mach aus der PDF ein Hörbuch“.',
-                                         hoerbuch.describe(voice)))
-
-        self._download_flow(self.audiobook_btn, self.audiobook_status, lambda: hoerbuch.plan(voice), offer,
-                            hoerbuch.install, finished, confirm)
+        self._download_flow(
+            self.audiobook_btn, self.audiobook_status, tr('Hörbuch-Stimme'), lambda: hoerbuch.plan(voice),
+            lambda plan: downloads.file_lines(
+                (f"audio.cpp {plan['tag']} ({plan['kind']})", plan["program"]),
+                (tr('NVIDIA-Bibliotheken'), plan["nvidia"]), ("ffmpeg", [plan["ffmpeg"]] if plan["ffmpeg"] else []),
+                (tr('Sprachmodell'), plan["weights"])), hoerbuch.install,
+            lambda *_: tr('Installiert: {0} – im Chat z. B. „Mach aus der PDF ein Hörbuch“.', hoerbuch.describe(voice)),
+            lambda _p: hoerbuch.describe(voice), hoerbuch.LICENSE, confirm)
 
     def _audiobook_job(self, window, url: dict, voice: str):
         """Werkzeug hoerbuch_erstellen (Thread der Antwort): PDF aufbereiten, nachfragen, bei zu wenig Grafikspeicher
@@ -286,7 +246,7 @@ class SpracheMixin:
                 language = hoerbuchtext.detect_language(pages)
                 book = hoerbuchtext.prepare(pages, language, first_page=first)
                 chosen = hoerbuchtext.select(book["chapters"], kapitel) if book["chapters"] else []
-            except (pdftext.PDFError, ValueError) as e:
+            except (ToolError, ValueError) as e:
                 raise ToolError(str(e)) from None
             if book["chars"] < 200 or not chosen:
                 raise ToolError("In der PDF steht kaum lesbarer Text – vermutlich ist sie eingescannt. Daraus lässt "

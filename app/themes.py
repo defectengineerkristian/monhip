@@ -1,17 +1,14 @@
 """Farbschemata (Designs) für Monhip – ein neues Design ist ein weiterer Eintrag in THEMES mit denselben Schlüsseln."""
 
-import base64
 import functools
 import math
-import struct
 import sys
 import tkinter as tk
-import zlib
-from tkinter import font as tkfont
 from tkinter import ttk
 
 import icons
 import plattform
+from icons import png
 
 # Schrift der Oberfläche für alle Teile (FAMILY); unter Linux die des Desktops
 FAMILY = plattform.UI_FONT
@@ -47,7 +44,7 @@ THEMES = {
             # Namensfarben der Teilnehmer im Gruppenchat (Teamwork)
             "people": ["#e3896a", "#7ec699", "#8fb4f0", "#d7a0e8", "#e8c46a", "#6fd1d1"],
         },
-        # Antwortkarten, Eingabe und Kopfzeile (_style_look, ki_design.py); Paare: Fläche und Rand bzw. Verlauf
+        # Antwortkarten, Eingabe und Kopfzeile (_style_look, chatlayout.py); Paare: Fläche und Rand bzw. Verlauf
         "look": {
             "send": ("#d0704a", "#b3573a"), "send_focus": "#8a3f25", "glyph": "#fff8f3",
             "focus": "#d97757", "label": "#e3896a",
@@ -97,23 +94,23 @@ def label_to_key(label: str) -> str:
     return next((k for k, t in THEMES.items() if t["label"] == label), "dark")
 
 
-def _rgb(hex_color: str) -> tuple[int, int, int]:
+def rgb(hex_color: str) -> tuple[int, int, int]:
     return tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
 
 
-def _mix(a: tuple, b: tuple, t: float) -> tuple:
+def mix(a: tuple, b: tuple, t: float) -> tuple:
     return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
 def mix_hex(a: str, b: str, t: float) -> str:
     """Mischt zwei Farben #RRGGBB (t=0 → a, t=1 → b)."""
-    return "#%02x%02x%02x" % _mix(_rgb(a), _rgb(b), max(0.0, min(1.0, t)))
+    return "#%02x%02x%02x" % mix(rgb(a), rgb(b), max(0.0, min(1.0, t)))
 
 
 def _draw_checkbox(img: tk.PhotoImage, size: int, bg: str, border: str, fill: str, mark: str | None):
-    """Zeichnet ein Kästchen mit runden Ecken (und ggf. Haken) kantengeglättet in ein PhotoImage."""
-    bg_c, border_c, fill_c = _rgb(bg), _rgb(border), _rgb(fill)
-    mark_c = _rgb(mark) if mark else None
+    """Kästchen mit runden Ecken, ggf. mit Haken."""
+    bg_c, border_c, fill_c = rgb(bg), rgb(border), rgb(fill)
+    mark_c = rgb(mark) if mark else None
     c, half, r, bw = size / 2, size / 2 - 0.5, size * 0.2, max(1.0, size / 14)
     pts = [(0.26 * size, 0.52 * size), (0.43 * size, 0.69 * size), (0.75 * size, 0.33 * size)]
     stroke = max(1.6, size * 0.13)
@@ -132,55 +129,43 @@ def _draw_checkbox(img: tk.PhotoImage, size: int, bg: str, border: str, fill: st
             px, py = x + 0.5, y + 0.5
             qx, qy = abs(px - c) - (half - r), abs(py - c) - (half - r)
             d = (max(qx, 0) ** 2 + max(qy, 0) ** 2) ** 0.5 + min(max(qx, qy), 0) - r
-            col = _mix(bg_c, border_c, max(0.0, min(1.0, 0.5 - d)))
-            col = _mix(col, fill_c, max(0.0, min(1.0, 0.5 - (d + bw))))
+            col = mix(bg_c, border_c, max(0.0, min(1.0, 0.5 - d)))
+            col = mix(col, fill_c, max(0.0, min(1.0, 0.5 - (d + bw))))
             if mark_c:
                 dist = min(seg_dist(px, py, pts[0], pts[1]), seg_dist(px, py, pts[1], pts[2]))
-                col = _mix(col, mark_c, max(0.0, min(1.0, stroke / 2 + 0.5 - dist)))
+                col = mix(col, mark_c, max(0.0, min(1.0, stroke / 2 + 0.5 - dist)))
             row.append("#%02x%02x%02x" % col)
         rows.append("{" + " ".join(row) + "}")
     img.put(" ".join(rows), to=(0, 0))
 
 
 def _draw_radio(img: tk.PhotoImage, size: int, bg: str, border: str, fill: str, dot: str | None):
-    """Zeichnet einen runden Auswahlknopf (und ggf. den Punkt darin) kantengeglättet in ein PhotoImage."""
-    bg_c, border_c, fill_c = _rgb(bg), _rgb(border), _rgb(fill)
-    dot_c = _rgb(dot) if dot else None
+    """Runder Auswahlknopf, ggf. mit Punkt."""
+    bg_c, border_c, fill_c = rgb(bg), rgb(border), rgb(fill)
+    dot_c = rgb(dot) if dot else None
     c, r, bw, rd = size / 2, size / 2 - 0.5, max(1.0, size / 14), size * 0.2
     rows = []
     for y in range(size):
         row = []
         for x in range(size):
             d = ((x + 0.5 - c) ** 2 + (y + 0.5 - c) ** 2) ** 0.5
-            col = _mix(bg_c, border_c, max(0.0, min(1.0, r - d + 0.5)))
-            col = _mix(col, fill_c, max(0.0, min(1.0, r - bw - d + 0.5)))
+            col = mix(bg_c, border_c, max(0.0, min(1.0, r - d + 0.5)))
+            col = mix(col, fill_c, max(0.0, min(1.0, r - bw - d + 0.5)))
             if dot_c:
-                col = _mix(col, dot_c, max(0.0, min(1.0, rd - d + 0.5)))
+                col = mix(col, dot_c, max(0.0, min(1.0, rd - d + 0.5)))
             row.append("#%02x%02x%02x" % col)
         rows.append("{" + " ".join(row) + "}")
     img.put(" ".join(rows), to=(0, 0))
 
 
-def _png(w: int, h: int, rows: list[bytes]) -> str:
-    """PNG (RGB, base64) aus fertigen Bildzeilen."""
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    raw = b"".join(b"\x00" + row for row in rows)
-    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-    return base64.b64encode(data).decode("ascii")
-
-
-def _pixels(w: int, h: int, color) -> list[bytes]:
+def pixels(w: int, h: int, color) -> list[bytes]:
     """Bildzeilen aus color(x, y) -> (r, g, b), abgefragt in den Pixelmitten."""
     return [bytes(c for x in range(w) for c in color(x + 0.5, y + 0.5)) for y in range(h)]
 
 
 @functools.lru_cache(maxsize=None)
 def _round_cover(r: int, bw: float) -> tuple:
-    """Abdeckung je Pixel des kleinen Bildes (2r + 3 im Quadrat) als (außen, innen) – hängt nur von Radius und
-    Randbreite ab; ein Designwechsel mischt nur noch Farben."""
+    """Abdeckung je Pixel des kleinen Bildes (2r + 3 im Quadrat) als (außen, innen)."""
     k = r + 1
     half = k + 0.5  # kleines Bild: 2k + 1 Pixel, Spalte/Zeile k ist die gerade Mitte
 
@@ -199,7 +184,7 @@ def _rounded_png(r: int, mid: int, fill: str, border: str, under: str, bw: float
     Undurchsichtig, weil Tk halbtransparente Bilder unter Windows bei jedem Zeichnen neu mischt; breite Mitte (mid ×
     wide), weil ttk sie kachelt statt dehnt. Zwischengespeichert."""
     wide = wide or mid
-    fill_c, border_c, under_c = _rgb(fill), _rgb(border), _rgb(under)
+    fill_c, border_c, under_c = rgb(fill), rgb(border), rgb(under)
     k = r + 1
     shades: dict = {}
 
@@ -207,19 +192,19 @@ def _rounded_png(r: int, mid: int, fill: str, border: str, under: str, bw: float
         outer, inner = cover
         if not outer:
             return bytes(under_c)
-        return bytes(_mix(under_c, _mix(border_c, fill_c, inner / outer), outer))
+        return bytes(mix(under_c, mix(border_c, fill_c, inner / outer), outer))
 
     small = [b"".join(shades.get(c) or shades.setdefault(c, shade(c)) for c in row) for row in _round_cover(r, bw)]
     rows = [row[:3 * k] + row[3 * k:3 * k + 3] * wide + row[3 * k + 3:] for row in small]
     rows = rows[:k] + rows[k:k + 1] * mid + rows[k + 1:]
-    return _png(2 * k + wide, 2 * k + mid, rows)
+    return png(2 * k + wide, 2 * k + mid, rows)
 
 
 @functools.lru_cache(maxsize=64)
 def _chevron_png(w: int, h: int, x0: float, y0: float, aw: float, ah: float, color: str, under: str,
                  stroke: float) -> str:
     """Pfeil „⌄“ (Aufklappen) auf der Farbe under."""
-    col, under_c = _rgb(color), _rgb(under)
+    col, under_c = rgb(color), rgb(under)
     pts = ((x0, y0), (x0 + aw / 2, y0 + ah), (x0 + aw, y0))
 
     def dist(px, py, a, b):
@@ -229,9 +214,9 @@ def _chevron_png(w: int, h: int, x0: float, y0: float, aw: float, ah: float, col
 
     def color(x, y):
         d = min(dist(x, y, pts[0], pts[1]), dist(x, y, pts[1], pts[2]))
-        return _mix(under_c, col, max(0.0, min(1.0, stroke / 2 + 0.5 - d)))
+        return mix(under_c, col, max(0.0, min(1.0, stroke / 2 + 0.5 - d)))
 
-    return _png(w, h, _pixels(w, h, color))
+    return png(w, h, pixels(w, h, color))
 
 
 def _colorref(hex_color: str) -> int:
@@ -303,7 +288,7 @@ def no_resize_redraw(win: tk.Misc):
 
 
 def fade(win: tk.Misc, start: float, end: float, ms: int = 140, done=None):
-    """Blendet ein Fenster weich ein bzw. aus (Transparenz, ~60 Schritte je Sekunde, abgebremst)."""
+    """Fenster weich ein- bzw. ausblenden."""
     steps = max(1, ms // 16)
 
     def step(i: int):
@@ -311,7 +296,7 @@ def fade(win: tk.Misc, start: float, end: float, ms: int = 140, done=None):
             if not win.winfo_exists():
                 return
             t = i / steps
-            t = 1 - (1 - t) ** 3  # weich auslaufen
+            t = 1 - (1 - t) ** 3
             win.attributes("-alpha", start + (end - start) * t)
         except tk.TclError:
             return
@@ -340,8 +325,6 @@ class ThemeManager:
         self._fields: list[ttk.Frame] = []
         self._frames: list[tk.Frame] = []
         self._roles: dict[str, str] = {}
-        line = tkfont.Font(root=root, font=(FONT[0], 10)).metrics("linespace")
-        self.row_height = round(line * 2.1)
         # Häkchen-Bilder, mitwachsend mit der Windows-Skalierung
         self._check_size = max(13, round(10.5 * float(root.tk.call("tk", "scaling"))))
         self._img_off = tk.PhotoImage(master=root, width=self._check_size, height=self._check_size)
@@ -519,22 +502,14 @@ class ThemeManager:
                 ("Button.label", {"sticky": "nswe"})]})]})])
 
     def _style_look(self, look: dict):
-        """Stile für Seitenleiste, Kopfzeile, Eingabe und Antwortkarten (nach _style_ttk)."""
+        """Stile für Kopfzeile, Eingabe und Antwortkarten."""
         s, p = self.style, self.pal
         paper, side, ink, focus = p["surface"], p["sidebar"], p["fg"], look["focus"]
         hover, hover_line = look["hover"]
-        s.configure("Title.TLabel", font=(FAMILY, 13, "bold"))
-        s.configure("Sidebar.TLabel", padding=(9, 4))
-        s.configure("Sidebar.TButton", padding=(10, 8))
-        s.configure("Sidebar.Treeview", rowheight=round(37 * self.scale))
-        s.configure("TCheckbutton", focuscolor=focus)
-        s.configure("TRadiobutton", focuscolor=focus)
-        s.configure("Sidebar.TCheckbutton", focuscolor=focus)
         self._round("MS.Composer.field", 20, p["bg"], [("focus", paper, look["composer_focus"]),
                                                        (None, paper, look["composer"])])
         s.layout("Composer.TFrame", [("MS.Composer.field", {"sticky": "nswe"})])
         s.configure("Composer.TFrame", background=paper)
-        s.configure("ComposerField.TFrame", background=paper)
         s.configure("Send.Tool.TButton", padding=2)
         tint, tint_line = look["tint"]
         self._round_button("New.Sidebar.TButton", "MS.New.border", 11, side, [
@@ -551,10 +526,6 @@ class ThemeManager:
             s.configure(name + ".TButton", padding=pad, foreground=ink, font=FONT)
         s.configure("Load.TButton", foreground=look["label"], font=(FAMILY, 9, "bold"))
         s.configure("Reply.TButton", foreground=p["muted"])
-        s.configure("TCombobox", padding=(8, 6))
-        selected, selected_fg = look["selected"]
-        s.map("Sidebar.Treeview", background=[("selected", "focus", selected), ("selected", p["side_sel"])],
-              foreground=[("selected", selected_fg)])
 
     def _style_ttk(self, p: dict):
         s = self.style
@@ -606,7 +577,7 @@ class ThemeManager:
         if "MS.Combobox.downarrow" not in self._elements:
             s.element_create("MS.Combobox.downarrow", "image", arrows[1], ("disabled", arrows[0]), sticky="")
             self._elements.add("MS.Combobox.downarrow")
-        s.configure("TCombobox", foreground=p["fg"], padding=(5, 2))
+        s.configure("TCombobox", foreground=p["fg"], padding=(8, 6))
         s.layout("TCombobox", [("MS.Field.field", {"sticky": "nswe", "children": [
             ("MS.Combobox.downarrow", {"side": "right", "sticky": ""}),
             ("Combobox.padding", {"expand": "1", "sticky": "nswe", "children": [
@@ -622,7 +593,7 @@ class ThemeManager:
 
         # Häkchen (eigene Grafik statt des Kreuzes von "clam")
         n = self._check_size
-        off_border = "#%02x%02x%02x" % _mix(_rgb(p["bg"]), _rgb(p["muted"]), 0.6)
+        off_border = "#%02x%02x%02x" % mix(rgb(p["bg"]), rgb(p["muted"]), 0.6)
         _draw_checkbox(self._img_off, n, p["bg"], off_border, p["surface"], None)
         _draw_checkbox(self._img_on, n, p["bg"], p["accent"], p["accent"], p["accent_fg"])
         _draw_radio(self._radio_off, n, p["bg"], off_border, p["surface"], None)
@@ -638,13 +609,10 @@ class ThemeManager:
                 (f"MS.{kind}.indicator", {"side": "left", "sticky": ""}),
                 (f"{kind}.focus", {"side": "left", "sticky": "w", "children": [
                     (f"{kind}.label", {"sticky": "nswe"})]})]})])
-            s.configure(f"T{kind}", background=p["bg"], foreground=p["fg"], focuscolor=p["bg"], padding=2)
+            s.configure(f"T{kind}", background=p["bg"], foreground=p["fg"], focuscolor=p["look"]["focus"], padding=2)
             s.map(f"T{kind}", background=[("active", p["bg"])], foreground=[("disabled", p["muted"])])
 
-        # Rahmen, Reiter, Trenner
-        s.configure("TLabelframe", background=p["bg"], bordercolor=p["border"], lightcolor=p["bg"],
-                    darkcolor=p["bg"], relief="solid", borderwidth=1)
-        s.configure("TLabelframe.Label", background=p["bg"], foreground=p["accent"], font=(FONT[0], 9, "bold"))
+        # Reiter und Trenner
         s.configure("TNotebook", background=p["bg"], bordercolor=p["border"], lightcolor=p["bg"],
                     darkcolor=p["bg"], tabmargins=(0, 2, 0, 0))
         s.configure("TNotebook.Tab", background=p["bg"], foreground=p["muted"], bordercolor=p["border"],
@@ -659,16 +627,14 @@ class ThemeManager:
             ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
                 ("Notebook.label", {"side": "top", "sticky": ""})]})]})])
         # Trennlinien in der Randfarbe (die eingebauten zeichnen eine helle Kante)
-        dots = [bytes(_rgb(p["border"])) * 32] * 32
-        line = self._image("MS.Separator", _png(32, 32, dots))
+        dots = [bytes(rgb(p["border"])) * 32] * 32
+        line = self._image("MS.Separator", png(32, 32, dots))
         if "MS.Separator" not in self._elements:
             thick = max(1, round(self.scale))
             s.element_create("MS.Separator", "image", line, sticky="nswe", width=thick, height=thick)
             self._elements.add("MS.Separator")
         for orient in ("Horizontal", "Vertical"):
             s.layout(f"{orient}.TSeparator", [("MS.Separator", {"sticky": "nswe"})])
-        s.configure("TPanedwindow", background=p["bg"])
-        s.configure("Sash", sashthickness=8, background=p["bg"], lightcolor=p["bg"], bordercolor=p["bg"])
 
         # Scrollbalken ohne Pfeile, mit rundem Griff
         thumb = [("pressed", p["hover"], p["hover"]), ("active", p["hover"], p["hover"]),
@@ -696,15 +662,18 @@ class ThemeManager:
         # Seitenleiste mit Chatliste
         sb = p["sidebar"]
         s.configure("Sidebar.TFrame", background=sb)
-        s.configure("Sidebar.TLabel", padding=0, background=sb, foreground=p["muted"], font=(FONT[0], 8, "bold"))
-        s.configure("Sidebar.TButton", foreground=p["fg"], anchor="w", padding=(10, 6), font=(FONT[0], 10))
+        s.configure("Sidebar.TLabel", padding=(9, 4), background=sb, foreground=p["muted"], font=(FONT[0], 8, "bold"))
+        s.configure("Sidebar.TButton", foreground=p["fg"], anchor="w", padding=(10, 8), font=(FONT[0], 10))
         # „selected“: gewählter Unterbereich bleibt markiert
         self._round_button("Sidebar.TButton", "MS.Sidebar.border", 8, sb, [
             ("pressed", p["side_sel"], p["side_sel"]), ("selected", p["side_sel"], p["side_sel"]),
             ("active", p["side_hover"], p["side_hover"]), (None, sb, sb)])
         s.configure("Sidebar.Treeview", background=sb, fieldbackground=sb, foreground=p["fg"], bordercolor=sb,
-                    lightcolor=sb, darkcolor=sb, rowheight=self.row_height, font=(FONT[0], 10), borderwidth=0)
-        s.map("Sidebar.Treeview", background=[("selected", p["side_sel"])], foreground=[("selected", p["fg"])])
+                    lightcolor=sb, darkcolor=sb, rowheight=round(37 * self.scale), font=(FONT[0], 10),
+                    borderwidth=0)
+        selected, selected_fg = p["look"]["selected"]
+        s.map("Sidebar.Treeview", background=[("selected", "focus", selected), ("selected", p["side_sel"])],
+              foreground=[("selected", selected_fg)])
         s.layout("Sidebar.Treeview", [("Sidebar.Treeview.treearea", {"sticky": "nswe"})])
         s.layout("Sidebar.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
             ("Treeitem.image", {"side": "left", "sticky": ""}),  # Icons der Teilnehmerliste (Teamwork)
@@ -716,8 +685,6 @@ class ThemeManager:
         s.configure("SidebarTitle.TLabel", background=sb, foreground=p["fg"], font=(FONT[0], 11, "bold"))
         s.configure("SidebarOk.TLabel", background=sb, foreground=p["chat"]["ok"], font=(FONT[0], 8))
         s.configure("SidebarWarn.TLabel", background=sb, foreground=p["chat"]["error"], font=(FONT[0], 8))
-        s.configure("Sidebar.TCheckbutton", background=sb, foreground=p["fg"], focuscolor=sb, font=(FONT[0], 9))
-        s.map("Sidebar.TCheckbutton", background=[("active", sb)], foreground=[("disabled", p["muted"])])
         s.map("Sidebar.Vertical.TScrollbar", background=[("active", p["raised"])],
               lightcolor=[("active", p["raised"])], darkcolor=[("active", p["raised"])])
         side = [("pressed", p["raised"], p["raised"]), ("active", p["raised"], p["raised"]), (None, sb, sb)]
@@ -727,7 +694,7 @@ class ThemeManager:
 
         # Kopfzeile über dem Chat
         s.configure("Top.TFrame", background=p["bg"])
-        s.configure("Title.TLabel", background=p["bg"], foreground=p["fg"], font=(FONT[0], 11, "bold"))
+        s.configure("Title.TLabel", background=p["bg"], foreground=p["fg"], font=(FONT[0], 13, "bold"))
 
         # Anhänge über dem Eingabefeld („Kärtchen“)
         chip = p["raised"]

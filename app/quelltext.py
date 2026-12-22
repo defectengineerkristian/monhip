@@ -11,6 +11,8 @@ import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import documents
+
 MAX_CHECK = 2_000_000   # größere Dateien nicht prüfen (Zeichen)
 MAX_FILE = 1_000_000    # größere Quelldateien nicht gliedern (Bytes)
 MAX_OUT = 15_000        # Zeichen je Gliederung
@@ -177,16 +179,6 @@ def _markdown(text: str) -> list[str]:
     return out
 
 
-def _read(path: Path) -> str:
-    data = path.read_bytes()
-    for enc in ("utf-8-sig", "cp1252"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", "replace")
-
-
 def file_items(path: Path, text: str, top_only: bool = False) -> tuple[list[str], str]:
     """Einträge der Gliederung und ggf. ein Hinweis (z. B. Syntaxfehler)."""
     ext = path.suffix.lower()
@@ -210,7 +202,7 @@ def outline(path: Path, skip_dirs=frozenset()) -> str:
                     "Gliedern kann ich: " + ", ".join(sorted(SOURCE | MARKDOWN)))
         if path.stat().st_size > MAX_FILE:
             return f"{path.name} ist zu groß zum Gliedern – lies sie abschnittsweise mit read_file."
-        text = _read(path)
+        text = documents.decode_text(path.read_bytes())
         items, note = file_items(path, text)
         head = f"{path} ({len(text.splitlines())} Zeilen) – Zeilennummern für read_file (start_line/end_line):"
         body = "\n".join(items) if items else "(keine Klassen oder Funktionen gefunden)"
@@ -243,7 +235,7 @@ def outline(path: Path, skip_dirs=frozenset()) -> str:
             if p.stat().st_size > MAX_FILE:
                 parts.append(f"\n{rel} (zu groß)")
                 continue
-            text = _read(p)
+            text = documents.decode_text(p.read_bytes())
             items, note = file_items(p, text, top_only=True)
         except (OSError, ValueError, RecursionError):
             parts.append(f"\n{rel} (nicht lesbar)")

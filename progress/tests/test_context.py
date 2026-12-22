@@ -197,26 +197,26 @@ class ToolResults(unittest.TestCase):
 
     def test_budget_leaves_room_for_tools_and_system_prompt(self):
         """Werkzeug-Beschreibungen und System-Prompt gehen bei jedem Schritt mit – das Budget nimmt nur vom Rest."""
-        self.assertEqual(agent.tool_budget(16384), int(16384 * 3 * 0.4))  # ohne Werkzeuge wie bisher
+        self.assertEqual(context.tool_budget(16384), int(16384 * 3 * 0.4))  # ohne Werkzeuge wie bisher
         tools = [{"type": "function", "function": {"name": "f", "description": "x" * 20_000}}]
-        with_tools = agent.tool_budget(16384, tools, "System " * 500)
+        with_tools = context.tool_budget(16384, tools, "System " * 500)
         self.assertEqual(with_tools, int((16384 * 3 - 4096 * 6) * 0.4))  # gut 23.500 Zeichen → 6 × 4096
-        self.assertEqual(agent.tool_budget(16384, tools, "System " * 500 + "Uhrzeit 12:01"), with_tools,
+        self.assertEqual(context.tool_budget(16384, tools, "System " * 500 + "Uhrzeit 12:01"), with_tools,
                          "kleine Änderungen am System-Prompt verschieben die Grenze nicht")
-        self.assertEqual(agent.tool_budget(4096, tools, "System"), 4096)  # mindestens 4096 Zeichen
+        self.assertEqual(context.tool_budget(4096, tools, "System"), 4096)  # mindestens 4096 Zeichen
         a = agent.Agent(lambda *_: "yes", files=True, commands=True, web_access=True, memory=True, reminders=True,
                         workspace=tempfile.gettempdir())
-        self.assertLess(agent.tool_budget(16384, a.tools, a.system_prompt()), int(agent.tool_budget(16384) * 0.6))
+        self.assertLess(context.tool_budget(16384, a.tools, a.system_prompt()), int(context.tool_budget(16384) * 0.6))
 
     def test_what_fits_stays_unchanged(self):
         msgs = [{"role": "user", "content": "Frage"}] + tool_round(0, 9000) + tool_round(1, 9000)
-        self.assertEqual(agent.compact(msgs, self.BUDGET), msgs)
+        self.assertEqual(context.compact(msgs, self.BUDGET), msgs)
 
     def test_oldest_first_never_the_newest_or_short_ones(self):
         msgs = [{"role": "user", "content": "Frage"}]
         for i, size in enumerate((500, 9000, 9000, 9000, 12_000)):
             msgs += tool_round(i, size)
-        send = agent.compact(msgs, self.BUDGET)
+        send = context.compact(msgs, self.BUDGET)
         self.assertEqual(shortened(send), {"1", "2"})  # 0 ist kurz, 3 passt noch, 4 ist das neueste
         self.assertLessEqual(payload(send), self.BUDGET)
         self.assertEqual(len(msgs), len(send))
@@ -224,7 +224,7 @@ class ToolResults(unittest.TestCase):
 
     def test_newest_result_stays_complete_even_if_too_long(self):
         msgs = tool_round(0, 9000) + tool_round(1, 50_000)
-        send = agent.compact(msgs, self.BUDGET)
+        send = context.compact(msgs, self.BUDGET)
         self.assertEqual(shortened(send), {"0"})
         self.assertEqual(send[-1], msgs[-1])
 
@@ -232,7 +232,7 @@ class ToolResults(unittest.TestCase):
         long_args = json.dumps({"pfad": "a.txt", "inhalt": "z" * 20_000})
         short_args = '{"pfad":"b.txt"}'  # ohne Leerzeichen – json.dumps schriebe sie anders
         msgs = tool_round(0, 100, long_args) + tool_round(1, 100, short_args) + tool_round(2, 20_000, long_args)
-        send = agent.compact(msgs, self.BUDGET)
+        send = context.compact(msgs, self.BUDGET)
         self.assertIn("gekürzt, 20000 Zeichen", send[0]["tool_calls"][0]["function"]["arguments"])
         self.assertEqual(send[2], msgs[2])
         self.assertEqual(send[4], msgs[4], "der neueste Aufruf bleibt vollständig")
@@ -244,7 +244,7 @@ class ToolResults(unittest.TestCase):
         msgs, prev, rewrites = [{"role": "system", "content": "System"}, {"role": "user", "content": "Frage"}], None, 0
         for i in range(40):
             msgs += tool_round(i, rng.randint(2000, 8000))
-            send = agent.compact(msgs, self.BUDGET)
+            send = context.compact(msgs, self.BUDGET)
             self.assertLessEqual(payload(send), self.BUDGET)
             if prev is not None:
                 self.assertLessEqual(shortened(prev), shortened(send), f"Schritt {i}: wieder ungekürzt")
@@ -254,6 +254,15 @@ class ToolResults(unittest.TestCase):
         self.assertGreater(len(shortened(prev)), 20)
         # gekürzt wird in 34 der 40 Schritte; früher änderte sich dabei jedes Mal der Anfang des Prompts
         self.assertLessEqual(rewrites, 20, "fast jeder Schritt änderte den Anfang des Prompts")
+
+
+class DateAndTime(unittest.TestCase):
+    def test_every_message_carries_its_own_date(self):
+        m = {"role": "user", "content": "Hi", "_time": "2026-12-22 18:42"}
+        self.assertEqual(context.with_time(m)["content"], "Hi\n\n[Dienstag, 22.12.2026, 18:42 Uhr]")
+        for plain in ({"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hi", "_time": m["_time"]},
+                      {**m, "_time": "gestern"}):
+            self.assertIs(context.with_time(plain), plain)
 
 
 if __name__ == "__main__":

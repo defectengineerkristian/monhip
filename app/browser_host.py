@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import time
+from pathlib import Path
 
 import webview
 
@@ -184,7 +185,7 @@ class Host:
                     hwnd = int(self.win.native.Handle.ToInt64())
                     break
                 except Exception:  # noqa: BLE001 – das Fenster entsteht gerade erst
-                    threading.Event().wait(0.05)
+                    time.sleep(0.05)
         send(event="ready", hwnd=hwnd)
         for line in sys.stdin:
             try:
@@ -204,7 +205,7 @@ def main():
     storage, embedded = sys.argv[1], sys.argv[2] == "1"
     w, h, x, y = (int(v) for v in (sys.argv[3:7] if len(sys.argv) >= 7 else (900, 800, 0, 0)))
     try:  # Startseite von Monhip (Suchfeld und Hinweis, im Design der App)
-        start = open(sys.argv[7], encoding="utf-8").read() if len(sys.argv) > 7 else None
+        start = Path(sys.argv[7]).read_text(encoding="utf-8") if len(sys.argv) > 7 else None
     except OSError:
         start = None
     win = webview.create_window("Monhip – Browser", None if start else "about:blank", html=start, width=w, height=h,

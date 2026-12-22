@@ -13,7 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 import plattform
-from markdown_lite import ListLevels, alignment, classify, closes_fence, inline, is_separator_row, plain, split_row
+from fehler import ToolError
+from markdown_lite import ListLevels, classify, closes_fence, inline, plain, split_table
 
 FACES = {  # Schnitt → Dateien (erste vorhandene gewinnt)
     "regular": ("segoeui.ttf", "arial.ttf"), "bold": ("segoeuib.ttf", "arialbd.ttf"),
@@ -39,25 +40,21 @@ CODE_BG, HEAD_BG = (0.95, 0.95, 0.96), (0.87, 0.92, 0.97)
 BULLETS = ["•", "◦", "▪"]
 
 
-class PdfError(Exception):
-    pass
-
-
 # ====================================================================== TrueType lesen und verkleinern
 
 class _Font:
     def __init__(self, path: Path):
         d = self.data = path.read_bytes()
         if d[:4] not in (b"\x00\x01\x00\x00", b"true"):
-            raise PdfError(f"{path.name} ist keine TrueType-Schrift.")
+            raise ToolError(f"{path.name} ist keine TrueType-Schrift.")
         n = struct.unpack(">H", d[4:6])[0]
         self.tables = {d[12 + 16 * i:16 + 16 * i].decode("latin1"): struct.unpack(">II", d[20 + 16 * i:28 + 16 * i])
                        for i in range(n)}
         if "glyf" not in self.tables:
-            raise PdfError(f"{path.name}: Schriften mit CFF-Umrissen werden nicht unterstützt.")
+            raise ToolError(f"{path.name}: Schriften mit CFF-Umrissen werden nicht unterstützt.")
         head, hhea, os2 = self._t("head"), self._t("hhea"), self._t("OS/2")
         if os2 and struct.unpack(">H", os2[8:10])[0] & 0x000F == 0x0002:  # fsType: „Restricted License“
-            raise PdfError(f"{path.name} darf laut Lizenz nicht eingebettet werden.")
+            raise ToolError(f"{path.name} darf laut Lizenz nicht eingebettet werden.")
         self.upem = struct.unpack(">H", head[18:20])[0]
         self.bbox = struct.unpack(">hhhh", head[36:44])
         self.long_loca = struct.unpack(">h", head[50:52])[0] == 1
@@ -215,8 +212,8 @@ class _Doc:
             if self.fonts[face] is None and face != "symbol" and face != "regular":
                 self.fonts[face] = self.font("regular")
             if self.fonts[face] is None and face == "regular":
-                raise PdfError("Keine passende Schrift gefunden (Segoe UI oder Arial)." if plattform.WINDOWS else
-                               "Keine passende Schrift gefunden (Noto Sans, Liberation Sans oder DejaVu Sans).")
+                raise ToolError("Keine passende Schrift gefunden (Segoe UI oder Arial)." if plattform.WINDOWS else
+                                "Keine passende Schrift gefunden (Noto Sans, Liberation Sans oder DejaVu Sans).")
         return self.fonts[face]
 
     def shape(self, text: str, face: str) -> list[tuple[_Font, list[int], int]]:
@@ -336,9 +333,8 @@ class _Doc:
 
     def paragraph(self, runs: list[dict], x: float, width: float, before=0.0, after=0.0, bar=None, keep=0.0,
                   align="left", first=None) -> None:
-        """Absatz setzen; bar: Linie links (Zitat); keep: so viel Platz muss danach bleiben (Überschrift); first:
-        (Text,
-        Schnitt, Größe, Farbe) vor der ersten Zeile – Aufzählungszeichen links von x."""
+        """Absatz setzen. bar: Linie links (Zitat); keep: so viel Platz muss danach bleiben (Überschrift); first: (Text,
+        Schnitt, Größe, Farbe) links vor der ersten Zeile – Aufzählungszeichen."""
         size = max((r["size"] for r in runs), default=BODY)
         lh = size * LEAD
         lines = self.wrap(runs, width)
@@ -407,12 +403,7 @@ class _Doc:
             self.text(LEFT + pad, top - pad - lh * i - size * 1.05, row, "mono", size)
 
     def table(self, rows: list[str]):
-        cells = [split_row(r) for r in rows]
-        header, aligns, body = None, [], cells
-        if len(cells) >= 2 and is_separator_row(cells[1]):
-            header, aligns, body = cells[0], [alignment(c) for c in cells[1]], cells[2:]
-        else:
-            body = [c for c in cells if not is_separator_row(c)]
+        header, aligns, body = split_table(rows)
         all_rows = ([header] if header else []) + body
         if not all_rows:
             return
@@ -585,7 +576,7 @@ def write_pdf(path, markdown: str, title: str = "") -> int:
         label = f"{i + 1} / {total}"
         doc.text((PAGE_W - doc.measure(label, "regular", 8.5)) / 2, BOTTOM / 2 - 3, label, "regular", 8.5, MUTED,
                  ops=ops)
-    path.write_bytes(_pdf(doc, title or path.stem))
+    plattform.write_file(path, _pdf(doc, title or path.stem))
     return total
 
 

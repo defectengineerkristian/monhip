@@ -13,32 +13,11 @@ from pathlib import Path
 
 import plattform
 import speicher
+from plattform import as_list, output, ps_json
 from speicher import size_text
 
 MAX_PROGRAMS = 250
 ARTEN = ("ueberblick", "programme", "autostart", "prozesse")
-
-
-def _run(args, timeout=30) -> str:
-    try:
-        r = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=plattform.NO_WINDOW,
-                           env=dict(os.environ, LANG="C", LC_ALL="C"))
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return r.stdout.decode("utf-8", "replace")
-
-
-def _ps_json(script: str, timeout=60):
-    text = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", plattform.PS_PREFIX + script],
-                timeout).strip()
-    try:
-        return json.loads(text) if text else None
-    except ValueError:
-        return None
-
-
-def _list(value) -> list:
-    return [] if value is None else value if isinstance(value, list) else [value]
 
 
 def _read(p) -> str:
@@ -58,7 +37,7 @@ def _uptime(seconds: float) -> str:
 
 def _gpus() -> list[str]:
     if shutil.which("nvidia-smi"):
-        out = _run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu",
+        out = output(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu",
                     "--format=csv,noheader,nounits"], 10)
         rows = []
         for line in out.strip().splitlines():
@@ -71,11 +50,11 @@ def _gpus() -> list[str]:
 
 
 def overview() -> str:
-    lines = []
+    lines, gpus = [], []
     if plattform.WINDOWS:
-        d = _ps_json("$o = Get-CimInstance Win32_OperatingSystem; $c = @(Get-CimInstance Win32_Processor)[0]; "
+        d = ps_json("$o = Get-CimInstance Win32_OperatingSystem; $c = @(Get-CimInstance Win32_Processor)[0]; "
                      "[pscustomobject]@{os=$o.Caption; ver=$o.Version; up=((Get-Date) - $o.LastBootUpTime)."
-                     "TotalSeconds; ram=$o.TotalVisibleMemorySize; free=$o.FreePhysicalMemory; cpu=$c.Name; "
+                     "TotalSeconds; cpu=$c.Name; "
                      "cores=$c.NumberOfCores; threads=$c.NumberOfLogicalProcessors; "
                      "gpu=@(Get-CimInstance Win32_VideoController | ForEach-Object Name)} | ConvertTo-Json -Compress")
         if isinstance(d, dict):
@@ -83,33 +62,27 @@ def overview() -> str:
             lines.append(f"Läuft seit: {_uptime(float(d.get('up') or 0))}")
             lines.append(f"Prozessor: {str(d.get('cpu') or '').strip()} – {d.get('cores')} Kerne, "
                          f"{d.get('threads')} Threads")
-            total, free = int(d.get("ram") or 0) * 1024, int(d.get("free") or 0) * 1024
-            lines.append(f"Arbeitsspeicher: {size_text(total - free)} von {size_text(total)} belegt")
-            gpus = _gpus() or [str(g) for g in _list(d.get("gpu"))]
-            lines += [f"Grafik: {g}" for g in gpus]
+            gpus = _gpus() or [str(g) for g in as_list(d.get("gpu"))]
     else:
         if plattform.MAC:
-            name = f"macOS {_run(['sw_vers', '-productVersion']).strip()}"
-            cpu = _run(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
-            total = int(_run(["sysctl", "-n", "hw.memsize"]).strip() or 0)
-            free = None
-            boot = re.search(r"sec = (\d+)", _run(["sysctl", "-n", "kern.boottime"]))
+            name = f"macOS {output(['sw_vers', '-productVersion']).strip()}"
+            cpu = output(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
+            boot = re.search(r"sec = (\d+)", output(["sysctl", "-n", "kern.boottime"]))
             up = time.time() - int(boot.group(1)) if boot else None
         else:
             rel = dict(re.findall(r'^(\w+)="?(.*?)"?$', _read("/etc/os-release"), re.M))
             name = f"{rel.get('PRETTY_NAME', 'Linux')} (Kernel {platform.release()})"
             cpu = next(iter(re.findall(r"^model name\s*:\s*(.+)$", _read("/proc/cpuinfo"), re.M)), "")
-            mem = dict(re.findall(r"^(\w+):\s+(\d+) kB", _read("/proc/meminfo"), re.M))
-            total, free = int(mem.get("MemTotal", 0)) * 1024, int(mem.get("MemAvailable", 0)) * 1024
             up = float((_read("/proc/uptime").split() or ["0"])[0])
         lines.append(f"System: {name}")
         if up:
             lines.append(f"Läuft seit: {_uptime(up)}")
         lines.append(f"Prozessor: {cpu or platform.processor() or platform.machine()} – {os.cpu_count()} Threads")
-        if total:
-            lines.append(f"Arbeitsspeicher: {size_text(total)}" + (f", davon {size_text(total - free)} belegt"
-                                                                   if free is not None else ""))
-        lines += [f"Grafik: {g}" for g in _gpus()]
+        gpus = _gpus()
+    total, free = plattform.memory()
+    if total:
+        lines.append(f"Arbeitsspeicher: {size_text(total - free)} von {size_text(total)} belegt")
+    lines += [f"Grafik: {g}" for g in gpus]
     lines += [f"Laufwerk: {x}" for x in speicher.drives()]
     top = processes(limit=5, cpu=False)
     return "\n".join(lines) + ("\n\nGrößte Prozesse (Arbeitsspeicher):\n" + top if top else "")
@@ -188,9 +161,9 @@ def programs(search: str = "") -> str:
         if q:
             pkgs = []
             if shutil.which("dpkg-query"):
-                pkgs = _run(["dpkg-query", "-W", "-f", "${binary:Package} ${Version}\n"]).splitlines()
+                pkgs = output(["dpkg-query", "-W", "-f", "${binary:Package} ${Version}\n"]).splitlines()
             elif shutil.which("rpm"):
-                pkgs = _run(["rpm", "-qa", "--qf", "%{NAME} %{VERSION}\n"]).splitlines()
+                pkgs = output(["rpm", "-qa", "--qf", "%{NAME} %{VERSION}\n"]).splitlines()
             rows += [f"Paket: {p}" for p in pkgs if q in p.lower()]
     if q:
         rows = [r for r in rows if q in r.lower()]
@@ -253,7 +226,7 @@ def autostart() -> str:
                 off = re.search(r"^(Hidden=true|X-GNOME-Autostart-enabled=false)", text, re.M | re.I)
                 rows.append(f"{name.group(1).strip() if name else f.stem}" + (" – deaktiviert" if off else ""))
         if shutil.which("systemctl"):
-            units = _run(["systemctl", "--user", "list-unit-files", "--state=enabled", "--no-legend"], 10)
+            units = output(["systemctl", "--user", "list-unit-files", "--state=enabled", "--no-legend"], 10)
             rows += [f"Dienst: {line.split()[0]}" for line in units.splitlines() if line.strip()]
     if not rows:
         return "Im Autostart steht nichts."
@@ -285,17 +258,17 @@ def _usage() -> list[tuple[str, int, float, int]]:
     groups: dict[str, list] = {}
     cores = os.cpu_count() or 1
     if plattform.WINDOWS:
-        d = _ps_json("$a = @{}; Get-Process | ForEach-Object { $a[$_.Id] = $_.CPU }; Start-Sleep -Milliseconds 1000; "
+        d = ps_json("$a = @{}; Get-Process | ForEach-Object { $a[$_.Id] = $_.CPU }; Start-Sleep -Milliseconds 1000; "
                      "@(Get-Process | ForEach-Object { [pscustomobject]@{n=$_.ProcessName; c=$_.CPU; "
                      "p=$a[$_.Id]; m=$_.WorkingSet64} }) | ConvertTo-Json -Compress")
-        for p in _list(d):
+        for p in as_list(d):
             g = groups.setdefault(str(p.get("n")), [0, 0.0, 0])
             g[0] += 1
             if p.get("c") is not None and p.get("p") is not None:
                 g[1] += max(0.0, float(p["c"]) - float(p["p"])) * 100 / cores
             g[2] += int(p.get("m") or 0)
     elif plattform.MAC:
-        for line in _run(["ps", "-Ao", "pcpu=,rss=,comm="]).splitlines():
+        for line in output(["ps", "-Ao", "pcpu=,rss=,comm="]).splitlines():
             parts = line.split(None, 2)
             if len(parts) == 3:
                 g = groups.setdefault(Path(parts[2]).name, [0, 0.0, 0])
@@ -418,7 +391,7 @@ def _linux_log(hours: int) -> tuple[list[dict], str]:
                 "Programm abgestürzt (Core-Dump)" if "dumped core" in lower or "core dumped" in lower else
                 "Kernel-Fehler" if "kernel panic" in lower or "oops" in lower.split() else "")
         events.append({"t": ts, "q": src, "i": 0, "m": re.sub(r"\d{3,}", "#", msg), "k": kind})
-    boots = _run(["journalctl", "--list-boots", "--no-pager", "-q"], 15).strip().splitlines()
+    boots = output(["journalctl", "--list-boots", "--no-pager", "-q"], 15).strip().splitlines()
     if boots:
         note += ("\n" if note else "") + f"Systemstarts im Journal insgesamt: {len(boots)}"
     return events, note
@@ -429,7 +402,7 @@ def log_report(hours: int = 48) -> str:
     note = ""
     try:
         if plattform.WINDOWS:
-            events = [e for e in _list(_ps_json(_PS_LOG.format(h=hours), 90)) if isinstance(e, dict)]
+            events = [e for e in as_list(ps_json(_PS_LOG.format(h=hours), 90)) if isinstance(e, dict)]
         elif plattform.MAC:
             cutoff = time.time() - hours * 3600
             events = []

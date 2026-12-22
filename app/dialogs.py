@@ -1,12 +1,11 @@
 """Dialoge im Design des Programms (statt tkinter.messagebox, dessen Fenster sich nicht einfärben lassen) und
 Grundgerüst für eigene Fenster: window() anlegen, present() mittig einblenden. setup() einmal in App.__init__."""
 
-from i18n import error_text, tr
-
 import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from i18n import error_text, tr
 from themes import FAMILY
 
 try:
@@ -153,7 +152,7 @@ def _show(kind: str, title: str, message: str, parent: tk.Misc | None, extra: di
             winsound.MessageBeep(sound)
         except RuntimeError:
             pass
-    elif kind in ("error", "warning"):  # andere Systeme: Signalton des Desktops nur bei Fehlern und Warnungen
+    elif kind == "error":  # andere Systeme: Signalton des Desktops nur bei Fehlern
         win.bell()
     present(win, parent, modal=True, focus=default)
     return result["v"]

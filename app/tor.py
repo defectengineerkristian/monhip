@@ -1,26 +1,22 @@
-"""Tor für „Suchen über Tor“ (web.py). Läuft schon ein Tor (Tor Browser, Tor-Dienst), nutzt Monhip es; sonst lädt
-es auf Wunsch das offizielle „Tor Expert Bundle“ (mit Prüfsumme) nach server/tor-b<Version>-expert/ – nur aus dem
-Programm, nie im Installer.
-
-TorProcess startet es auf einem freien Port, wartet auf „Bootstrapped 100%“ und meldet den Port an web.py. Es endet
-mit Monhip, auch nach einem Absturz (__OwningControllerProcess, unter Windows das Job-Objekt). Daten liegen in tor/."""
-
-from i18n import tr
+"""Tor für „Suchen über Tor“ (web.py). Läuft schon ein Tor (Tor Browser, Tor-Dienst), nutzt Monhip es; sonst lädt es auf
+Wunsch das offizielle „Tor Expert Bundle“ (mit Prüfsumme) nach server/tor-b<Version>-expert/ – nur aus dem Programm, nie
+im Installer. Es endet mit Monhip, auch nach einem Absturz. Daten liegen in tor/."""
 
 import os
 import platform
 import re
-import shlex
 import subprocess
 import threading
 import time
 from pathlib import Path
 
 import downloads
+import engines
 import llamacpp
 import plattform
 import web
-from backend import _end_with_app, _free_port
+from backend import _free_port
+from i18n import tr
 
 DIST_URL = "https://dist.torproject.org/torbrowser/"
 SERVER_DIR = llamacpp.SERVER_DIR
@@ -66,14 +62,13 @@ def _own_folder(exe: Path) -> re.Match | None:
 
 
 def _build(version: str) -> int:
-    """„16.0.4“ → 160004 (Ordnername, neuere Ausgaben größer)."""
+    """„16.0.4“ → 160004"""
     parts = [int(x) for x in version.split(".")[:3]] + [0, 0]
     return parts[0] * 10000 + parts[1] * 100 + parts[2]
 
 
 def plan() -> dict:
-    """Neuestes stabiles Tor für dieses System (Netzwerk, im Thread aufrufen) → tag, program = [(name, url, größe,
-    sha256)], target, size. Alpha-Ausgaben zählen nicht."""
+    """Neuestes stabiles Tor für dieses System (Netzwerk, im Thread)."""
     system = bundle_platform()
     if not system:
         raise RuntimeError(tr('Für diesen Prozessor gibt es kein fertiges Tor – bitte Tor selbst installieren.'))
@@ -90,17 +85,13 @@ def plan() -> dict:
             size = downloads.head_size(url)
             target = SERVER_DIR / f"tor-b{_build(version)}-expert"
             return {"tag": version, "kind": "expert", "target": target, "program": [(name, url, size, m.group(1))],
-                    "size": size, "installed": (target / "tor" / TOR_EXE).is_file()}
+                    "size": size}
     raise RuntimeError(tr('Auf torproject.org wurde kein passendes Tor für dieses System gefunden.'))
 
 
 def install(p: dict, progress, cancel) -> Path:
-    """Lädt plan() (Prüfsumme) nach server/tor-b<Version>-expert/: Programm samt Bibliotheken in tor/, geoip in data/.
-    Ältere Fassungen fliegen raus."""
-    SERVER_DIR.mkdir(parents=True, exist_ok=True)
-    downloads.clean_leftovers(SERVER_DIR)
-    downloads.install_zips(p["program"], p["target"], f"tor/{TOR_EXE}", progress, cancel, total=p["size"])
-    downloads.remove_older(p["target"], _FOLDER_RE)
+    """Programm samt Bibliotheken nach tor/, geoip nach data/."""
+    engines.install(p, SERVER_DIR, f"tor/{TOR_EXE}", _FOLDER_RE, progress, cancel)
     return p["target"] / "tor" / TOR_EXE
 
 
@@ -116,7 +107,7 @@ def describe() -> str:
 
 
 class TorProcess:
-    """Monhips eigenes Tor im Hintergrund. log_cb(zeile) bekommt die Ausgabe (Server-Log)."""
+    """log_cb(zeile) bekommt die Ausgabe (Server-Log)."""
 
     def __init__(self, log_cb=None):
         self.log_cb = log_cb or (lambda _t: None)
@@ -144,11 +135,9 @@ class TorProcess:
             path = exe.parent.parent / "data" / name  # server/tor-b…-expert/data/ neben tor/
             if _own_folder(exe) and path.is_file():
                 args += [option, str(path)]
-        env = plattform.add_library_dirs(os.environ.copy(), [str(exe.parent)])
-        self.log_cb("> " + (subprocess.list2cmdline(args) if plattform.WINDOWS else shlex.join(args)) + "\n")
-        proc = plattform.popen(args, bound=True, env=env, cwd=str(exe.parent), stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        _end_with_app(proc)
+        self.log_cb("> " + plattform.command_line(args) + "\n")
+        proc = plattform.popen(args, bound=True, env=plattform.program_env(exe), cwd=str(exe.parent),
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         ready, tail = threading.Event(), []
 
         def pump():
@@ -182,9 +171,4 @@ class TorProcess:
         with self._lock:
             proc, self.proc, self.port = self.proc, None, None
         web.set_own_tor(None)
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        plattform.end(proc)

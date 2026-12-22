@@ -18,11 +18,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import agent
 import backend
-import bilder
+import medien
 import context
 import galerie
 import teamwork as roomui
 import sdcpp
+import werkzeugtexte
 
 
 def make_agent(images="FLUX.2 [klein] 4B", answer="yes", always_ask=False):
@@ -69,8 +70,8 @@ class ImageTools(unittest.TestCase):
         self.assertIn("leer", a.execute("bild_erzeugen", json.dumps({"beschreibung": "  "})))
         a.image_fn = None
         self.assertIn("keine laufende Antwort", a.execute("bild_erzeugen", json.dumps({"beschreibung": "x"})))
-        icon, label, detail = agent.describe_call("bild_bearbeiten", json.dumps({"anweisung": "blue roof",
-                                                                                  "bild": "haus.jpg"}))
+        icon, label, detail = werkzeugtexte.describe_call("bild_bearbeiten", json.dumps({"anweisung": "blue roof",
+                                                                                         "bild": "haus.jpg"}))
         self.assertEqual((label, detail), ("Bild bearbeiten", "haus.jpg: blue roof"))
 
 
@@ -106,8 +107,8 @@ class VideoTools(unittest.TestCase):
         self.assertIn("leer", a.execute("video_erzeugen", json.dumps({"beschreibung": " "})))
         a.video_fn = None
         self.assertIn("keine laufende Antwort", a.execute("video_erzeugen", json.dumps({"beschreibung": "x"})))
-        _icon, label, detail = agent.describe_call("video_erzeugen", json.dumps({"beschreibung": "a fox",
-                                                                                 "bild": "fuchs.png"}))
+        _icon, label, detail = werkzeugtexte.describe_call("video_erzeugen", json.dumps({"beschreibung": "a fox",
+                                                                                         "bild": "fuchs.png"}))
         self.assertEqual((label, detail), ("Video erzeugen", "fuchs.png: a fox"))
 
 
@@ -232,7 +233,7 @@ class AiImage(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.log = []
-        mode = object.__new__(bilder.ImageMode)  # ohne Oberfläche: nur der Ablauf
+        mode = object.__new__(medien.ImageMode)  # ohne Oberfläche: nur der Ablauf
         mode.app = SimpleNamespace(server=FakeLlm(self.log), ui=lambda *a: None, _set_status=None, _loaded=None,
                                    cfg={"image_model": "flux2-klein-4b-q8"})
         mode.server = FakeImageServer(self.log)
@@ -281,8 +282,8 @@ class AiImage(unittest.TestCase):
             Path(target).write_bytes(b"\x89PNG vorlage")
             return 1600, 900
 
-        with mock.patch.object(bilder.images, "fit", side_effect=fit), \
-                mock.patch.object(bilder.images, "TEMP_DIR", self.dir):
+        with mock.patch.object(medien.images, "convert", side_effect=fit), \
+                mock.patch.object(medien.images, "TEMP_DIR", self.dir):
             res = self.mode.ai_image("blue roof", None, 1, threading.Event(), ref=self.dir / "haus.jpg",
                                      source="haus.jpg")
         self.assertEqual(self.mode.server.refs, [b"\x89PNG vorlage"])
@@ -304,8 +305,8 @@ class AiVideo(AiImage):
     def setUp(self):
         super().setUp()
         self.mode.app.cfg["video_model"] = "wan2.2-ti2v-5b"
-        for patch in (mock.patch.object(bilder.videos, "poster", return_value=b"\x89PNG erstes"),
-                      mock.patch.object(bilder.images, "TEMP_DIR", self.dir)):
+        for patch in (mock.patch.object(medien.videos, "poster", return_value=b"\x89PNG erstes"),
+                      mock.patch.object(medien.images, "TEMP_DIR", self.dir)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -331,12 +332,12 @@ class AiVideo(AiImage):
             Path(target).write_bytes(b"\x89PNG start")
             return 900, 1600  # hochkant
 
-        with mock.patch.object(bilder.images, "fit", side_effect=fit):
+        with mock.patch.object(medien.images, "convert", side_effect=fit):
             res = self.run_video(15000, start=self.dir / "fuchs.png", source="fuchs.png")
         self.assertIn(("video.generate", 704, 1280, sdcpp.video_frames(3)), self.log)
         self.assertEqual(self.mode.server.refs, b"\x89PNG start")
         self.assertEqual(res["items"][0]["source"], "fuchs.png")
-        self.assertEqual(list(self.dir.glob("start-ki-*")), [])  # aufgeräumt
+        self.assertEqual(list(self.dir.glob("vorlage-ki-*")), [])  # aufgeräumt
 
     def test_language_model_comes_back_after_a_failed_video(self):
         self.mode.server.fail = RuntimeError("kaputt")

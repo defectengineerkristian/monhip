@@ -1,8 +1,6 @@
 """Rechenstation – Oberfläche und Ablauf (Netz: rechenstation_netz.py). Ein PC gibt sein Sprachmodell frei, andere
-Monhip-Rechner wählen es in der Modellauswahl („Modell · Name des PCs“): gerechnet wird dort, Werkzeuge, Dateien
-und Rückfragen bleiben lokal. config.json: „freigabe“, „freigabe_geraete“, „rechenstationen“."""
-
-from i18n import error_text, tr
+Monhip-Rechner wählen es in der Modellauswahl: gerechnet wird dort, Werkzeuge, Dateien und Rückfragen bleiben lokal.
+config.json: „freigabe“, „freigabe_geraete“, „rechenstationen“."""
 
 import secrets
 import threading
@@ -14,18 +12,22 @@ from tkinter import ttk
 
 import backend
 import chats
+import context
 import dialogs
 import icons
 import plattform
 import rechenstation_netz as net
 import teamwork_netz as room
-from agent import Agent, date_line, describe_call, result_ok, run_conversation, time_label, tool_budget
-from backend import find_mmproj, model_name, model_size
+from agent import Agent, run_conversation
+from backend import find_mmproj, model_name, model_size, think_params
+from context import TIME_FMT, TIME_NOTE, tool_budget, with_time
+from i18n import error_text, tr
+from konfig import DEFAULTS
 from themes import FAMILY
+from werkzeugtexte import describe_call, result_ok
 from widgets import PopupMenu, scrolled
 
-TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht (wie antwort.TIME_FMT)
-# Fernarbeit – liest das Modell auf dem Gerät, bleibt deshalb deutsch
+# liest das Modell, bleibt deshalb deutsch
 REMOTE_PROMPT = ("Fernarbeit: Du arbeitest auf dem Rechner „{device}“. Dein Nutzer sitzt gerade nicht davor, sondern gibt "
                  "dir die Aufträge vom PC „{station}“ aus – dorthin gehen auch deine Rückfragen. Ergebnisse schickst du "
                  "mit datei_senden dorthin oder fasst sie in deiner Antwort zusammen.")
@@ -42,16 +44,16 @@ class Rechenstation:
     def __init__(self, app):
         self.app = app
         self.server: net.StationServer | None = None
-        self.reach: dict[str, bool | None] = {}   # Rechenstation (sid) → erreichbar? None = wird gerade geprüft
-        self.denied: set[str] = set()             # … dort nicht mehr zugelassen (Gerät entfernt)
-        self.version = 0                          # zählt Änderungen – die Leiste „Netzwerk“ baut sich danach neu
-        self._menus: dict[tuple, tuple] = {}      # Einträge → (PopupMenu, Befehle) – _popup
-        # Fernarbeit am PC: Verlauf je Gerät und offene Fenster „… steuern“; bereite Geräte
+        self.reach: dict[str, bool | None] = {}   # Rechenstation (sid) → erreichbar? None = wird geprüft
+        self.denied: set[str] = set()             # dort nicht mehr zugelassen
+        self.version = 0                          # zählt Änderungen – danach baut sich die Leiste „Netzwerk“ neu
+        self._menus: dict[tuple, tuple] = {}      # Einträge → (PopupMenu, Befehle)
+        # Fernarbeit am PC: Verlauf je Gerät, offene Fenster, bereite Geräte
         self.remote_log: dict[str, list] = {}
         self.windows: dict[str, RemoteWindow] = {}
         self.ready: set[str] = set()
         self.remote_busy: set[str] = set()
-        # Fernarbeit auf dem Gerät: Rechenstation (sid) → RemoteWorker, Hinweisfenster während eines Auftrags
+        # Fernarbeit auf dem Gerät: Rechenstation (sid) → RemoteWorker, Hinweisfenster
         self.workers: dict[str, RemoteWorker] = {}
         self._banners: dict[str, tk.Toplevel] = {}
         cfg = app.cfg
@@ -67,7 +69,7 @@ class Rechenstation:
     # ================================================================ Allgemein
 
     def startup(self):
-        """Beim Start: eine eingeschaltete Freigabe wieder öffnen, gekoppelte Rechenstationen abfragen."""
+        """Eingeschaltete Freigabe wieder öffnen, gekoppelte Rechenstationen abfragen."""
         if self.app.cfg["freigabe"].get("on"):
             self.start_sharing(quiet=True)
         for st in self.stations():
@@ -86,16 +88,15 @@ class Rechenstation:
         plattform.keep_awake(False)
 
     def changed(self):
-        """Freigabe, Geräte oder Rechenstationen haben sich geändert: Leiste „Netzwerk“ und Statuszeile neu."""
+        """Leiste „Netzwerk“ und Statuszeile neu; freigegeben oder mit Fernarbeit kein Ruhezustand."""
         self.version += 1
         if getattr(self.app, "room", None):
             self.app.room.refresh_panel()
         self.app.refresh_status()
-        # freigegeben oder mit Fernarbeit: kein Ruhezustand
         plattform.keep_awake(bool(self.server) or any(w.running for w in self.workers.values()))
 
     def status_suffix(self) -> str:
-        """Für die Statuszeile des Modells: „· freigegeben“ bzw. welches Gerät es gerade nutzt."""
+        """„· freigegeben“ bzw. welches Gerät das Modell gerade nutzt."""
         srv = self.server
         if not srv:
             return ""
@@ -106,7 +107,7 @@ class Rechenstation:
     # ================================================================ Freigabe (dieser PC rechnet)
 
     def _local(self):
-        """Pfad des hier geladenen eigenen Sprachmodells (nicht das einer Rechenstation) – sonst None."""
+        """Hier geladenes eigenes Sprachmodell (nicht das einer Rechenstation)."""
         srv = self.app.server
         return srv.model if srv.uses_gpu() and srv.model else None
 
@@ -122,7 +123,7 @@ class Rechenstation:
                 "n_ctx": int(srv.n_ctx or 0)}
 
     def _models(self) -> list[dict]:
-        """Alle Sprachmodelle dieses PCs, die ein Gerät laden lassen darf (aus einem Server-Thread: ohne Tk)."""
+        """Was ein Gerät laden lassen darf (Server-Thread: ohne Tk)."""
         vision, out = bool(self.app.cfg.get("vision", True)), []
         for p in list(self.app.models):
             try:
@@ -155,7 +156,6 @@ class Rechenstation:
         return info
 
     def share_dialog(self):
-        """„Modell freigeben“: Name, Adresse, Port und ob Geräte Modelle wechseln dürfen."""
         app, f = self.app, self.app.cfg["freigabe"]
         win = dialogs.window(tr('Modell freigeben'), app.root)
         body = ttk.Frame(win, padding=18)
@@ -220,7 +220,7 @@ class Rechenstation:
         dialogs.present(win, app.root, modal=True, focus=name_entry)
 
     def start_sharing(self, quiet: bool = False) -> bool:
-        """Freigabe mit den Einstellungen aus config.json starten. quiet (beim Start): Probleme nur ins Server-Log."""
+        """quiet (beim Start): Probleme nur ins Server-Log."""
         app, f = self.app, self.app.cfg["freigabe"]
         if self.server:
             return True
@@ -256,7 +256,7 @@ class Rechenstation:
         return True
 
     def _tick_loop(self, srv):
-        """Solange freigegeben: alle 10 Sekunden nachsehen, welche Geräte für Fernarbeit bereit sind."""
+        """Welche Geräte sind für Fernarbeit bereit?"""
         if self.server is srv:
             self._tick()
             self.app.root.after(10000, self._tick_loop, srv)
@@ -281,7 +281,6 @@ class Rechenstation:
         self.changed()
 
     def _store_seen(self, srv: net.StationServer):
-        """Wann jedes Gerät zuletzt da war, in config.json übernehmen (zeigt die Leiste „Netzwerk“)."""
         devices = self.app.cfg["freigabe_geraete"]
         with srv.cond:
             seen = dict(srv.seen)
@@ -290,7 +289,7 @@ class Rechenstation:
                 devices[kid]["last"] = datetime.fromtimestamp(t).isoformat(timespec="minutes")
 
     def _on_knock(self, srv: net.StationServer, k: dict):
-        """Ein Gerät möchte koppeln: mit Prüfcode zulassen oder ablehnen."""
+        """Ein Gerät möchte koppeln (mit Prüfcode zum Vergleichen)."""
         if self.server is not srv:
             return
         app = self.app
@@ -328,12 +327,12 @@ class Rechenstation:
         return next((s for s in self.stations() if s.get("sid") == sid), None)
 
     def models(self) -> list[net.RemoteModel]:
-        """Modelle aller gekoppelten Rechenstationen (zuletzt bekannte Liste) – für die Modellauswahl."""
+        """Zuletzt bekannte Modelle aller gekoppelten Rechenstationen."""
         return [net.RemoteModel(st, m) for st in self.stations() for m in st.get("models") or []
                 if isinstance(m, dict) and net.MODEL_ID_RE.fullmatch(str(m.get("id", "")))]
 
     def refresh(self, sids=None):
-        """Modelllisten der gekoppelten Rechenstationen im Hintergrund holen – und ob sie erreichbar sind."""
+        """Modelllisten im Hintergrund holen – und ob die Rechenstationen erreichbar sind."""
         targets = [dict(st) for st in self.stations() if sids is None or st["sid"] in sids]
         if not targets:
             return
@@ -379,14 +378,14 @@ class Rechenstation:
                     models.append({"id": info.id, "name": info.title, "size": info.size, "vision": info.vision})
             st["models"] = models[:200]
             st["wechseln"] = bool(res.get("wechseln", True))
-            if host and host in st["addrs"]:  # die erreichbare Adresse beim nächsten Mal zuerst
+            if host and host in st["addrs"]:  # beim nächsten Mal zuerst
                 st["addrs"] = [host] + [a for a in st["addrs"] if a != host]
         self.app.save_config()
         self.app.refresh_models()
         self.changed()
 
     def paired(self, k: net.Pairing):
-        """Koppeln hat geklappt (aus der Suche im Heimnetz): merken und die Modelle holen."""
+        """Koppeln hat geklappt: merken und die Modelle holen."""
         st = k.station()
         self.app.cfg["rechenstationen"] = [s for s in self.stations() if s["sid"] != st["sid"]] + [st]
         self.app.save_config()
@@ -413,7 +412,7 @@ class Rechenstation:
         self.changed()
 
     def connect(self, model: net.RemoteModel, cancel: threading.Event):
-        """Modell einer Rechenstation nutzen (blockiert): dort laden lassen, hier das Relay starten."""
+        """Blockiert: dort laden lassen, hier das Relay starten."""
         st = self.find(model.sid)
         if not st:
             raise RuntimeError(tr('Diese Rechenstation ist nicht mehr gekoppelt.'))
@@ -431,7 +430,6 @@ class Rechenstation:
     # ================================================================ Fernarbeit am PC (dieses Gerät steuern)
 
     def open_remote(self, kid: str):
-        """Fenster „… steuern“ für ein gekoppeltes Gerät."""
         if not self.server:
             dialogs.showinfo(tr('Fernarbeit'), tr('Dafür muss die Freigabe laufen („Modell freigeben“).'))
             return
@@ -443,11 +441,11 @@ class Rechenstation:
         self.windows[kid] = RemoteWindow(self, kid)
 
     def files_dir(self, device: str) -> Path:
-        """Hierher kommen Dateien, die die KI auf einem Gerät mit datei_senden schickt."""
+        """Hierher kommen Dateien, die die KI auf einem Gerät schickt."""
         return plattform.downloads_dir() / "Monhip-Fernarbeit" / net.clean_name(device, "Geraet")
 
     def _log(self, kid: str, text: str, tag: str, path: str | None = None):
-        """Zeile im Verlauf der Fernarbeit eines Geräts (bleibt, bis Monhip endet) – und im offenen Fenster."""
+        """Zeile im Verlauf eines Geräts (bleibt, bis Monhip endet) und im offenen Fenster."""
         log = self.remote_log.setdefault(kid, [])
         log.append((text, tag, path))
         if len(log) > 3000:
@@ -460,7 +458,7 @@ class Rechenstation:
         return (self.app.cfg["freigabe_geraete"].get(kid) or {}).get("name") or "?"
 
     def _on_file(self, kid: str, name: str, data: bytes):
-        """Datei vom Gerät (Server-Thread): unter einem freien Namen ablegen, dann im Verlauf zeigen."""
+        """Datei vom Gerät (Server-Thread): unter einem freien Namen ablegen."""
         folder = self.files_dir(self._device_name(kid))
         folder.mkdir(parents=True, exist_ok=True)
         target, n = folder / name, 2
@@ -473,7 +471,7 @@ class Rechenstation:
         self.app.ui(self._log, kid, "\n", "info")
 
     def _on_report(self, kid: str, events: list):
-        """Was das Gerät meldet (Tk-Thread): Antwort, Werkzeug-Schritte, Rückfragen, Ende."""
+        """Was das Gerät meldet (Tk-Thread)."""
         name = self._device_name(kid)
         for e in events:
             typ = e.get("typ")
@@ -500,7 +498,7 @@ class Rechenstation:
             w.refresh()
 
     def _question(self, kid: str, e: dict):
-        """Rückfrage der KI auf dem Gerät: hier bestätigen – die Antwort geht zurück."""
+        """Rückfrage der KI auf dem Gerät – die Antwort geht zurück."""
         name = self._device_name(kid)
         title, text = str(e.get("titel") or tr('Rückfrage'))[:200], str(e.get("text") or "")[:6000]
         self.app.notify_done(tr('Fernarbeit'), tr('„{0}“ wartet auf deine Bestätigung: {1}', name, title))
@@ -575,7 +573,7 @@ class Rechenstation:
     # ================================================================ Leiste „Netzwerk“
 
     def build_section(self, p: ttk.Frame, wrap: int):
-        """Abschnitt „RECHENSTATION“ in der Leiste „Netzwerk“ (auch im Raum, unter dessen Teilnehmern)."""
+        """Auch im Raum, unter dessen Teilnehmern."""
         app = self.app
         indent = round(34 * app.ui_scale)
 
@@ -621,7 +619,7 @@ class Rechenstation:
         if active:
             return tr('nutzt gerade die Modelle')
         t = srv.seen.get(kid) if srv else None
-        when =datetime.fromtimestamp(t) if t else _when(d.get("last"))
+        when = datetime.fromtimestamp(t) if t else _when(d.get("last"))
         if not when:
             return tr('gekoppelt, noch nicht verbunden')
         stamp = when.strftime("%H:%M") if when.date() == datetime.now().date() else when.strftime("%d.%m.%Y")
@@ -637,7 +635,6 @@ class Rechenstation:
         return tr('erreichbar · 1 Modell') if n == 1 else tr('erreichbar · {0} Modelle', n)
 
     def _popup(self, widget: tk.Widget, entries: list):
-        """Kleines Menü unter einem Eintrag der Leiste."""
         app = self.app
         labels = tuple(label for label, _command in entries)
         if labels not in self._menus:
@@ -649,17 +646,13 @@ class Rechenstation:
         menu, slots = self._menus[labels]
         for i, (_label, command) in enumerate(entries):
             slots[i] = command
-        try:
-            menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
-        finally:
-            menu.grab_release()
+        menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
 
 
 # ---------------------------------------------------------------- Fenster am PC
 
 class RemoteWindow:
-    """Fenster am PC: Aufträge an ein Gerät mit Fernarbeit; Antwort, Schritte, Rückfragen und Dateien kommen von dort
-    (Rechenstation._on_report). Der Verlauf bleibt bis zum Ende von Monhip."""
+    """Aufträge an ein Gerät mit Fernarbeit; Antwort, Schritte, Rückfragen und Dateien kommen über _on_report."""
 
     def __init__(self, owner: Rechenstation, kid: str):
         self.owner, self.kid = owner, kid
@@ -673,7 +666,7 @@ class RemoteWindow:
         self.status = tk.StringVar()
         ttk.Label(body, textvariable=self.status, style="Muted.TLabel", wraplength=round(680 * app.ui_scale)).pack(
             anchor="w", pady=(2, 8))
-        foot = ttk.Frame(body)  # zuerst unten anordnen: bleibt sichtbar, wenn das Fenster klein wird
+        foot = ttk.Frame(body)  # zuerst angeordnet: bleibt im kleinen Fenster sichtbar
         foot.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
         row = ttk.Frame(body)
         row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
@@ -730,7 +723,6 @@ class RemoteWindow:
                 return
 
     def refresh(self):
-        """Stand des Geräts oben im Fenster."""
         if not self.win.winfo_exists():
             return
         srv = self.owner.server
@@ -789,27 +781,15 @@ class RemoteWindow:
 
 # ---------------------------------------------------------------- Fernarbeit auf dem Gerät
 
-def _for_model(m: dict) -> dict:
-    """Nutzernachricht mit ihrer festen Uhrzeit fürs Modell (wie monhip._api_message)."""
-    if m.get("role") == "user" and m.get("_time"):
-        try:
-            label = time_label(datetime.strptime(m["_time"], TIME_FMT))
-        except ValueError:
-            label = ""
-        if label:
-            return {**m, "content": f"{m.get('content') or ''}\n\n[{label}]"}
-    return m
-
-
-def _number(cfg: dict, key: str, cast, default):
+def _number(cfg: dict, key: str, cast):
     try:
         return cast(cfg.get(key))
     except (TypeError, ValueError):
-        return default
+        return DEFAULTS[key]
 
 
 class _Reporter:
-    """Bündelt die Meldungen eines Auftrags und schickt sie alle 0,3 s; Rückfragen und das Ende sofort."""
+    """Bündelt die Meldungen eines Auftrags (alle 0,3 s); Rückfragen und das Ende gehen sofort."""
 
     def __init__(self, link: net.StationLink):
         self.link, self.items = link, []
@@ -850,9 +830,9 @@ class _Reporter:
 
 
 class RemoteWorker:
-    """Fernarbeit auf diesem Gerät: holt Aufträge der Rechenstation ab (hier ist nichts von außen erreichbar) und lässt
-    sie von der KI mit den Werkzeugen dieses Rechners und dem Modell der Rechenstation erledigen. Änderungen, Befehle
-    und Dateien nach außen bestätigt immer jemand am PC."""
+    """Holt Aufträge der Rechenstation ab (hier ist nichts von außen erreichbar) und lässt sie von der KI mit den
+    Werkzeugen dieses Rechners und dem Modell der Rechenstation erledigen. Änderungen, Befehle und Dateien nach außen
+    bestätigt immer jemand am PC."""
 
     def __init__(self, owner: Rechenstation, sid: str):
         self.owner, self.sid = owner, sid
@@ -891,7 +871,7 @@ class RemoteWorker:
         return {"werkzeuge": tools, "beschaeftigt": self.busy, "modell": model_name(model) if model else ""}
 
     def _loop(self):
-        """Aufträge abholen (je bis 20 s warten); ist die Rechenstation weg, mit wachsender Pause neu versuchen."""
+        """Ist die Rechenstation weg, mit wachsender Pause neu versuchen."""
         pause = 5
         while self.running:
             st = self.owner.find(self.sid)
@@ -936,7 +916,7 @@ class RemoteWorker:
             self.history, self.chat = [], None
 
     def _run(self, link: net.StationLink, job: str, text: str, stop: threading.Event):
-        """Einen Auftrag erledigen (eigener Thread): Modell der Rechenstation übers Relay, Werkzeuge hier."""
+        """Ein Auftrag (eigener Thread): Modell der Rechenstation übers Relay, Werkzeuge hier."""
         app = self.owner.app
         cfg = app.cfg
         rep = _Reporter(link)
@@ -962,17 +942,29 @@ class RemoteWorker:
                           devices=bool(groups.get("devices", True)), system_info=bool(groups.get("system", True)),
                           send_file=(lambda p: self._send(link, p)) if files else None)
             system = "\n\n".join(part for part in (
-                str(cfg.get("system_prompt") or "").strip(), date_line("die Uhrzeit steht am Ende jeder Nachricht"),
+                str(cfg.get("system_prompt") or "").strip(), TIME_NOTE,
                 REMOTE_PROMPT.format(device=net.this_device(), station=st.get("name") or "PC"),
                 agent.system_prompt()) if part)
             self.history.append({"role": "user", "content": text, "_time": datetime.now().strftime(TIME_FMT)})
-            messages = [{"role": "system", "content": system}] + [_for_model(m) for m in self.history]
+            max_tokens, n_ctx = _number(cfg, "max_tokens", int), int(info.get("n_ctx") or DEFAULTS["ctx"])
+            params = {"temperature": _number(cfg, "temperature", float), "max_tokens": max_tokens,
+                      "presence_penalty": _number(cfg, "presence_penalty", float),
+                      **think_params(str(cfg.get("think_limit")), max_tokens)}
+
+            def report(kind, data):
+                if kind == "compressed":
+                    self.history[data[0]]["_summary_before"] = data[1]
+                elif kind == "info":
+                    rep.add({"typ": "info", "job": job, "text": str(data)[:300]})
+
+            budget = tool_budget(n_ctx, agent.tools, system)
+            window = context.Window(url, system, self.history, [with_time(m) for m in self.history], agent.tools, n_ctx,
+                                    max_tokens, _number(cfg, "image_tokens", int) if vision else 0, stop, report,
+                                    budget=budget)
+            messages = window.begin()
             n_before = len(messages)
-            params = {"temperature": _number(cfg, "temperature", float, 0.7),
-                      "max_tokens": _number(cfg, "max_tokens", int, 4096),
-                      "presence_penalty": _number(cfg, "presence_penalty", float, 0.0)}
-            n_ctx = _number(info, "n_ctx", int, 0) or 16384
-            run_conversation(url, messages, params, agent, stop, self._events(rep, job), budget=tool_budget(n_ctx))
+            run_conversation(url, messages, params, agent, stop, self._events(rep, job), budget=budget,
+                             prepare=window.prepare, on_overflow=window.overflow)
             self.history += messages[n_before:]
             self._save_chat(text)
             rep.add({"typ": "fertig", "job": job, "fehler": "Gestoppt." if stop.is_set() else ""})
@@ -984,7 +976,7 @@ class RemoteWorker:
 
     @staticmethod
     def _events(rep: _Reporter, job: str):
-        """Ereignisse der Chat-Schleife (agent.run_conversation) als Meldungen an den PC."""
+        """Ereignisse von run_conversation als Meldungen an den PC."""
         state = {"thinking": False}
 
         def on_event(kind, data):
@@ -1005,8 +997,7 @@ class RemoteWorker:
         return on_event
 
     def _ask(self, rep: _Reporter, job: str, title: str, text: str, stop: threading.Event) -> str:
-        """Rückfrage (Werkzeug-Thread) an den PC schicken und auf „Zulassen“/„Ablehnen“ warten – höchstens 30
-        Minuten."""
+        """Rückfrage (Werkzeug-Thread) an den PC schicken und höchstens 30 Minuten warten."""
         qid, box = secrets.token_hex(6), [threading.Event(), "no"]
         self.answers[qid] = box
         rep.add({"typ": "frage", "job": job, "frage": qid, "titel": title, "text": text[:6000]})
@@ -1021,7 +1012,7 @@ class RemoteWorker:
         return str(link.send_file(path, Path(path).name).get("name") or Path(path).name)
 
     def _relay(self, link: net.StationLink, model: str) -> str:
-        """Eigenes Relay für die Fernarbeit (das Modell oben in der Modellauswahl bleibt, wie es ist)."""
+        """Eigenes Relay – das oben gewählte Modell bleibt, wie es ist."""
         relay = self.relay
         if not (relay and relay.running and relay.model == model):
             if relay:
@@ -1032,7 +1023,7 @@ class RemoteWorker:
         return f"http://127.0.0.1:{relay.port}"
 
     def _save_chat(self, first: str):
-        """Verlauf auch hier in der Chatliste – man sieht später am Gerät, was die KI dort getan hat."""
+        """Auch hier in der Chatliste: Man sieht später, was die KI getan hat."""
         if self.chat is None:
             self.chat = chats.new_chat()
             self.chat["title"] = tr('Fernarbeit: {0}', chats.make_title(first, 30))

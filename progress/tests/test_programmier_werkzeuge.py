@@ -20,6 +20,8 @@ import prozesse  # noqa: E402
 import systemblick  # noqa: E402
 import testlauf  # noqa: E402
 import umgebung  # noqa: E402
+import werkzeugtexte  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 class Folder(unittest.TestCase):
@@ -112,7 +114,7 @@ class Environment(Folder):
         self.assertEqual(umgebung.pip_args(self.root, ["requirements.txt"]),
                          ["-r", str(self.root / "requirements.txt")])
         for bad in (["--index-url http://x"], ["-e ."], ["../../etc/passwd.txt"], ["fehlt.txt"], ["&x"]):
-            with self.assertRaises(umgebung.UmgebungError):
+            with self.assertRaises(ToolError):
                 umgebung.pip_args(self.root, bad)
 
     def test_setup_with_fake_runs(self):
@@ -134,7 +136,7 @@ class Environment(Folder):
         def run(argv, cwd, timeout, env):
             return subprocess.CompletedProcess(argv, 1, b"", b"The virtual environment was not created successfully "
                                                              b"because ensurepip is not available.")
-        with self.assertRaisesRegex(umgebung.UmgebungError, "python3-venv"):
+        with self.assertRaisesRegex(ToolError, "python3-venv"):
             umgebung.setup(self.root, [], run)
 
     def test_real_environment_is_used_by_commands(self):
@@ -325,7 +327,7 @@ class LocalWeb(Folder):
         self.assertEqual(lokalweb.check_url("http://0.0.0.0:8000")[0], "http://127.0.0.1:8000")
         for bad in ("https://example.com", "http://192.168.1.1", "ftp://localhost", "http://localhost.evil.com",
                     "http://localhost:47822"):
-            with self.assertRaises(lokalweb.LocalError, msg=bad):
+            with self.assertRaises(ToolError, msg=bad):
                 lokalweb.check_url(bad)
 
     def test_get_post_and_errors(self):
@@ -398,22 +400,22 @@ class System(Folder):
     def test_tool_groups(self):
         on = agent.Agent(lambda t, x: "yes", system_info=True)
         self.assertTrue({"system_ansehen", "systemprotokoll"} <= on._allowed)
-        self.assertIn(agent.SYSTEM_PROMPT, on.system_prompt())
+        self.assertIn(werkzeugtexte.SYSTEM_PROMPT, on.system_prompt())
         self.assertFalse({"system_ansehen", "tests_ausfuehren"} & agent.Agent(
             lambda t, x: "yes", system_info=True, groups={"system": False})._allowed)
         dev = agent.Agent(lambda t, x: "yes", commands=True, workspace=str(self.root))
         self.assertTrue({"tests_ausfuehren", "python_umgebung", "webserver_pruefen"} <= dev._allowed)
-        for prompt in (agent.TESTS_PROMPT, agent.VENV_PROMPT, agent.LOCALWEB_PROMPT):
+        for prompt in (werkzeugtexte.TESTS_PROMPT, werkzeugtexte.VENV_PROMPT, werkzeugtexte.LOCALWEB_PROMPT):
             self.assertIn(prompt, dev.system_prompt())
         self.assertFalse({"tests_ausfuehren"} & agent.Agent(lambda t, x: "yes", commands=True, workspace=str(self.root),
                                                             groups={"dev": False})._allowed)
         self.assertFalse({"tests_ausfuehren"} & agent.Agent(lambda t, x: "yes", files=True,
                                                             workspace=str(self.root))._allowed)
-        self.assertTrue({"dev", "system"} <= set(agent.TOOL_GROUPS))
+        self.assertTrue({"dev", "system"} <= set(werkzeugtexte.TOOL_GROUPS))
         for name in ("tests_ausfuehren", "python_umgebung", "webserver_pruefen", "system_ansehen", "systemprotokoll"):
-            self.assertIn(name, agent.LABELS)
-        self.assertIn("system_ansehen", agent.PARALLEL_TOOLS)
-        self.assertNotIn("webserver_pruefen", agent.CONFIRMS_ITSELF)  # „Strikt“ fragt trotzdem jedes Mal
+            self.assertIn(name, werkzeugtexte.LABELS)
+        self.assertIn("system_ansehen", werkzeugtexte.PARALLEL_TOOLS)
+        self.assertNotIn("webserver_pruefen", werkzeugtexte.CONFIRMS_ITSELF)  # „Strikt“ fragt trotzdem jedes Mal
 
 
 if __name__ == "__main__":

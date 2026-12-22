@@ -7,15 +7,14 @@ import re
 import zlib
 from pathlib import Path
 
+import plattform
+from fehler import ToolError
+
 MAX_BYTES = 500 * 1024 * 1024
 WS = b" \t\r\n\x0c\x00"
 DELIM = b"()<>[]{}/%"
 _OBJ = re.compile(rb"(\d+)\s+(\d+)\s+obj\b")
 _INT = re.compile(rb"[+-]?\d+$")
-
-
-class PdfError(Exception):
-    """Fehler, den das Modell als verständlichen Satz bekommt (wie agent.ToolError)."""
 
 
 class Name(bytes):
@@ -64,11 +63,11 @@ class _Parser:
 
     def value(self, depth: int = 0):
         if depth > 100:
-            raise PdfError("Die PDF ist zu tief verschachtelt.")
+            raise ToolError("Die PDF ist zu tief verschachtelt.")
         self.ws()
         d = self.data
         if self.pos >= len(d):
-            raise PdfError("Die PDF endet unerwartet.")
+            raise ToolError("Die PDF endet unerwartet.")
         c = d[self.pos:self.pos + 1]
         if c == b"/":
             self.pos += 1
@@ -85,12 +84,12 @@ class _Parser:
                     return out
                 key = self.value(depth + 1)
                 if not isinstance(key, Name):
-                    raise PdfError("Ungültiges Wörterbuch in der PDF.")
+                    raise ToolError("Ungültiges Wörterbuch in der PDF.")
                 out[bytes(key)] = self.value(depth + 1)
         if c == b"<":
             end = d.find(b">", self.pos)
             if end < 0:
-                raise PdfError("Ungültige Zeichenkette in der PDF.")
+                raise ToolError("Ungültige Zeichenkette in der PDF.")
             token, self.pos = Raw(d[self.pos:end + 1]), end + 1
             return token
         if c == b"[":
@@ -104,7 +103,7 @@ class _Parser:
                 out.append(self.value(depth + 1))
         token = self.word()
         if not token:
-            raise PdfError(f"Unerwartetes Zeichen {c!r} in der PDF.")
+            raise ToolError(f"Unerwartetes Zeichen {c!r} in der PDF.")
         if _INT.match(token):
             save = self.pos  # „n g R“?
             self.ws()
@@ -133,7 +132,7 @@ class _Parser:
                     self.pos += 1
                     return Raw(d[start:self.pos])
             self.pos += 1
-        raise PdfError("Nicht abgeschlossene Zeichenkette in der PDF.")
+        raise ToolError("Nicht abgeschlossene Zeichenkette in der PDF.")
 
 
 def _inflate(data: bytes) -> bytes:
@@ -151,21 +150,21 @@ class Document:
         try:
             data = self.path.read_bytes() if self.path.stat().st_size <= MAX_BYTES else None
         except OSError as e:
-            raise PdfError(f"{self.path} lässt sich nicht lesen ({e}).") from None
+            raise ToolError(f"{self.path} lässt sich nicht lesen ({e}).") from None
         if data is None:
-            raise PdfError(f"{self.path.name} ist größer als {MAX_BYTES // 1024 // 1024} MB.")
+            raise ToolError(f"{self.path.name} ist größer als {MAX_BYTES // 1024 // 1024} MB.")
         if not data.lstrip(WS).startswith(b"%PDF"):
-            raise PdfError(f"{self.path.name} ist keine PDF-Datei.")
+            raise ToolError(f"{self.path.name} ist keine PDF-Datei.")
         self.data = data
         self.objects: dict[int, object] = {}
         self._where: dict[int, int] = {}  # Fundstelle – bei mehrfacher Definition gewinnt die spätere
         self.trailer: dict = {}
         self._scan()
         if b"Encrypt" in self.trailer:
-            raise PdfError(f"{self.path.name} ist verschlüsselt und kann nicht bearbeitet werden.")
+            raise ToolError(f"{self.path.name} ist verschlüsselt und kann nicht bearbeitet werden.")
         self.pages = self._pages()
         if not self.pages:
-            raise PdfError(f"In {self.path.name} wurden keine Seiten gefunden.")
+            raise ToolError(f"In {self.path.name} wurden keine Seiten gefunden.")
 
     def _keep(self, nr: int, value, where: int):
         if where >= self._where.get(nr, -1):
@@ -184,7 +183,7 @@ class Document:
                 if d.startswith(b"stream", p.pos) and isinstance(value, dict):
                     value, p.pos = self._stream(value, p.pos + 6)
                     streams.append(value)
-            except PdfError:
+            except ToolError:
                 pos = m.end()  # kein echtes Objekt (z. B. Text im Inhalt) – weitersuchen
                 continue
             self._keep(int(m.group(1)), value, m.start())
@@ -194,7 +193,7 @@ class Document:
         for m in re.finditer(rb"trailer\s*<<", d):
             try:
                 self.trailer = {**self.trailer, **_Parser(d, m.end() - 2).value()}
-            except PdfError:
+            except ToolError:
                 continue
         for s in streams:  # komprimierte Objekt-Streams (PDF 1.5+)
             if s.info.get(b"Type") == b"ObjStm":
@@ -203,7 +202,7 @@ class Document:
             root = next((nr for nr, v in self.objects.items()
                          if isinstance(v, dict) and v.get(b"Type") == b"Catalog"), None)
             if root is None:
-                raise PdfError(f"{self.path.name} ist beschädigt (kein Katalog gefunden).")
+                raise ToolError(f"{self.path.name} ist beschädigt (kein Katalog gefunden).")
             self.trailer[b"Root"] = Ref((root, 0))
 
     def _stream(self, info: dict, pos: int) -> tuple[Stream, int]:
@@ -218,14 +217,14 @@ class Document:
         else:  # Länge als Verweis oder falsch: bis „endstream“
             end = d.find(b"endstream", pos)
             if end < 0:
-                raise PdfError("Stream ohne Ende.")
+                raise ToolError("Stream ohne Ende.")
             if d[end - 2:end] == b"\r\n":
                 end -= 2
             elif d[end - 1:end] in (b"\n", b"\r"):
                 end -= 1
         after = d.find(b"endstream", end)
         if after < 0:
-            raise PdfError("Stream ohne Ende.")
+            raise ToolError("Stream ohne Ende.")
         return Stream(info, d[pos:end]), after + 9
 
     def _after_ws(self, pos: int) -> int:
@@ -243,13 +242,13 @@ class Document:
             n, first = int(s.info[b"N"]), int(s.info[b"First"])
             head = _Parser(data)
             pairs = [(head.value(), head.value()) for _ in range(n)]
-        except (KeyError, PdfError, ValueError, TypeError):
+        except (KeyError, ToolError, ValueError, TypeError):
             return
         where = self._where_of(s)
         for nr, offset in pairs:
             try:
                 self._keep(int(nr), _Parser(data, first + int(offset)).value(), where)
-            except (PdfError, ValueError, TypeError):
+            except (ToolError, ValueError, TypeError):
                 continue
 
     def _where_of(self, s: Stream) -> int:
@@ -267,7 +266,7 @@ class Document:
         pages, seen = [], set()
         catalog = self.get(self.trailer[b"Root"])
         if not isinstance(catalog, dict):
-            raise PdfError(f"{self.path.name} ist beschädigt (Katalog unlesbar).")
+            raise ToolError(f"{self.path.name} ist beschädigt (Katalog unlesbar).")
         stack = [(catalog.get(b"Pages"), {})]
         while stack:
             ref, inherited = stack.pop()
@@ -303,12 +302,12 @@ def auswahl(spec, count: int) -> list[int]:
         elif part.isdigit():
             a = b = int(part)
         else:
-            raise PdfError(f"Seitenangabe „{part}“ verstehe ich nicht – Beispiel: '1-3,5,8-'.")
+            raise ToolError(f"Seitenangabe „{part}“ verstehe ich nicht – Beispiel: '1-3,5,8-'.")
         if not (1 <= a <= count and 1 <= b <= count):
-            raise PdfError(f"Seite {a if not 1 <= a <= count else b} gibt es nicht – die PDF hat {count} Seiten.")
+            raise ToolError(f"Seite {a if not 1 <= a <= count else b} gibt es nicht – die PDF hat {count} Seiten.")
         out += list(range(a - 1, b)) if a <= b else list(range(a - 1, b - 2, -1))
     if not out:
-        raise PdfError("Keine Seiten ausgewählt.")
+        raise ToolError("Keine Seiten ausgewählt.")
     return out
 
 
@@ -415,9 +414,5 @@ def write(target, items: list[tuple["Document", int, int]]) -> int:
     w.put(pages_nr, b"<</Type /Pages /Kids [" + b" ".join(b"%d 0 R" % k for k in kids)
           + b"] /Count %d>>" % len(kids))
     w.put(root, b"<</Type /Catalog /Pages %d 0 R>>" % pages_nr)
-    target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_bytes(w.build(root))
-    tmp.replace(target)
+    plattform.write_file(Path(target), w.build(root))
     return len(kids)

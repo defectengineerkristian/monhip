@@ -1,24 +1,17 @@
 """3D-Modelle aus einem Bild mit trellis.cpp (TRELLIS.2 in C++/GGML): Programm von GitHub nach
 server/trellis-<Version>-<Art>/, Modelle von Hugging Face nach modelle/3d/<Variante>/. Je Modell läuft trellis-cli
-(Bild → GLB) – kein Server mit offenem Port. NVIDIA nimmt passend CUDA 13 bzw. 12, sonst Vulkan; kein Paket für
-den Prozessor allein und keines für macOS."""
+(Bild → GLB). Kein Paket für den Prozessor allein und keines für macOS."""
 
-from i18n import tr
-
-import os
 import platform
 import re
-import shlex
-import subprocess
 import threading
-import time
 from pathlib import Path
 
 import downloads
 import engines
 import llamacpp
 import plattform
-from backend import _end_with_app, library_dirs
+from i18n import tr
 
 SERVER_DIR = llamacpp.SERVER_DIR
 MODEL_DIR = plattform.DATA_DIR / "modelle" / "3d"
@@ -52,8 +45,7 @@ def stage_name(n: int) -> str:
             5: tr('Oberfläche bilden'), 6: tr('Farben und Material'), 7: tr('Speichern')}.get(n, "")
 
 
-class Cancelled(RuntimeError):
-    """Abgebrochen („Stopp“)."""
+Cancelled = engines.Cancelled
 
 
 # ---------------------------------------------------------------- Installiert?
@@ -73,9 +65,7 @@ def model_files(key: str) -> list[tuple[Path, str]]:
 
 
 def model_ready(key: str) -> bool:
-    if key not in VARIANTS:
-        return False
-    return all(dest.is_file() for dest, _ in model_files(key))
+    return key in VARIANTS and all(dest.is_file() for dest, _ in model_files(key))
 
 
 def find_cli() -> Path | None:
@@ -88,22 +78,12 @@ def ready(key: str) -> bool:
     return bool(find_cli() and model_ready(key))
 
 
-_kind_label = engines.kind_label
-
-
 def describe(key: str) -> str:
     """Kurzer Stand für Einstellungen und Kopfzeile: Programm und Modell."""
-    exe = find_cli()
-    m = _FOLDER_RE.match(exe.parent.name) if exe else None
-    if not exe:
-        program = tr('3D-Engine noch nicht installiert')
-    elif m:
-        program = f"trellis.cpp {m.group(1)} ({_kind_label(m.group(2))})"
-    else:
-        program = f"trellis-cli ({exe})"
-    name = VARIANTS[variant_key(key)]["name"]
-    return program + (tr(' · Modell {0}', name) if model_ready(variant_key(key)) else
-                      tr(' · Modell {0} fehlt noch', name))
+    key = variant_key(key)
+    name = VARIANTS[key]["name"]
+    return (engines.describe(find_cli(), _FOLDER_RE, "trellis.cpp", tr('3D-Engine noch nicht installiert'), str)
+            + (tr(' · Modell {0}', name) if model_ready(key) else tr(' · Modell {0} fehlt noch', name)))
 
 
 def missing_gb(key: str) -> float:
@@ -117,7 +97,7 @@ def missing_gb(key: str) -> float:
 
 def compute_capability() -> tuple[int, int] | None:
     """Compute Capability der ersten NVIDIA-Karte (nvidia-smi), z. B. (8, 9) – unbekannt: None."""
-    out = llamacpp._run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"])
+    out = plattform.output(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"])
     m = re.search(r"(\d+)\.(\d+)", out)
     return (int(m.group(1)), int(m.group(2))) if m else None
 
@@ -144,37 +124,26 @@ def plan(key: str = DEFAULT_VARIANT, update: bool = True) -> dict:
     """Was fehlt (Netzwerk, im Thread): program, weights (fehlende Modelldateien), size. update=False: eine
     vorhandene 3D-Engine nicht aktualisieren."""
     key = variant_key(key)
-    weights = [(dest.name, url, downloads.head_size(url), dest) for dest, url in model_files(key)
-               if not dest.is_file()]
-    base = {"tag": "", "kind": "", "gpu": "", "target": None, "program": [], "weights": weights, "variant": key}
-    if not update and find_cli():
-        return {**base, "size": sum(x[2] for x in weights)}
-    vendor, gpu, cuda = llamacpp.detect_gpu()
-    cc = compute_capability() if vendor == "nvidia" else None
-    system = None if plattform.WINDOWS else plattform.which("trellis-cli")
-    try:
-        releases = downloads.get_json(RELEASES_URL)
-    except (OSError, ValueError):
-        if not (system or find_cli()):
-            raise
-        releases = []
-    tag, kind, target, program = "", "", None, []
-    for rel in releases:
-        m = _TAG_RE.match(rel.get("tag_name", ""))
-        if rel.get("draft") or rel.get("prerelease") or not m:
-            continue
-        kind, asset = _pick(rel, vendor, cuda, cc)
-        if asset:
-            tag, target = rel["tag_name"], SERVER_DIR / f"trellis-{m.group(1)}-{kind}"
-            if not (target / CLI_EXE).is_file():
-                program = [(asset["name"], asset["browser_download_url"], asset.get("size", 0),
-                            downloads.asset_sha256(asset))]
-            break
-    else:
-        if not (system or find_cli()):
-            raise RuntimeError(tr('Auf GitHub wurde keine passende Version von trellis.cpp gefunden.'))
-    return {**base, "tag": tag, "kind": _kind_label(kind) if kind else "", "gpu": gpu, "target": target,
-            "program": program, "size": sum(x[2] for x in program) + sum(x[2] for x in weights)}
+    p = {"tag": "", "kind": "", "gpu": "", "target": None, "program": [], "variant": key}
+    installed = bool(find_cli())
+    if update or not installed:
+        vendor, p["gpu"], cuda = llamacpp.detect_gpu()
+        cc = compute_capability() if vendor == "nvidia" else None
+
+        def pick(rel):
+            m = _TAG_RE.match(rel.get("tag_name", ""))
+            kind, asset = _pick(rel, vendor, cuda, cc) if m and not rel.get("prerelease") else ("", None)
+            return (rel["tag_name"], m.group(1), kind, asset) if asset else None
+
+        found = engines.find_release(RELEASES_URL, "trellis.cpp", pick, installed)
+        if found:
+            p["tag"], version, kind, asset = found
+            p.update(kind=engines.kind_label(kind), target=SERVER_DIR / f"trellis-{version}-{kind}")
+            if not (p["target"] / CLI_EXE).is_file():
+                p["program"] = [downloads.asset_file(asset)]
+    p["weights"] = engines.weights(model_files(key))
+    p["size"] = engines.total_size(p)
+    return p
 
 
 def install(p: dict, progress, cancel):
@@ -209,24 +178,15 @@ def generate(key: str, image: Path, out: Path, resolution: int, seed: int, stop:
              on_progress=None, log=None) -> Path:
     """Bild (PNG) → 3D-Modell (GLB) in out. Blockiert; on_progress(state) je neuem Stand, log(zeile) bekommt die
     Ausgabe, stop bricht ab. Hilfsdateien landen neben out – am besten ein eigener leerer Ordner."""
-    exe = find_cli()
-    key = variant_key(key)
+    exe, key = find_cli(), variant_key(key)
     if not exe or not model_ready(key):
         raise RuntimeError(tr('3D-Engine oder Modell fehlt – bitte unter Einstellungen → Medien herunterladen.'))
     args = [str(exe), "-i", str(image), "-o", str(out), "--models", str(MODEL_DIR / key),
             "--res", str(resolution if resolution in RESOLUTIONS else RESOLUTIONS[0]), "--seed", str(seed),
             "--require-gpu"]  # ohne Grafikkarte lieber gleich eine Meldung als stundenlanges Rechnen
-    env = os.environ.copy()
-    env["PATH"] = os.pathsep.join([str(exe.parent), env.get("PATH", "")])
-    plattform.add_library_dirs(env, library_dirs(exe.parent))
-    if log:
-        log("> " + (subprocess.list2cmdline(args) if plattform.WINDOWS else shlex.join(args)) + "\n")
-    proc = plattform.popen(args, bound=True, env=env, cwd=str(out.parent), stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    _end_with_app(proc)
     state, tail = {"stage": 0, "step": 0, "steps": 0, "eta": None}, []
 
-    def pump():
+    def pump(proc):
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace")
             if log:
@@ -236,23 +196,7 @@ def generate(key: str, image: Path, out: Path, resolution: int, seed: int, stop:
             if parse_progress(line, state) and on_progress:
                 on_progress(dict(state))
 
-    reader = threading.Thread(target=pump, daemon=True)
-    reader.start()
-    while proc.poll() is None:
-        if stop.is_set():
-            proc.terminate()
-            try:
-                proc.wait(10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            raise Cancelled(tr('Abgebrochen.'))
-        time.sleep(0.2)
-    reader.join(5)
-    if stop.is_set():
-        raise Cancelled(tr('Abgebrochen.'))
-    if proc.returncode != 0 or not out.is_file():
-        reason = next((t for t in reversed(tail) if re.search(r"error|fail|require|cannot|out of memory", t, re.I)),
-                      tail[-1] if tail else "")
-        raise RuntimeError(tr('Das 3D-Modell ließ sich nicht erzeugen (Code {0}): {1}', proc.returncode,
-                              reason or tr('Details unter Einstellungen → Erweitert (Server-Log)')))
+    code = engines.run(args, exe, stop, pump, log, cwd=out.parent)
+    if code != 0 or not out.is_file():
+        raise RuntimeError(tr('Das 3D-Modell ließ sich nicht erzeugen (Code {0}): {1}', code, engines.reason(tail)))
     return out

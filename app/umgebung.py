@@ -8,13 +8,10 @@ import sys
 from pathlib import Path
 
 import plattform
+from fehler import ToolError
 
 NAMES = (".venv", "venv")
 PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ;\"']*$")  # Name mit Version, kein „-…“-Schalter
-
-
-class UmgebungError(Exception):
-    pass
 
 
 def python(venv: Path) -> Path:
@@ -61,12 +58,12 @@ def pip_args(folder: Path, packages) -> list[str]:
         if p.endswith(".txt"):
             f = (folder / p).resolve()
             if folder.resolve() not in f.parents or not f.is_file():
-                raise UmgebungError(f"{p} gibt es im Projektordner nicht.")
+                raise ToolError(f"{p} gibt es im Projektordner nicht.")
             args += ["-r", str(f)]
         elif PACKAGE.match(p):
             args.append(p)
         else:
-            raise UmgebungError(f"„{p}“ ist kein gültiger Paketname (z. B. requests oder flask==3.0).")
+            raise ToolError(f"„{p}“ ist kein gültiger Paketname (z. B. requests oder flask==3.0).")
     return args
 
 
@@ -85,9 +82,9 @@ def setup(folder: Path, packages, run) -> str:
         if r.returncode or not python(venv).exists():
             out = _tail(r)
             if "ensurepip" in out or "python3-venv" in out:
-                raise UmgebungError("Python kann hier keine Umgebungen anlegen – der Nutzer muss das Paket "
-                                    "python3-venv installieren (z. B. sudo apt install python3-venv).")
-            raise UmgebungError(f"Die Umgebung ließ sich nicht anlegen:\n{out}")
+                raise ToolError("Python kann hier keine Umgebungen anlegen – der Nutzer muss das Paket "
+                                "python3-venv installieren (z. B. sudo apt install python3-venv).")
+            raise ToolError(f"Die Umgebung ließ sich nicht anlegen:\n{out}")
         lines.append(f"Umgebung angelegt: {venv}")
     else:
         lines.append(f"Umgebung vorhanden: {venv}")

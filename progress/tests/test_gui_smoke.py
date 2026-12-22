@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
@@ -29,6 +30,45 @@ def images_in(widget) -> int:
             pass
         count += images_in(child)
     return count
+
+
+class FakeLlama(BaseHTTPRequestHandler):
+    """Nachgestellter llama-server: denkt, bis „Jetzt antworten“ kommt, und merkt sich die Anfragen."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        srv, body = self.server, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/tokenize":
+            return self.reply({"tokens": list(range(len(body["content"]) // 4))})
+        if self.path.endswith("/control"):
+            srv.ended.append(body)
+            srv.answer.set()
+            return self.reply({"success": True})
+        srv.requests.append(body)
+        if not body["stream"]:  # Überschrift des Denkprozesses
+            return self.reply({"choices": [{"message": {"content": "Überlegt kurz"}}]})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.chunk({"role": "assistant"})
+        if body["max_tokens"] > 1:
+            self.chunk({"reasoning_content": "Ich überlege noch eine ganze Weile, bevor ich etwas dazu schreibe. "})
+            srv.answer.wait(20)
+            self.chunk({"content": "Hier ist die Antwort."})
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    def chunk(self, delta):
+        self.wfile.write(f"data: {json.dumps({'id': 'chatcmpl-7', 'choices': [{'delta': delta}]})}\n\n".encode())
+        self.wfile.flush()
+
+    def reply(self, data):
+        raw = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
 
 
 def gui_worker():
@@ -51,7 +91,7 @@ def gui_worker():
         import galerie
         import icons
         import images
-        import bilder
+        import medien
         import browser
         import memory
         import reminders
@@ -123,11 +163,16 @@ def gui_worker():
             job = SimpleNamespace(source=folder, pause_user=threading.Event(), pause_chat=threading.Event(),
                                   stop_event=threading.Event(), started=[])
             job.start = lambda: job.started.append(True)
-            with mock.patch.object(app, "_expert_dialog", return_value=(folder, "Fristen")), \
+            with mock.patch.object(app, "_expert_dialog", return_value="Fristen"), \
+                    mock.patch("expertenmodus.filedialog.askdirectory", return_value=str(folder)), \
                     mock.patch.object(app.server, "is_running", return_value=True), \
                     mock.patch.object(app.server, "model", Path("m.gguf")), \
                     mock.patch.object(experte, "Job", return_value=job):
                 app.new_expert_chat()
+                for _ in range(100):
+                    if app.expert_job:
+                        break
+                    yield
             yield
             cid = app.chat_data["id"]
             expert = report["expert"] = {
@@ -158,6 +203,53 @@ def gui_worker():
             v.think_end(t)
             v.footer("{}", 12.5)
             yield
+            # Vorab einlesen, dann eine Antwort mit „Jetzt antworten“ – alles an einem nachgestellten llama-server
+            llama = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
+            llama.requests, llama.ended, llama.answer = [], [], threading.Event()
+            threading.Thread(target=llama.serve_forever, daemon=True).start()
+            until = lambda ok: iter(lambda t=time.time() + 20: bool(ok()) or time.time() > t, True)
+            with mock.patch.object(app.server, "is_running", return_value=True), \
+                    mock.patch.object(app.server, "model", Path("m.gguf")), \
+                    mock.patch.object(app.server, "n_ctx", 32768), \
+                    mock.patch.object(app.server, "port", llama.server_port):
+                app.new_chat()
+                app.read_ahead()
+                for _ in until(lambda: llama.requests):
+                    yield
+                app.input.insert("1.0", "Hallo")
+                app._typing()  # schon eingelesen – keine zweite Anfrage
+                yield
+                ahead = list(llama.requests)
+                app.send()
+                for _ in until(lambda: "Jetzt antworten" in v.t.get("1.0", "end")):
+                    yield
+                link = next(iter(v.t.tag_nextrange("link", "1.0")), None)
+                v.t.see(link)
+                yield
+                x, y, _w, _h = v.t.bbox(link)
+                for event in ("<Motion>", "<Button-1>"):
+                    v.t.event_generate(event, x=x + 3, y=y + 3)
+                yield
+                link_gone = "Jetzt antworten" not in v.t.get("1.0", "end")
+                for _ in until(lambda: not app.busy and len(llama.requests) > 2):
+                    yield
+                app.input.insert("1.0", "W")
+                app._typing()  # neuer Verlauf: die Antwort von eben liest es gleich mit ein
+                for _ in until(lambda: len(llama.requests) > 3):
+                    yield
+                app.input.delete("1.0", "end")
+            llama.shutdown()
+            real, last = llama.requests[1], llama.requests[-1]
+            report["ahead"] = {
+                "one": len(ahead) == 1, "tokens": ahead[0]["max_tokens"], "slot": ahead[0]["id_slot"],
+                "same_start": ahead[0]["messages"][0] == real["messages"][0] and bool(ahead[0]["tools"])
+                and ahead[0]["tools"] == real["tools"], "limit": real["thinking_budget_tokens"],
+                "ended": llama.ended, "link_gone": link_gone, "answer": "Hier ist die Antwort." in v.t.get("1.0", "end"),
+                "open": bool(v.t.tag_cget(f"body:{max(n for n, b in v.blocks.items() if b['kind'] == 'think')}", "elide")
+                             in ("0", "")), "next": [m["role"] for m in last["messages"]], "next_tokens": last["max_tokens"]}
+            app.new_chat()
+            yield
+            v.clear()
             # Mausrad: unter Linux (Tk 8.6) als Taste 5, sonst <MouseWheel> – der Chat muss weich nach unten scrollen
             v.markdown("\n\n".join(f"Absatz {i}: " + "Text " * 30 for i in range(80)))
             yield
@@ -236,7 +328,7 @@ def gui_worker():
                 "selected": ims.edit_btn.instate(["selected"]) and not ims.create_btn.instate(["selected"]),
                 "format_hidden": not ims.format_combo.winfo_manager(), "row": bool(ims.source_row.winfo_manager())}
             with mock.patch.object(dialogs, "showerror"):  # Linux ohne Pillow/ImageMagick: Vorlage geht nicht
-                ims.edit_item(item)  # Galerie-Bild weiterbearbeiten
+                ims._use_in("edit")(item)  # Galerie-Bild weiterbearbeiten
                 deadline = time.time() + 30
                 while ims.source is None and time.time() < deadline:
                     yield
@@ -254,9 +346,9 @@ def gui_worker():
                 state["ready"] = True
                 state["installed"] += 1
 
-            with mock.patch.object(bilder.sdcpp, "ready", lambda _k: state["ready"]), \
-                    mock.patch.object(bilder.sdcpp, "plan", return_value=plan), \
-                    mock.patch.object(bilder.sdcpp, "install", side_effect=fake_install), \
+            with mock.patch.object(medien.sdcpp, "ready", lambda _k: state["ready"]), \
+                    mock.patch.object(medien.sdcpp, "plan", return_value=plan), \
+                    mock.patch.object(medien.sdcpp, "install", side_effect=fake_install), \
                     mock.patch.object(dialogs, "askyesno", return_value=True), \
                     mock.patch.object(ims.server, "start", side_effect=lambda k, _c: setattr(ims.server, "model", k)), \
                     mock.patch.object(ims.server, "is_running", lambda: ims.server.model is not None):
@@ -318,7 +410,7 @@ def gui_worker():
                 out.write_bytes(b"glTF")
                 return out
 
-            with mock.patch.object(bilder.sdcpp, "ready", return_value=True), \
+            with mock.patch.object(medien.sdcpp, "ready", return_value=True), \
                     mock.patch.object(trellis, "ready", return_value=True), \
                     mock.patch.object(ims.server, "ready_for", side_effect=lambda k: ims.server.model == k), \
                     mock.patch.object(ims.server, "start", side_effect=fake_start), \
@@ -338,7 +430,7 @@ def gui_worker():
             report["images"]["text3d"] = {
                 "ui": text_ui, "order": [c if isinstance(c, str) else c[0] for c in calls],
                 "hint": bool(calls) and len(calls) > 1 and calls[1][1].startswith("eine Teekanne aus Porzellan")
-                and calls[1][1].endswith(bilder.OBJECT_HINT),
+                and calls[1][1].endswith(medien.OBJECT_HINT),
                 "new_items": len(items) - before, "model_first": bool(items and items[0].get("model3d")),
                 "image_linked": bool(items and items[0].get("image") == items[1]["file"]),
                 "shown": ims.shown is items[0] if items else False, "busy": ims.busy}
@@ -386,6 +478,10 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(report["errors"], [], result.stderr)
         self.assertTrue(report["connected"], report)
         self.assertTrue(report["wheel_scrolled"], "Mausrad scrollt den Chat nicht")
+        self.assertEqual(report["ahead"], {
+            "one": True, "tokens": 1, "slot": 0, "same_start": True, "limit": 5461,
+            "ended": [{"id": "chatcmpl-7", "action": "reasoning_end"}], "link_gone": True, "answer": True, "open": False,
+            "next": ["system", "user", "assistant", "user"], "next_tokens": 1})
         self.assertEqual(report["browser"], {"shown": True, "setup": sys.platform == "win32", "header": True,
                                              "hidden": True}, report["browser"])
         self.assertEqual({k: v for k, v in report["tabs_flush"].items()

@@ -6,14 +6,11 @@ import os
 import shutil
 from pathlib import Path
 
+from fehler import ToolError
 from i18n import tr
 
 MAX_MOVES = 1000
 PREVIEW_LINES = 40
-
-
-class OrdnenError(Exception):
-    """Fehler, den das Modell als verständlichen Satz bekommt (wie agent.ToolError)."""
 
 
 def _key(p: Path) -> str:
@@ -35,12 +32,12 @@ def plan(base: Path, verschiebungen, resolve, roots=()) -> list[tuple[Path, Path
         try:
             verschiebungen = json.loads(verschiebungen)
         except ValueError:
-            raise OrdnenError("verschiebungen muss eine Liste wie [{\"von\": \"a.jpg\", \"nach\": \"Bilder/\"}] "
-                              "sein.") from None
+            raise ToolError("verschiebungen muss eine Liste wie [{\"von\": \"a.jpg\", \"nach\": \"Bilder/\"}] "
+                            "sein.") from None
     if not isinstance(verschiebungen, list) or not verschiebungen:
-        raise OrdnenError("verschiebungen ist leer.")
+        raise ToolError("verschiebungen ist leer.")
     if len(verschiebungen) > MAX_MOVES:
-        raise OrdnenError(f"Höchstens {MAX_MOVES} Einträge je Aufruf – den Rest in einem zweiten Aufruf.")
+        raise ToolError(f"Höchstens {MAX_MOVES} Einträge je Aufruf – den Rest in einem zweiten Aufruf.")
     roots = {_key(Path(r)) for r in roots}
     moves, problems, sources, targets = [], [], {}, {}
     for item in verschiebungen:
@@ -81,8 +78,8 @@ def plan(base: Path, verschiebungen, resolve, roots=()) -> list[tuple[Path, Path
     if problems:
         shown = "\n".join(f"- {p}" for p in problems[:15])
         more = f"\n…und {len(problems) - 15} weitere" if len(problems) > 15 else ""
-        raise OrdnenError(f"Der Plan wurde nicht ausgeführt, nichts wurde verschoben:\n{shown}{more}\n"
-                          "Korrigiere diese Einträge und schicke den ganzen Plan noch einmal.")
+        raise ToolError(f"Der Plan wurde nicht ausgeführt, nichts wurde verschoben:\n{shown}{more}\n"
+                        "Korrigiere diese Einträge und schicke den ganzen Plan noch einmal.")
     return moves
 
 

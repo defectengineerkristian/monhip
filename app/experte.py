@@ -21,7 +21,7 @@ from pathlib import Path
 import chats
 import documents
 import plattform
-from backend import ContextFull, chat_turn
+from backend import NO_THINKING, ContextFull, chat_turn, without_thoughts
 
 DOC_SUFFIXES = set(documents.KINDS)       # PDF, Office, OpenDocument, RTF, HTML, CSV, JSON, Markdown, Text, XML, Log
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "$RECYCLE.BIN", "System Volume Information"}
@@ -33,7 +33,6 @@ NOTE_TOKENS = 700
 OCR_TOKENS = 2000
 SECTION_CHARS = 3000                      # Dateien ohne Seiten (Word, Text …): Abschnitte dieser Größe im Index
 LIST_PAGE = 60                            # experte_liste: so viele Dateien je Seite
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 SUMMARY_PROMPT = (
     "Du wertest Dokumente für einen Wissensspeicher aus. Schreibe auf Deutsch eine sachliche, knappe Zusammenfassung "
@@ -155,29 +154,30 @@ for ($i = $From; $i -lt $n; $i++) {
 
 def render_pdf(pdf: Path, out: Path, first: int = 1, count: int = RENDER_BLOCK,
                width: int = 1400) -> tuple[list[tuple[int, Path]], int]:
-    """count PDF-Seiten ab first als PNG (Windows rendert selbst, Linux pdftoppm) → ([(Seite, Bild)], Seitenzahl)."""
+    """count PDF-Seiten ab first als PNG → ([(Seite, Bild)], Seitenzahl)."""
     out.mkdir(parents=True, exist_ok=True)
-    if not plattform.WINDOWS:
-        return _render_poppler(pdf, out, first, count, width)
+    render = _render_windows if plattform.WINDOWS else _render_poppler
+    pngs, total, problem = render(pdf, out, first, count, width)
+    if not pngs:
+        raise RuntimeError("Die Seiten ließen sich nicht als Bild darstellen" + (f": {problem[:200]}" if problem else "."))
+    return pngs, total
+
+
+def _render_windows(pdf: Path, out: Path, first: int, count: int, width: int) -> tuple[list, int, str]:
     script = out / "seiten.ps1"
     script.write_text(RENDER_SCRIPT, encoding="utf-8-sig")
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
                         "-Pdf", str(pdf), "-Out", str(out), "-From", str(first - 1), "-Max", str(count),
                         "-Width", str(width)],
                        capture_output=True, encoding=plattform.CONSOLE_ENCODING, errors="replace", timeout=600,
-                       creationflags=_NO_WINDOW)
+                       creationflags=plattform.NO_WINDOW)
     total = next((int(ln.split()[1]) for ln in r.stdout.splitlines() if ln.startswith("SEITEN ")), 0)
     pngs = [(int(nr), Path(png)) for nr, png in
             (ln[5:].strip().split(" ", 1) for ln in r.stdout.splitlines() if ln.startswith("BILD "))]
-    pngs = [(nr, p) for nr, p in pngs if p.is_file()]
-    if not pngs:
-        raise RuntimeError("Die Seiten ließen sich nicht als Bild darstellen" + (f": {r.stderr.strip()[:200]}"
-                                                                                  if r.stderr.strip() else "."))
-    return pngs, total
+    return [(nr, p) for nr, p in pngs if p.is_file()], total, r.stderr.strip()
 
 
-def _render_poppler(pdf: Path, out: Path, first: int, count: int, width: int) -> tuple[list[tuple[int, Path]], int]:
-    """Linux: Seitenzahl mit pdfinfo, Seiten mit pdftoppm („p-<Nummer>.png“)."""
+def _render_poppler(pdf: Path, out: Path, first: int, count: int, width: int) -> tuple[list, int, str]:
     info = plattform.need("pdfinfo", package="poppler-utils")
     pdftoppm = plattform.need("pdftoppm", package="poppler-utils")
     r = subprocess.run([info, str(pdf)], capture_output=True, text=True, errors="replace", timeout=60,
@@ -194,10 +194,7 @@ def _render_poppler(pdf: Path, out: Path, first: int, count: int, width: int) ->
         nr = int(f.stem.rsplit("-", 1)[1])
         if first <= nr <= last:
             pngs.append((nr, f.replace(out / f"seite-{nr:04d}.png")))
-    if not pngs:
-        raise RuntimeError("Die Seiten ließen sich nicht als Bild darstellen" + (f": {r.stderr.strip()[:200]}"
-                                                                                  if r.stderr.strip() else "."))
-    return sorted(pngs), total
+    return sorted(pngs), total, r.stderr.strip()
 
 
 class Transcript:
@@ -263,6 +260,7 @@ class Job(threading.Thread):
         super().__init__(daemon=True)
         self.source, self.base_url, self.vision = Path(source).resolve(), base_url, vision
         self.n_ctx, self.focus, self.report = max(2048, int(n_ctx or 8192)), (focus or "").strip(), report
+        self.budget = max(6000, int(self.n_ctx * 3 * 0.45))  # Zeichen je Anfrage (~45 % des Kontexts)
         self.store = store_for(self.source)
         self.stop_event = threading.Event()
         self.pause_user = threading.Event()   # „Pausieren“
@@ -356,8 +354,7 @@ class Job(threading.Thread):
     # ------------------------------------------------------------ Eine Datei
 
     def _process(self, con, info: dict, rel: str, path: Path):
-        """Datei lesen und zusammenfassen; Index, Zusammenfassung und Stand werden erst am Ende in einem Zug
-        ersetzt."""
+        """Datei lesen und zusammenfassen; Index, Zusammenfassung und Stand werden erst am Ende in einem Zug ersetzt."""
         st = path.stat()
         entry = {"size": st.st_size, "mtime": int(st.st_mtime), "schwerpunkt": self.focus,
                  "art": documents.KINDS.get(path.suffix.lower(), "Text"),
@@ -368,15 +365,12 @@ class Job(threading.Thread):
         except (ServerGone, Stopped):
             raise
         except Exception as e:  # unlesbar, beschädigt, verschlüsselt …
-            text, pages, scan = "", 0, False
             entry.update(status="fehler", fehler=str(e)[:300])
-        if "status" in entry:  # Fehler beim Lesen
-            pass
-        elif text is None:  # Scan, aber kein Bildverständnis
-            entry.update(status="scan", seiten=pages)
         else:
-            parts = split_pages(text)
-            if not "".join(t for _, _, t in parts).strip():
+            parts = split_pages(text) if text else []
+            if text is None:  # Scan, aber kein Bildverständnis
+                entry.update(status="scan", seiten=pages)
+            elif not any(t.strip() for _, _, t in parts):
                 entry.update(status="leer", seiten=pages)
             else:
                 body = self._summarize(rel, entry["art"], pages, parts)
@@ -391,8 +385,7 @@ class Job(threading.Thread):
         con.commit()
         md = _md_path(self.store, rel)
         if md_text:
-            md.parent.mkdir(parents=True, exist_ok=True)
-            md.write_text(md_text, encoding="utf-8")
+            plattform.write_file(md, md_text)
         else:
             md.unlink(missing_ok=True)
         info["dateien"][rel] = entry
@@ -450,7 +443,7 @@ class Job(threading.Thread):
     def _summarize(self, rel: str, kind: str, pages: int, parts: list) -> str:
         focus = FOCUS_PART.format(focus=self.focus) if self.focus else ""
         system = SUMMARY_PROMPT.format(focus=focus)
-        budget = max(6000, int(self.n_ctx * 3 * 0.45))  # Zeichen je Anfrage (~45 % des Kontexts)
+        budget = self.budget
         for _attempt in range(3):
             chunks = self._chunks(parts, budget)
             try:
@@ -494,7 +487,7 @@ class Job(threading.Thread):
         return chunks or [""]
 
     def _ask(self, messages: list, max_tokens: int) -> str:
-        params = {"max_tokens": max_tokens, "temperature": 0.2, "chat_template_kwargs": {"enable_thinking": False}}
+        params = {"max_tokens": max_tokens, "temperature": 0.2, **NO_THINKING}
         try:
             text, _calls, _reasoning = chat_turn(self.base_url, messages, params, None, self.stop_event,
                                                  lambda kind, data: None)
@@ -504,7 +497,7 @@ class Job(threading.Thread):
             raise ServerGone(type(e).__name__) from None
         if self.stop_event.is_set():
             raise Stopped()
-        return re.sub(r"(?s)<think>.*?(</think>|$)", "", text).strip()
+        return without_thoughts(text)
 
     # ------------------------------------------------------------ Übersicht, Gesamtüberblick, Ablage
 
@@ -539,14 +532,13 @@ class Job(threading.Thread):
             return
         focus = f" und alles zu „{self.focus}“" if self.focus else ""
         system = OVERVIEW_PROMPT.format(focus=focus)
-        budget = max(6000, int(self.n_ctx * 3 * 0.45))
         while True:
             groups, cur = [], ""
             for item in items:
-                if cur and len(cur) + len(item) > budget:
+                if cur and len(cur) + len(item) > self.budget:
                     groups.append(cur)
                     cur = ""
-                cur += item[:budget] + "\n\n"
+                cur += item[:self.budget] + "\n\n"
             groups.append(cur)
             results = []
             for group in groups:
@@ -574,9 +566,7 @@ class Job(threading.Thread):
 
     def _save_info(self, info: dict):
         info["geaendert"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        tmp = self.store / "stand.tmp"
-        tmp.write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self.store / "stand.json")
+        plattform.write_file(self.store / "stand.json", json.dumps(info, ensure_ascii=False, indent=1))
 
     @staticmethod
     def _stats(info: dict, total: int) -> dict:

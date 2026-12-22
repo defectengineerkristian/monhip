@@ -8,6 +8,7 @@ import re
 import shlex
 from pathlib import Path
 
+import dateien
 import plattform
 
 MAX_FAILURES = 10
@@ -15,7 +16,7 @@ BLOCK_LINES = 14
 MAX_PLACES = 4
 CONTEXT = 3       # Zeilen vor und nach einer Codestelle
 SKIP_PARTS = {"site-packages", "node_modules", ".venv", "venv", "dist-packages"}  # Bibliotheken im Projekt
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "target", "build", "dist", ".idea", ".vs"}
+SKIP_DIRS = dateien.SKIP_DIRS | {"build", "dist"}
 
 
 def quote(value: str) -> str:

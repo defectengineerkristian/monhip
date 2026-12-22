@@ -67,6 +67,7 @@ def frames(root, action, duration: float = 0.45) -> dict:
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     profile = "--profile" in sys.argv
     gallery_size = 150
     import i18n

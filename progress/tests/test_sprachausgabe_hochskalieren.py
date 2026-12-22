@@ -30,9 +30,15 @@ def write_wav(path: Path, seconds: float = 0.05):
 
 
 def write_png_head(path: Path, width: int, height: int):
-    """Nur der Kopf einer PNG-Datei – genug für images.png_size."""
+    """Nur der Kopf einer PNG-Datei – genug für images.size."""
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", width, height)
                      + b"\x08\x02\x00\x00\x00")
+
+
+def speakable(markdown: str, language: str = "de") -> list[str]:
+    """Ganzer Text → Sätze zum Vorlesen."""
+    stream = sa.SpeechStream(language)
+    return stream.feed(markdown) + stream.flush()
 
 
 class Speakable(unittest.TestCase):
@@ -41,13 +47,13 @@ class Speakable(unittest.TestCase):
           "Mehr unter https://github.com/x/y. Ende.")
 
     def test_markdown_becomes_clean_sentences(self):
-        self.assertEqual(sa.speakable(self.MD), [
+        self.assertEqual(speakable(self.MD), [
             "Ergebnis.", "Hallo!", "Das ist wichtig: z. B. am 1. Mai um 14:30 Uhr.", "Siehe die Doku.",
             "Erster Punkt.", "Zweiter Punkt.", "Codeblock ausgelassen.", "A, B.", "1, 2.",
             "Mehr unter github.com.", "Ende."])
 
     def test_code_note_follows_the_voice_language(self):
-        self.assertEqual(sa.speakable("```\nx = 1\n```", "en"), ["Code block skipped."])
+        self.assertEqual(speakable("```\nx = 1\n```", "en"), ["Code block skipped."])
 
     def test_streaming_in_small_pieces_gives_the_same_sentences(self):
         for size in (1, 3, 7, 50):
@@ -57,13 +63,13 @@ class Speakable(unittest.TestCase):
                 for i in range(0, len(self.MD), size):
                     out += stream.feed(self.MD[i:i + size])
                 out += stream.flush()
-                self.assertEqual(out, sa.speakable(self.MD))
+                self.assertEqual(out, speakable(self.MD))
 
     def test_list_item_with_two_sentences_streams_like_the_whole(self):
         text = "- Erster Satz. Zweiter Teil\n## Titel. Mehr dazu\nEnde"
         stream = sa.SpeechStream("de")
         out = [s for ch in text for s in stream.feed(ch)] + stream.flush()
-        self.assertEqual(out, sa.speakable(text))
+        self.assertEqual(out, speakable(text))
         self.assertEqual(out, ["Erster Satz.", "Zweiter Teil.", "Titel.", "Mehr dazu.", "Ende"])
 
     def test_sentences_come_before_the_line_ends(self):
@@ -73,17 +79,17 @@ class Speakable(unittest.TestCase):
         self.assertEqual(stream.feed("\n"), ["Zweiter Satz ist da."])
 
     def test_lowercase_after_a_dot_is_no_new_sentence(self):
-        self.assertEqual(sa.speakable("Version 2. danach weiter. Gut."), ["Version 2. danach weiter.", "Gut."])
+        self.assertEqual(speakable("Version 2. danach weiter. Gut."), ["Version 2. danach weiter.", "Gut."])
 
     def test_long_sentences_are_split_at_commas(self):
         long = ", ".join(["ein recht langer Teilsatz"] * 30) + "."
-        parts = sa.speakable(long)
+        parts = speakable(long)
         self.assertGreater(len(parts), 1)
         self.assertTrue(all(len(p) <= sa.MAX_CHUNK + 1 for p in parts))
         self.assertEqual(" ".join(parts).replace(" ,", ","), long)
 
     def test_nothing_to_say(self):
-        self.assertEqual(sa.speakable("---\n\n🎉🎉\n"), [])
+        self.assertEqual(speakable("---\n\n🎉🎉\n"), [])
 
 
 class VoicesAndPlan(unittest.TestCase):
@@ -294,7 +300,7 @@ class Upscale(unittest.TestCase):
 
         a, b = self.fake_engine()
         with a, b, mock.patch.object(hochskalieren, "_run", side_effect=run), \
-                mock.patch.object(hochskalieren.images, "fit", side_effect=fit):
+                mock.patch.object(hochskalieren.images, "convert", side_effect=fit):
             out = self.dir / "out.png"
             self.assertEqual(hochskalieren.upscale("photo", self.dir / "in.png", out, 2, threading.Event()), (800, 600))
         self.assertEqual(fitted, [(800, 600)])

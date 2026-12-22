@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import plattform
+from fehler import ToolError
 from i18n import tr
 
 DIR = plattform.DATA_DIR / "checkpoints"  # erst beim Aufruf gelesen – Tests biegen ihn um
@@ -17,10 +18,6 @@ KEEP = 30                       # so viele Checkpoints bleiben, ältere werden g
 MAX_SIZE = 50 * 1024 * 1024  # größere Dateien bzw. Ordner werden nicht gesichert
 _lock = threading.Lock()
 _restoring: set[int] = set()    # wird gerade wiederhergestellt – nicht als alt löschen
-
-
-class CheckpointError(Exception):
-    """Fehler, den das Modell als verständlichen Satz bekommt (wie agent.ToolError)."""
 
 
 def _too_big(p: Path) -> bool:
@@ -51,7 +48,7 @@ def load(nr: int, base: Path | None = None) -> dict:
     try:
         return json.loads((base / str(int(nr)) / "stand.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        raise CheckpointError(f"Einen Checkpoint [{nr}] gibt es nicht – siehe checkpoints_liste.") from None
+        raise ToolError(f"Einen Checkpoint [{nr}] gibt es nicht – siehe checkpoints_liste.") from None
 
 
 def recent(count: int = 10, base: Path | None = None) -> list[dict]:
@@ -61,7 +58,7 @@ def recent(count: int = 10, base: Path | None = None) -> list[dict]:
     for nr in reversed(numbers(base)):
         try:
             data = load(nr, base)
-        except CheckpointError:
+        except ToolError:
             continue
         if data.get("eintraege"):
             found.append(data)
@@ -145,7 +142,7 @@ class Checkpoint:
                     shutil.copy2(path, self.folder / entry["kopie"])
                     entry["vorher"] = "datei"
         except OSError as e:
-            raise CheckpointError(f"Konnte den alten Stand von {path} nicht sichern ({e}) – nichts geändert.") from None
+            raise ToolError(f"Konnte den alten Stand von {path} nicht sichern ({e}) – nichts geändert.") from None
         self._add(entry)
 
     def save_move(self, src: Path, dst: Path):
@@ -156,10 +153,8 @@ class Checkpoint:
 
     def _add(self, entry: dict):
         self.entries.append(entry)
-        tmp = self.folder / "stand.tmp"
-        tmp.write_text(json.dumps({"nr": self.nr, "zeit": self.time, "eintraege": self.entries}, indent=1,
-                                  ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self.folder / "stand.json")
+        plattform.write_file(self.folder / "stand.json", json.dumps(
+            {"nr": self.nr, "zeit": self.time, "eintraege": self.entries}, indent=1, ensure_ascii=False))
 
 
 def restore(nr: int, recycle, before: "Checkpoint | None" = None, base: Path | None = None) -> list[str]:

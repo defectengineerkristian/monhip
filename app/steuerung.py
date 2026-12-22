@@ -1,19 +1,18 @@
-"""Programmfenster bedienen (fenster_liste/fenster_bedienen): Fenster auflisten, nach vorn holen, Tasten, Text,
-Klicks und Mausrad per SendInput schicken, Bild des Fensters aufnehmen – nur Windows, im Werkzeug-Thread.
-Gesperrt: Monhip, Konsolen, Explorer, Einstellungen, Task-Manager, Registry, Anmeldefenster, Windows-Taste und
-Alt+Tab. Vor jeder Aktion muss das Programm vorn sein."""
+"""Programmfenster bedienen (fenster_liste/fenster_bedienen) – nur Windows, im Werkzeug-Thread. Gesperrt: Monhip,
+Konsolen, Explorer, Einstellungen, Task-Manager, Registry, Anmeldefenster, Windows-Taste und Alt+Tab. Vor jeder Aktion
+muss das Programm vorn sein."""
 
 import ctypes
 import os
 import time
-import zlib
 from ctypes import wintypes as wt
-from datetime import datetime
 from pathlib import Path
 
-from images import TEMP_DIR
+import gdiplus
+import images
+from fehler import ToolError
 
-MAX_SIDE = 1280         # Bild höchstens so breit/hoch (verkleinert)
+MAX_SIDE = 1280
 SCALE = 1000  # Koordinaten relativ zum Fensterbild, 0 bis SCALE
 MAX_ACTIONS = 40        # je Aufruf
 MAX_WAIT_MS = 30_000    # alle „warten“ und „halten“ eines Aufrufs zusammen
@@ -46,7 +45,6 @@ NAMES = {"strg": "ctrl", "control": "ctrl", "umschalt": "shift", "windows": "win
 EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B}  # Pfeile, Pos1/Ende, Bild, Einfg/Entf
 
 user32 = ctypes.WinDLL("user32", use_last_error=True) if os.name == "nt" else None
-gdi32 = ctypes.WinDLL("gdi32") if os.name == "nt" else None
 kernel32 = ctypes.WinDLL("kernel32") if os.name == "nt" else None
 if os.name == "nt":  # Typen festlegen – sonst schneidet ctypes 64-Bit-Handles auf int ab
     H, P = wt.HANDLE, ctypes.c_void_p
@@ -64,26 +62,10 @@ if os.name == "nt":  # Typen festlegen – sonst schneidet ctypes 64-Bit-Handles
             (user32.SetCursorPos, [ctypes.c_int, ctypes.c_int], wt.BOOL),
             (user32.MapVirtualKeyW, [wt.UINT, wt.UINT], wt.UINT),
             (user32.SendInput, [wt.UINT, P, ctypes.c_int], wt.UINT),
-            (user32.GetDC, [wt.HWND], H), (user32.ReleaseDC, [wt.HWND, H], ctypes.c_int),
-            (gdi32.CreateCompatibleDC, [H], H), (gdi32.CreateCompatibleBitmap, [H, ctypes.c_int, ctypes.c_int], H),
-            (gdi32.SelectObject, [H, H], H), (gdi32.DeleteObject, [H], wt.BOOL), (gdi32.DeleteDC, [H], wt.BOOL),
-            (gdi32.SetStretchBltMode, [H, ctypes.c_int], ctypes.c_int),
-            (gdi32.SetBrushOrgEx, [H, ctypes.c_int, ctypes.c_int, P], wt.BOOL),
-            (gdi32.StretchBlt, [H] + [ctypes.c_int] * 4 + [H] + [ctypes.c_int] * 4 + [wt.DWORD], wt.BOOL),
-            (gdi32.GetDIBits, [H, H, wt.UINT, wt.UINT, P, P, wt.UINT], ctypes.c_int),
             (kernel32.OpenProcess, [wt.DWORD, wt.BOOL, wt.DWORD], H), (kernel32.CloseHandle, [H], wt.BOOL),
             (kernel32.QueryFullProcessImageNameW, [H, wt.DWORD, wt.LPWSTR, P], wt.BOOL),
             (kernel32.GetCurrentThreadId, [], wt.DWORD)):
         fn.argtypes, fn.restype = args, res
-    try:
-        user32.SetThreadDpiAwarenessContext.argtypes = [P]
-        user32.SetThreadDpiAwarenessContext.restype = P
-    except AttributeError:  # vor Windows 10 1607
-        pass
-
-
-class ControlError(Exception):
-    """Fehler beim Bedienen – das Modell bekommt den Text (wie ToolError)."""
 
 
 # ---------------------------------------------------------------- Fenster finden
@@ -114,7 +96,7 @@ def _info(hwnd: int) -> dict:
 
 
 def _cloaked(hwnd: int) -> bool:
-    """Unsichtbare „Geister“-Fenster von Apps (DWM verhüllt sie) überspringen."""
+    """Unsichtbare „Geister“-Fenster von Apps (DWM verhüllt sie)."""
     val = ctypes.c_int(0)
     try:
         ctypes.windll.dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 14, ctypes.byref(val), ctypes.sizeof(val))
@@ -156,16 +138,16 @@ def find(spec) -> dict:
     """Fenster zu einer id aus fenster_liste, einem Teil des Titels oder dem Programmnamen."""
     text = str(spec or "").strip().strip("„“\"'")
     if not text:
-        raise ControlError("Kein Fenster angegeben – erst fenster_liste aufrufen.")
+        raise ToolError("Kein Fenster angegeben – erst fenster_liste aufrufen.")
     if text.lower().startswith("id"):
         text = text[2:].strip(" :")
     if text.isdigit():
         hwnd = int(text)
         if not user32.IsWindow(hwnd):
-            raise ControlError(f"Fenster id {hwnd} gibt es nicht mehr – fenster_liste neu aufrufen.")
+            raise ToolError(f"Fenster id {hwnd} gibt es nicht mehr – fenster_liste neu aufrufen.")
         info = _info(hwnd)
         if info["pid"] == os.getpid():
-            raise ControlError("Monhip selbst kann nicht bedient werden.")
+            raise ToolError("Monhip selbst kann nicht bedient werden.")
         return info
     wins = windows()
     low = text.lower()
@@ -176,20 +158,20 @@ def find(spec) -> dict:
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
-            raise ControlError(f"„{text}“ passt auf mehrere Fenster – bitte die id angeben:\n"
-                               + "\n".join("- " + describe(w) for w in hits[:10]))
-    raise ControlError(f"Kein Fenster „{text}“ gefunden. Offene Fenster:\n"
-                       + ("\n".join("- " + describe(w) for w in wins[:25]) or "(keine)"))
+            raise ToolError(f"„{text}“ passt auf mehrere Fenster – bitte die id angeben:\n"
+                            + "\n".join("- " + describe(w) for w in hits[:10]))
+    raise ToolError(f"Kein Fenster „{text}“ gefunden. Offene Fenster:\n"
+                    + ("\n".join("- " + describe(w) for w in wins[:25]) or "(keine)"))
 
 
 def check_allowed(win: dict):
     exe, title = win["exe"].lower(), win["title"].lower()
     if win["pid"] == os.getpid():
-        raise ControlError("Monhip selbst kann nicht bedient werden.")
+        raise ToolError("Monhip selbst kann nicht bedient werden.")
     if exe in BLOCKED_EXE or (exe == "applicationframehost.exe" and any(t in title for t in BLOCKED_TITLES)):
-        raise ControlError(f"„{win['title']}“ ({win['exe']}) darf nicht bedient werden – Konsolen, Explorer, "
-                           "Einstellungen, Task-Manager und Anmeldefenster sind gesperrt (Befehle gehen nur über "
-                           "run_command mit Rückfrage).")
+        raise ToolError(f"„{win['title']}“ ({win['exe']}) darf nicht bedient werden – Konsolen, Explorer, "
+                        "Einstellungen, Task-Manager und Anmeldefenster sind gesperrt (Befehle gehen nur über "
+                        "run_command mit Rückfrage).")
 
 
 # ---------------------------------------------------------------- Aktionen prüfen
@@ -199,15 +181,15 @@ def _combo(spec) -> list[str]:
     if str(spec).strip().endswith("++"):  # „ctrl++“ = Strg und Plus
         keys.append("+")
     if not keys:
-        raise ControlError("Leere Taste.")
+        raise ToolError("Leere Taste.")
     for k in keys:
         if k not in VK:
-            raise ControlError(f"Unbekannte Taste „{k}“ – erlaubt: enter, esc, tab, space, backspace, delete, "
-                               "up/down/left/right, home, end, pageup, pagedown, f1–f24, Buchstaben, Ziffern, mit + "
-                               "kombiniert (ctrl, shift, alt). Für Text „text“ verwenden.")
+            raise ToolError(f"Unbekannte Taste „{k}“ – erlaubt: enter, esc, tab, space, backspace, delete, "
+                            "up/down/left/right, home, end, pageup, pagedown, f1–f24, Buchstaben, Ziffern, mit + "
+                            "kombiniert (ctrl, shift, alt). Für Text „text“ verwenden.")
     s = frozenset(keys)
     if "win" in s or any(b <= s for b in BLOCKED_COMBOS):
-        raise ControlError(f"„{spec}“ ist gesperrt (Windows-Taste, Fensterwechsel, Task-Manager).")
+        raise ToolError(f"„{spec}“ ist gesperrt (Windows-Taste, Fensterwechsel, Task-Manager).")
     return keys
 
 
@@ -216,7 +198,7 @@ def _point(v) -> tuple[float, float]:
         x, y = v
         return float(x), float(y)
     except (TypeError, ValueError):
-        raise ControlError(f"Koordinaten als [x, y] angeben, nicht {v!r}.") from None
+        raise ToolError(f"Koordinaten als [x, y] angeben, nicht {v!r}.") from None
 
 
 def parse(actions) -> list[tuple]:
@@ -224,17 +206,17 @@ def parse(actions) -> list[tuple]:
     if actions in (None, ""):
         return []
     if not isinstance(actions, list):
-        raise ControlError("aktionen muss eine Liste von Objekten sein, z. B. [{\"taste\": \"enter\"}].")
+        raise ToolError("aktionen muss eine Liste von Objekten sein, z. B. [{\"taste\": \"enter\"}].")
     if len(actions) > MAX_ACTIONS:
-        raise ControlError(f"Höchstens {MAX_ACTIONS} Aktionen je Aufruf – in kleineren Schritten arbeiten.")
+        raise ToolError(f"Höchstens {MAX_ACTIONS} Aktionen je Aufruf – in kleineren Schritten arbeiten.")
     out, waited = [], 0
     for i, a in enumerate(actions, 1):
         if not isinstance(a, dict):
-            raise ControlError(f"Aktion {i} ist kein Objekt: {a!r}")
+            raise ToolError(f"Aktion {i} ist kein Objekt: {a!r}")
         if "text" in a:
             t = str(a["text"])
             if len(t) > MAX_TEXT:
-                raise ControlError(f"Aktion {i}: Text zu lang (höchstens {MAX_TEXT} Zeichen).")
+                raise ToolError(f"Aktion {i}: Text zu lang (höchstens {MAX_TEXT} Zeichen).")
             out.append(("text", t))
         elif "taste" in a:
             out.append(("taste", _combo(a["taste"])))
@@ -257,14 +239,13 @@ def parse(actions) -> list[tuple]:
             waited += ms
             out.append(("warten", ms))
         else:
-            raise ControlError(f"Aktion {i} unbekannt: {a!r} – erlaubt sind text, taste, halten, klick, scrollen, warten.")
+            raise ToolError(f"Aktion {i} unbekannt: {a!r} – erlaubt sind text, taste, halten, klick, scrollen, warten.")
         if waited > MAX_WAIT_MS:
-            raise ControlError(f"Zu viel Warten/Halten in einem Aufruf (höchstens {MAX_WAIT_MS // 1000} s).")
+            raise ToolError(f"Zu viel Warten/Halten in einem Aufruf (höchstens {MAX_WAIT_MS // 1000} s).")
     return out
 
 
 def summary(steps: list[tuple], limit: int = 12) -> str:
-    """Lesbare Liste für die Rückfrage."""
     lines = []
     for s in steps[:limit]:
         kind = s[0]
@@ -314,7 +295,7 @@ class _INPUT(ctypes.Structure):
 def _send(*inputs: _INPUT):
     arr = (_INPUT * len(inputs))(*inputs)
     if user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT)) != len(inputs):
-        raise ControlError("Windows hat die Eingabe abgelehnt (z. B. weil ein Fenster mit Adminrechten vorn ist).")
+        raise ToolError("Windows hat die Eingabe abgelehnt (z. B. weil ein Fenster mit Adminrechten vorn ist).")
 
 
 def _key_input(vk: int, up: bool) -> _INPUT:
@@ -363,26 +344,11 @@ def _sleep(seconds: float, stop=None):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if stop is not None and stop.is_set():
-            raise ControlError("Vom Nutzer gestoppt.")
+            raise ToolError("Vom Nutzer gestoppt.")
         time.sleep(min(0.02, max(0.0, end - time.monotonic())))
 
 
 # ---------------------------------------------------------------- Ablauf
-
-class _DpiAware:
-    """Für diesen Thread echte Bildschirmpixel (sonst rechnet Windows bei Skalierung alle Koordinaten um)."""
-
-    def __enter__(self):
-        try:
-            self.old = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
-        except (AttributeError, OSError):
-            self.old = None
-        return self
-
-    def __exit__(self, *exc):
-        if self.old:
-            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(self.old))
-
 
 def _foreground_pid() -> int:
     pid = wt.DWORD()
@@ -395,7 +361,7 @@ def activate(win: dict):
     vorderen Programm erlaubt."""
     hwnd = win["hwnd"]
     if not user32.IsWindow(hwnd):
-        raise ControlError("Das Fenster gibt es nicht mehr – fenster_liste neu aufrufen.")
+        raise ToolError("Das Fenster gibt es nicht mehr – fenster_liste neu aufrufen.")
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     if _foreground_pid() == win["pid"]:
@@ -415,11 +381,11 @@ def activate(win: dict):
             time.sleep(0.15)  # Fenster zeichnet sich nach dem Wechsel noch neu
             return
         time.sleep(0.02)
-    raise ControlError("Das Fenster ließ sich nicht nach vorn holen – der Nutzer kann es selbst anklicken.")
+    raise ToolError("Das Fenster ließ sich nicht nach vorn holen – der Nutzer kann es selbst anklicken.")
 
 
 def client_rect(win: dict) -> tuple[int, int, int, int]:
-    """Innenbereich des Fensters in Bildschirmpixeln: (links, oben, Breite, Höhe)."""
+    """In Bildschirmpixeln: (links, oben, Breite, Höhe)."""
     r = wt.RECT()
     user32.GetClientRect(win["hwnd"], ctypes.byref(r))
     p = wt.POINT(0, 0)
@@ -427,22 +393,17 @@ def client_rect(win: dict) -> tuple[int, int, int, int]:
     return p.x, p.y, r.right - r.left, r.bottom - r.top
 
 
-def _scale(w: int, h: int) -> float:
-    return min(1.0, MAX_SIDE / max(w, h, 1))
-
-
 def run(win: dict, steps: list[tuple], stop=None) -> int:
-    """Aktionen ausführen; vor jeder muss das Programm vorn sein."""
     done = 0
-    with _DpiAware():
+    with gdiplus.real_pixels():
         activate(win)
 
         def check():
             if stop is not None and stop.is_set():
-                raise ControlError(f"Vom Nutzer gestoppt (nach {done} Aktionen).")
+                raise ToolError(f"Vom Nutzer gestoppt (nach {done} Aktionen).")
             if _foreground_pid() != win["pid"]:
-                raise ControlError(f"Ein anderes Fenster ist nach vorn gekommen (vermutlich hat der Nutzer geklickt) "
-                                   f"– abgebrochen nach {done} von {len(steps)} Aktionen.")
+                raise ToolError(f"Ein anderes Fenster ist nach vorn gekommen (vermutlich hat der Nutzer geklickt) "
+                                f"– abgebrochen nach {done} von {len(steps)} Aktionen.")
 
         def to_screen(pt):
             """[x, y] von 0 bis 1000 relativ zum Fensterbild → Bildschirmpixel (Bildmodelle treffen relativ viel
@@ -450,8 +411,8 @@ def run(win: dict, steps: list[tuple], stop=None) -> int:
             left, top, w, h = client_rect(win)
             x, y = pt
             if not (0 <= x <= SCALE and 0 <= y <= SCALE):
-                raise ControlError(f"Punkt {x:.0f}, {y:.0f} liegt außerhalb des Fensters (x und y von 0 bis {SCALE}) – "
-                                   f"abgebrochen nach {done} Aktionen.")
+                raise ToolError(f"Punkt {x:.0f}, {y:.0f} liegt außerhalb des Fensters (x und y von 0 bis {SCALE}) – "
+                                f"abgebrochen nach {done} Aktionen.")
             return left + min(w - 1, round(x / SCALE * w)), top + min(h - 1, round(y / SCALE * h))
 
         for s in steps:
@@ -489,53 +450,14 @@ def run(win: dict, steps: list[tuple], stop=None) -> int:
 
 def capture(win: dict) -> tuple[Path, int, int]:
     """Bild des Innenbereichs, höchstens MAX_SIDE Pixel → (PNG, Breite, Höhe). Das Fenster muss vorn sein."""
-    with _DpiAware():
+    with gdiplus.real_pixels():
         activate(win)
         time.sleep(SETTLE)
-        left, top, w, h = client_rect(win)
-        if w <= 0 or h <= 0:
-            raise ControlError("Das Fenster hat keinen sichtbaren Inhalt (minimiert?).")
-        k = _scale(w, h)
-        bw, bh = max(1, round(w * k)), max(1, round(h * k))
-        screen = user32.GetDC(None)
-        mem = gdi32.CreateCompatibleDC(screen)
-        bmp = gdi32.CreateCompatibleBitmap(screen, bw, bh)
-        old = gdi32.SelectObject(mem, bmp)
-        raw = None
+        box = client_rect(win)
+        if min(box[2:]) <= 0:
+            raise ToolError("Das Fenster hat keinen sichtbaren Inhalt (minimiert?).")
+        path = images.stamped("Fenster %f")
         try:
-            gdi32.SetStretchBltMode(mem, 4)  # HALFTONE: sauber verkleinern
-            gdi32.SetBrushOrgEx(mem, 0, 0, None)
-            if not gdi32.StretchBlt(mem, 0, 0, bw, bh, screen, left, top, w, h, 0x00CC0020 | 0x40000000):
-                raise ControlError("Das Fensterbild konnte nicht aufgenommen werden.")  # SRCCOPY | CAPTUREBLT
-
-            class BMI(ctypes.Structure):
-                _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
-                            ("biBitCount", wt.WORD), ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
-                            ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG), ("biClrUsed", wt.DWORD),
-                            ("biClrImportant", wt.DWORD)]
-
-            info = BMI(ctypes.sizeof(BMI), bw, -bh, 1, 32, 0, 0, 0, 0, 0, 0)  # von oben nach unten, BGRA
-            raw = ctypes.create_string_buffer(bw * bh * 4)
-            gdi32.SelectObject(mem, old)  # GetDIBits will die Bitmap nicht ausgewählt
-            if not gdi32.GetDIBits(mem, bmp, 0, bh, raw, ctypes.byref(info), 0):
-                raise ControlError("Das Fensterbild konnte nicht gelesen werden.")
-        finally:
-            gdi32.SelectObject(mem, old)
-            gdi32.DeleteObject(bmp)
-            gdi32.DeleteDC(mem)
-            user32.ReleaseDC(None, screen)
-    bgra = raw.raw
-    rgb = bytearray(bw * bh * 3)
-    rgb[0::3], rgb[1::3], rgb[2::3] = bgra[2::4], bgra[1::4], bgra[0::4]
-    stride = bw * 3
-    rows = b"".join(b"\x00" + bytes(rgb[y * stride:(y + 1) * stride]) for y in range(bh))
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
-
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", bw.to_bytes(4, "big") + bh.to_bytes(4, "big") + b"\x08\x02\x00\x00\x00")
-           + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
-    TEMP_DIR.mkdir(parents=True, exist_ok=True)
-    path = TEMP_DIR / datetime.now().strftime("Fenster %Y-%m-%d %H-%M-%S-%f.png")
-    path.write_bytes(png)
-    return path, bw, bh
+            return path, *gdiplus.grab(path, box, MAX_SIDE)
+        except (OSError, ValueError) as e:
+            raise ToolError(f"Das Fensterbild konnte nicht aufgenommen werden: {e}") from None

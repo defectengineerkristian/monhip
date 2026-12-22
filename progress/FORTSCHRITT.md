@@ -15,6 +15,29 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.0.8
+- 22.12.2026: „Denken“ (Einstellungen → Modelle: aus, kurz, normal, unbegrenzt) begrenzt, wie lange das Modell
+  überlegt. „Jetzt antworten“ beendet es sofort – auch im Teamwork und mit einer Rechenstation.
+- 22.12.2026: Monhip liest lange Texte schneller ein und schreibt schon bekannten Text und Code schneller. Passende
+  Startoptionen wählt es beim Laden selbst; eigene Extra-Argumente gehen vor.
+- 22.12.2026: Das Modell liest Werkzeuge, Anweisungen und Verlauf schon vor der nächsten Nachricht ein und merkt sich
+  den Anfang über einen Neustart hinweg – auch die erste Antwort beginnt fast sofort.
+- 22.12.2026: Zu lange Antworten enden mit einem Hinweis statt wortlos, und ein dabei abgeschnittener Werkzeugaufruf
+  macht den Chat nicht mehr unbrauchbar. Neue Installationen erlauben längere Antworten.
+- 22.12.2026: Beim Herunterladen schlägt Monhip das Modell vor, das zum Arbeitsspeicher passt; neu dabei ist eine
+  kleinere Fassung von Qwen4.
+- 22.12.2026: Handyfotos kommen beim Modell und bei „Bild bearbeiten“ aufrecht an. Vorschauen, Einfügen und
+  Bildschirmfotos gehen schneller; mehr PDFs und UTF-16-Textdateien sind lesbar.
+- 22.12.2026: Räume und Rechenstationen bleiben im Heimnetz auffindbar, auch wenn ein anderer PC verschwindet. Die
+  Fernarbeit fasst lange Verläufe zusammen und beachtet „Denken“.
+- 22.12.2026: „Stopp“ wirkt auch beim Bearbeiten mehrerer Bilder, große Ordner im Experten-Modus halten das Fenster
+  nicht mehr an, und Rechenstände belegen höchstens ein Viertel des freien Platzes.
+- 22.12.2026: Englische Oberfläche: Zahlen und Rückfragen sind durchgehend englisch, und das Modell antwortet ohne
+  eigene Anweisung in der Sprache des Nutzers.
+- 22.12.2026: Code aufgeräumt: kürzere Kommentare, verständlichere Dateinamen, kurze README.
+- 21.12.2026: Auf AMD-Karten beugt Monhip falschen Farben und Mosaikmustern in Bildern vor. Hilft das nicht, gibt es
+  unter Einstellungen → Medien den „Rechenmodus für Bilder“ (kompatibel, aber langsamer).
+
 ## v0.0.8
 - 20.12.2026: Ohne eigene Wahl richtet sich das Design beim Start nach dem System (hell → „Day“, dunkel → „Night“).
   Was du unter Einstellungen → Darstellung wählst, gilt ab dann fest.

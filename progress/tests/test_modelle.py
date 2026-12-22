@@ -72,13 +72,20 @@ class Catalog(unittest.TestCase):
                           for i in (1, 2)] + ["modelle/Qwen4-35B-A3B-Uncensored/mmproj-Qwen4-35B-A3B-F16.gguf"])
         self.assertEqual(files[1][0], "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/"
                                       "Qwen4-35B-A3B-Uncensored-Q8_0-00002-of-00002.gguf")
-        folders = [e["folder"] for e in backend.CATALOG.values()]
-        self.assertEqual(len(folders), len(set(folders)))
+        self.assertNotIn("Qwen4-35B-A3B-Uncensored",
+                         [e["folder"] for e in backend.CATALOG.values() if "AtomicChat" not in e["repo"]])
         self.assertEqual(backend.model_name(files[0][1]), "Qwen4-35B-A3B-Uncensored-Q8_0")
+
+    def test_suggestion_fits_this_pc(self):
+        gb = 2 ** 30
+        self.assertEqual(backend.suggested(int(63.9 * gb)), "qwen4-35b-a3b")
+        for ram in (16 * gb, 32 * gb, 48 * gb):
+            self.assertEqual(backend.suggested(ram), "qwen4-35b-a3b-q4")
+        self.assertEqual(backend.suggested(0), "qwen4-35b-a3b")
 
     @unittest.skipUnless(INSTALLER_SRC.is_dir(), "Quellen der Installer nur auf dem Entwicklungsrechner")
     def test_same_as_windows_installer(self):
-        """Der Installer (Model.cs) und Monhip (backend.CATALOG) bieten dieselben Modelle mit denselben Dateien an."""
+        """Was der Installer (Model.cs) anbietet, lädt Monhip (backend.CATALOG) mit denselben Dateien."""
         cs = (INSTALLER_SRC / "Model.cs").read_text(encoding="utf-8")
         installer = {}
         for block in re.findall(r"new Model\s*\{(.*?)\n\t\t\t\}", cs, re.S):
@@ -87,7 +94,8 @@ class Catalog(unittest.TestCase):
             files = re.findall(r'"([^"]+\.gguf)"', re.search(r"Files = new string\[\d+\](.*?)\}", block, re.S).group(1))
             need = float(re.search(r"NeedGb = ([\d.]+)", block).group(1))
             installer[repo] = (folder, tuple(files), need)
-        monhip = {e["repo"]: (e["folder"], tuple(e["files"]), float(e["need_gb"])) for e in backend.CATALOG.values()}
+        monhip = {e["repo"]: (e["folder"], tuple(e["files"]), float(e["need_gb"]))
+                  for e in backend.CATALOG.values() if "Q8_0" in e["name"]}
         self.assertEqual(len(installer), 2)  # Qwen4-35B-A3B und die Fassung ohne Ablehnungen (AtomicChat)
         self.assertEqual(installer, monhip)
 
@@ -181,7 +189,7 @@ class FetchFiles(unittest.TestCase):
         with mock.patch.object(downloads.shutil, "disk_usage", return_value=mock.Mock(free=1000)):
             with self.assertRaises(RuntimeError) as cm:
                 downloads.fetch_files(self.files, lambda d, n: None, threading.Event())
-        self.assertIn("1.0", str(cm.exception))
+        self.assertIn("1,0 GB", str(cm.exception))
         self.assertFalse(any(self.dest.iterdir()))
 
 

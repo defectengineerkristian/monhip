@@ -1,9 +1,6 @@
-"""Sprachausgabe (lokal) mit Piper (MIT): Antworten vorlesen und Gesprächsmodus. Programm nach
-server/piper-b<build>-cpu/ (Prozessor, ~20-mal schneller als gesprochen), Stimmen aus rhasspy/piper-voices v1.0.0
-nach modelle/stimmen/ – neuere Stände laufen nur mit dem Python-Piper. Ablauf: Antwort → vorlesbare Sätze
-(SpeechStream) → piper schreibt je Zeile eine WAV → Wiedergabe; Erzeugen und Abspielen laufen in zwei Threads."""
-
-from i18n import tr
+"""Sprachausgabe mit Piper: Antworten vorlesen und Gesprächsmodus. Programm nach server/piper-b<build>-cpu/, Stimmen aus
+rhasspy/piper-voices v1.0.0 nach modelle/stimmen/ (neuere laufen nur mit dem Python-Piper). Ablauf: Antwort → vorlesbare
+Sätze (SpeechStream) → piper schreibt je Zeile eine WAV → Wiedergabe; Erzeugen und Abspielen laufen in zwei Threads."""
 
 import collections
 import os
@@ -21,13 +18,13 @@ import downloads
 import engines
 import llamacpp
 import plattform
-from backend import _end_with_app, library_dirs
+from i18n import tr
 from images import TEMP_DIR
 from markdown_lite import classify, closes_fence, is_separator_row, plain, split_row
 
 try:
     import winsound
-except ImportError:  # Linux
+except ImportError:
     winsound = None
 
 PIPER_DIR = llamacpp.SERVER_DIR
@@ -69,7 +66,7 @@ VOICES = {
 }
 DEFAULT_VOICES = {"de": "de_DE-thorsten-medium", "en": "en_US-amy-medium"}  # je Sprache der Oberfläche
 SPEEDS = {"slow": 1.2, "normal": 1.0, "fast": 0.85}  # --length_scale: größer = langsamer
-# Linux und macOS: Programme zum Abspielen (afplay ist in macOS eingebaut)
+# Programme zum Abspielen
 PLAYERS = (("pw-play", ()), ("paplay", ()), ("aplay", ("-q",)), ("afplay", ()))
 
 
@@ -83,7 +80,6 @@ def speed_value(name: str | None) -> float:
 
 
 def speed_labels() -> dict[str, str]:
-    """Tempo für die Einstellungen: Schlüssel → Beschriftung."""
     return {"slow": tr('Langsam'), "normal": tr('Normal'), "fast": tr('Schnell')}
 
 
@@ -137,8 +133,8 @@ def asset_name(windows: bool | None = None, machine: str | None = None, mac: boo
 
 
 def plan(key: str) -> dict:
-    """Was fehlt (Netzwerk, im Thread): program, weights (fehlende Stimmdateien), size."""
-    program, target, tag = [], None, ""
+    """Was fehlt (Netzwerk, im Thread)."""
+    p = {"tag": "", "target": None, "program": [], "voice": key}
     if not find_piper():
         name = asset_name()
         if not name:
@@ -146,19 +142,15 @@ def plan(key: str) -> dict:
         rel = downloads.get_json(RELEASE_URL)
         asset = next((a for a in rel.get("assets", []) if a.get("name") == name), None)
         if not asset:
-            raise RuntimeError(tr('Auf GitHub wurde keine passende Piper-Version gefunden.'))
-        tag = rel.get("tag_name", "")
-        build = re.sub(r"\D", "", tag)
-        target = PIPER_DIR / f"piper-b{build}-cpu"
-        program = [(asset["name"], asset["browser_download_url"], asset["size"], downloads.asset_sha256(asset))]
-    weights = [(dest.name, url, downloads.head_size(url), dest, sha) for dest, url, sha in voice_files(key)
-               if not dest.is_file()]
-    return {"tag": tag, "target": target, "program": program, "weights": weights, "voice": key,
-            "size": sum(x[2] for x in program) + sum(x[2] for x in weights)}
+            raise RuntimeError(tr('Auf GitHub wurde keine passende Version von {0} gefunden.', "Piper"))
+        build = re.sub(r"\D", "", rel["tag_name"])
+        p.update(tag=rel["tag_name"], target=PIPER_DIR / f"piper-b{build}-cpu", program=[downloads.asset_file(asset)])
+    p["weights"] = engines.weights(voice_files(key))
+    p["size"] = engines.total_size(p)
+    return p
 
 
 def install(p: dict, progress, cancel):
-    """Lädt, was plan() aufzählt: Programm nach server/piper-b<build>-cpu/, dann die Stimme (über .part)."""
     engines.install(p, PIPER_DIR, EXE, _FOLDER_RE, progress, cancel)
 
 
@@ -312,12 +304,6 @@ class SpeechStream:
         return out, offset + end
 
 
-def speakable(markdown: str, language: str = "de") -> list[str]:
-    """Ganzer Text → Sätze zum Vorlesen."""
-    s = SpeechStream(language)
-    return s.feed(markdown) + s.flush()
-
-
 # ---------------------------------------------------------------- piper und Wiedergabe
 
 def _arg_path(p: Path) -> str:
@@ -345,11 +331,8 @@ class _Piper:
         self.tail: collections.deque = collections.deque(maxlen=6)
         args = [str(exe), "--model", _arg_path(VOICE_DIR / f"{voice}.onnx"), "--output_dir", _arg_path(folder),
                 "--length_scale", f"{speed:g}", "--sentence_silence", "0.25"]
-        env = os.environ.copy()
-        plattform.add_library_dirs(env, library_dirs(exe.parent))  # .so/.dylib neben dem Programm
-        self.proc = plattform.popen(args, bound=True, cwd=str(exe.parent), env=env, stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        _end_with_app(self.proc)
+        self.proc = plattform.popen(args, bound=True, cwd=str(exe.parent), env=plattform.program_env(exe),
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         threading.Thread(target=self._pump_errors, daemon=True).start()
 
     def _pump_errors(self):
@@ -392,7 +375,6 @@ class _Piper:
 
 
 def find_player() -> tuple[str, tuple] | None:
-    """Linux: Programm zum Abspielen von WAV-Dateien."""
     for name, args in PLAYERS:
         exe = plattform.which(name)
         if exe:

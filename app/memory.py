@@ -22,9 +22,7 @@ def load() -> list[dict]:
 
 
 def _save(notes: list[dict]):
-    tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(notes, indent=1, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(FILE)
+    plattform.write_file(FILE, json.dumps(notes, indent=1, ensure_ascii=False))
 
 
 def add(text: str) -> dict:

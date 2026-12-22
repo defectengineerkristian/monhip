@@ -1,13 +1,13 @@
 """Tests für app/gitwork.py ohne echtes git und ohne Netz: python -m unittest discover -s progress/tests -p test_gitwork.py"""
-import importlib.util
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-spec = importlib.util.spec_from_file_location("gitwork", Path(__file__).resolve().parents[2] / "app" / "gitwork.py")
-g = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(g)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+import gitwork as g  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 def git_result(code=0, out=b"", err=b""):
@@ -63,16 +63,16 @@ class Git(unittest.TestCase):
         with mock.patch.object(g, "run", fake_run):
             assert g.token() == "gho_abc"
         assert seen["args"] == ("credential", "fill") and "host=github.com" in seen["stdin"]
-        with mock.patch.object(g, "run", git_result()), self.assertRaises(g.GitError) as cm:
+        with mock.patch.object(g, "run", git_result()), self.assertRaises(ToolError) as cm:
             g.token()  # ohne Anmeldung
         assert "Browser" in str(cm.exception)
 
     def test_git_errors_carry_the_message(self):
         with mock.patch.object(g, "run", git_result(1, err=b"fatal: not a git repository\r\n")):
-            with self.assertRaises(g.GitError) as cm:
+            with self.assertRaises(ToolError) as cm:
                 g.out(".", "status")
             assert str(cm.exception) == "fatal: not a git repository"
-            with self.assertRaises(g.GitError) as cm:
+            with self.assertRaises(ToolError) as cm:
                 g.toplevel("/x")
             assert "kein Git-Repository" in str(cm.exception)
 

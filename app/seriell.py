@@ -8,7 +8,9 @@ import stat
 import time
 from pathlib import Path
 
+import geraete
 import plattform
+from fehler import ToolError
 
 MAX_READ_MS = 30_000
 MAX_WAIT_MS = 10_000
@@ -19,28 +21,24 @@ POSIX_PORT = re.compile(r"^/dev/(tty(USB|ACM|AMA|S|THS|XRUSB|SiLabs)\d+|tty\.[\w
                         r"serial/by-(id|path)/[\w.:+@-]+)$")
 
 
-class SerialError(Exception):
-    pass
-
-
 def normalize(port: str) -> tuple[str, str]:
     """Eingabe der KI → (Anzeigename, Pfad zum Öffnen). Nur echte serielle Anschlüsse, keine anderen Geräte."""
     port = str(port or "").strip()
     if plattform.WINDOWS:
         m = re.fullmatch(r"(?:\\\\\.\\)?(COM\d{1,3})", port, re.I)
         if not m:
-            raise SerialError(f"„{port}“ ist kein serieller Anschluss – erwartet wird z. B. COM3 (siehe geraete_ansehen).")
+            raise ToolError(f"„{port}“ ist kein serieller Anschluss – erwartet wird z. B. COM3 (siehe geraete_ansehen).")
         name = m.group(1).upper()
         return name, "\\\\.\\" + name
     if not POSIX_PORT.match(port):
-        raise SerialError(f"„{port}“ ist kein serieller Anschluss – erwartet wird z. B. /dev/ttyUSB0 oder "
-                          "/dev/ttyACM0 (siehe geraete_ansehen).")
+        raise ToolError(f"„{port}“ ist kein serieller Anschluss – erwartet wird z. B. /dev/ttyUSB0 oder "
+                        "/dev/ttyACM0 (siehe geraete_ansehen).")
     try:
         if not stat.S_ISCHR(os.stat(port).st_mode):
-            raise SerialError(f"{port} ist kein Geräteanschluss.")
+            raise ToolError(f"{port} ist kein Geräteanschluss.")
     except FileNotFoundError:
-        raise SerialError(f"{port} gibt es nicht – ist das Gerät angeschlossen? geraete_ansehen zeigt die "
-                          "Anschlüsse.") from None
+        raise ToolError(f"{port} gibt es nicht – ist das Gerät angeschlossen? geraete_ansehen zeigt die "
+                        "Anschlüsse.") from None
     return port, port
 
 
@@ -100,23 +98,23 @@ class Port:
             err = ctypes.get_last_error()
             name = self.path.rsplit("\\", 1)[-1]
             if err == 2:
-                raise SerialError(f"{name} gibt es nicht – ist das Gerät angeschlossen? geraete_ansehen zeigt die "
-                                  "Anschlüsse.")
+                raise ToolError(f"{name} gibt es nicht – ist das Gerät angeschlossen? geraete_ansehen zeigt die "
+                                "Anschlüsse.")
             if err == 5:
-                raise SerialError(f"{name} ist belegt – ein anderes Programm (z. B. der serielle Monitor der "
-                                  "Arduino-IDE) hat ihn offen.")
-            raise SerialError(f"{name} lässt sich nicht öffnen (Windows-Fehler {err}).")
+                raise ToolError(f"{name} ist belegt – ein anderes Programm (z. B. der serielle Monitor der "
+                                "Arduino-IDE) hat ihn offen.")
+            raise ToolError(f"{name} lässt sich nicht öffnen (Windows-Fehler {err}).")
         self.h = h
         try:
             dcb = DCB()
             dcb.DCBlength = ctypes.sizeof(DCB)
             if not _k32.GetCommState(h, ctypes.byref(dcb)):
-                raise SerialError(f"Der Anschluss antwortet nicht (Windows-Fehler {ctypes.get_last_error()}).")
+                raise ToolError(f"Der Anschluss antwortet nicht (Windows-Fehler {ctypes.get_last_error()}).")
             dcb.BaudRate, dcb.ByteSize, dcb.Parity, dcb.StopBits = self.baud, 8, 0, 0
             dcb.fBinary, dcb.fParity, dcb.fOutxCtsFlow, dcb.fOutxDsrFlow = 1, 0, 0, 0
             dcb.fDtrControl, dcb.fRtsControl, dcb.fOutX, dcb.fInX, dcb.fAbortOnError = 1, 1, 0, 0, 0
             if not _k32.SetCommState(h, ctypes.byref(dcb)):
-                raise SerialError(f"{self.baud} Baud gehen an diesem Anschluss nicht.")
+                raise ToolError(f"{self.baud} Baud gehen an diesem Anschluss nicht.")
             t = COMMTIMEOUTS(0xFFFFFFFF, 0, 0, 0, 2000)  # lesen kehrt sofort zurück, schreiben höchstens 2 s
             _k32.SetCommTimeouts(h, ctypes.byref(t))
             _k32.PurgeComm(h, 0x0008)  # alte Eingabe verwerfen (PURGE_RXCLEAR)
@@ -131,10 +129,9 @@ class Port:
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         except PermissionError:
-            from geraete import _group_hint
-            raise SerialError(f"Kein Zugriff auf {self.path}" + (_group_hint(Path(self.path)) or ".")) from None
+            raise ToolError(f"Kein Zugriff auf {self.path}" + (geraete.group_hint(Path(self.path)) or ".")) from None
         except OSError as e:
-            raise SerialError(f"{self.path} lässt sich nicht öffnen: {e.strerror}") from None
+            raise ToolError(f"{self.path} lässt sich nicht öffnen: {e.strerror}") from None
         self.fd = fd
         try:
             a = termios.tcgetattr(fd)
@@ -162,27 +159,27 @@ class Port:
         if plattform.WINDOWS:
             buf, n = ctypes.create_string_buffer(4096), wt.DWORD()
             if not _k32.ReadFile(self.h, buf, 4096, ctypes.byref(n), None):
-                raise SerialError(f"Lesen fehlgeschlagen (Windows-Fehler {ctypes.get_last_error()}) – Gerät getrennt?")
+                raise ToolError(f"Lesen fehlgeschlagen (Windows-Fehler {ctypes.get_last_error()}) – Gerät getrennt?")
             return buf.raw[:n.value]
         try:
             return os.read(self.fd, 4096)
         except BlockingIOError:
             return b""
         except OSError as e:
-            raise SerialError(f"Lesen fehlgeschlagen: {e.strerror} – Gerät getrennt?") from None
+            raise ToolError(f"Lesen fehlgeschlagen: {e.strerror} – Gerät getrennt?") from None
 
     def write(self, data: bytes):
         if plattform.WINDOWS:
             n = wt.DWORD()
             if not _k32.WriteFile(self.h, data, len(data), ctypes.byref(n), None) or n.value != len(data):
-                raise SerialError("Senden fehlgeschlagen – das Gerät nimmt nichts an.")
+                raise ToolError("Senden fehlgeschlagen – das Gerät nimmt nichts an.")
             return
         import select
         view, deadline = memoryview(data), time.monotonic() + 2
         while view:
             if not select.select([], [self.fd], [], 0.1)[1]:
                 if time.monotonic() > deadline:
-                    raise SerialError("Senden fehlgeschlagen – das Gerät nimmt nichts an.")
+                    raise ToolError("Senden fehlgeschlagen – das Gerät nimmt nichts an.")
                 continue
             view = view[os.write(self.fd, view):]
 
@@ -230,7 +227,7 @@ def talk(port: str, baud: int = 9600, send: str | None = None, newline: str = "L
     name, path = normalize(port)
     baud = int(baud or 9600)
     if not 50 <= baud <= 4_000_000:
-        raise SerialError(f"{baud} Baud ist keine gültige Baudrate (üblich: 9600 oder 115200).")
+        raise ToolError(f"{baud} Baud ist keine gültige Baudrate (üblich: 9600 oder 115200).")
     read_ms = max(0, min(int(read_ms if read_ms is not None else 2000), MAX_READ_MS))
     wait_ms = max(0, min(int(wait_ms if wait_ms is not None else (1500 if send else 0)), MAX_WAIT_MS))
     if newline not in NEWLINES:

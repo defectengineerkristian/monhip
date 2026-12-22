@@ -1,9 +1,7 @@
-"""Einstellungsfenster (Modelle, Werkzeuge, Gedächtnis, Medien, Darstellung, Sprache, Erweitert) samt Updates,
-Oberflächensprache, Design und „Suchen über“ (direkt oder über Tor). Teil von monhip.App (EinstellungenMixin)."""
-
-from i18n import LANGUAGES as UI_LANGUAGES, tr, tr_in
+"""Einstellungsfenster samt Updates, Oberflächensprache, Design und „Suchen über“ (direkt oder über Tor)."""
 
 import json
+import shlex
 import sys
 import threading
 import tkinter as tk
@@ -16,6 +14,7 @@ import dialogs
 import hoerbuch
 import icons
 import images
+import konfig
 import memory
 import plattform
 import reminders
@@ -23,15 +22,15 @@ import sprachausgabe
 import spracherkennung as speech
 import tor
 import web
-import konfig
-from konfig import same_path
+from i18n import LANGUAGES as UI_LANGUAGES, tr, tr_in
+from konfig import DEFAULTS, same_path
 from modelle import custom_server_label
-from agent import TOOL_GROUPS
 from themes import FAMILY, label_to_key, THEMES
+from werkzeugtexte import TOOL_GROUPS
 from widgets import scrolled
 
 
-SETTINGS_PAD = 12  # Rand um die Reiter im Einstellungsfenster (Pixel)
+SETTINGS_PAD = 12  # Rand um die Reiter
 
 
 def route_labels() -> dict[str, str]:
@@ -39,9 +38,13 @@ def route_labels() -> dict[str, str]:
     return {"direct": tr('DuckDuckGo (direkt)'), "tor": tr('DuckDuckGo über Tor (anonym)')}
 
 
+def think_labels() -> dict[str, str]:
+    """Einstellung „Denken“ (think_limit)."""
+    return {"off": tr('aus'), "short": tr('kurz'), "normal": tr('normal'), "none": tr('unbegrenzt')}
+
+
 class EinstellungenMixin:
-    """Teil von monhip.App – self ist die App. Die Variablen der Einstellungen (self.agent_var …) legt
-    _build_settings an; der Rest der App liest sie dort."""
+    """Teil von monhip.App – self ist die App, die die Variablen (self.agent_var …) auch anderswo liest."""
 
     def _build_settings(self):
         win = tk.Toplevel(self.root)
@@ -56,7 +59,7 @@ class EinstellungenMixin:
         self.theme.register_window(win)
         self.settings_win = win
         self._settings_placed = False
-        self._tabrow: tuple[str, int] | None = None  # (Design, Breite der Reiterzeile) – _settings_width()
+        self._tabrow: tuple[str, int] | None = None  # (Design, Breite der Reiterzeile)
 
         outer = ttk.Frame(win, padding=SETTINGS_PAD)
         outer.pack(fill=tk.BOTH, expand=True)
@@ -65,7 +68,7 @@ class EinstellungenMixin:
         ttk.Button(bar, text=tr('Schließen'), command=self.close_settings).pack(side=tk.RIGHT)
         ttk.Label(bar, text=tr('Monhip v{0}  ·  Änderungen werden automatisch gespeichert.', self.version),
                   style="Muted.TLabel").pack(side=tk.LEFT)
-        nb = ttk.Notebook(outer, style="Settings.TNotebook")  # Reiter je nach Platzbedarf breiter: _settings_width()
+        nb = ttk.Notebook(outer, style="Settings.TNotebook")  # breitere Reiter: _settings_width
         nb.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.settings_nb = nb
         tabs = {}
@@ -75,9 +78,16 @@ class EinstellungenMixin:
             tabs[key] = ttk.Frame(nb, padding=14)
             nb.add(tabs[key], text=title)
         self.settings_tabs = tabs
+        self._models_tab(tabs["models"])
+        self._tools_tab(tabs["tools"])
+        self._memory_tab(tabs["memory"])
+        self.images.build_settings(tabs["images"])
+        self._look_tab(tabs["look"])
+        self._speech_tab(tabs["speech"])
+        self._log_tab(tabs["log"])
 
-        # ---- Modelle: Auswahl und Laden, darunter Backend, Parameter und System-Prompt
-        t = tabs["models"]
+    def _models_tab(self, t: ttk.Frame):
+        """Modell wählen und laden, darunter Backend, Parameter und System-Prompt."""
         t.columnconfigure(2, weight=1)
         ttk.Label(t, text=tr('Modell')).grid(row=0, column=0, sticky="w", padx=(0, 12))
         self.settings_model_var = tk.StringVar()
@@ -131,7 +141,6 @@ class EinstellungenMixin:
         ttk.Label(sf, textvariable=self.srv_status, style="Muted.TLabel", wraplength=round(400 * self.ui_scale)
                   ).pack(side=tk.LEFT, padx=(10, 0))
 
-        # Parameter je eine Zeile: Feld, daneben der Hinweis
         self.ctx_var = tk.StringVar(value=str(self.cfg["ctx"]))
         self.ngl_var = tk.StringVar(value=self.cfg["ngl"])
         self.extra_var = tk.StringVar(value=self.cfg["extra_args"])
@@ -140,13 +149,13 @@ class EinstellungenMixin:
         self.presence_var = tk.StringVar(value=str(self.cfg["presence_penalty"]))
         self.vision_var = tk.BooleanVar(value=self.cfg["vision"])
         self.imgtok_var = tk.StringVar(value=str(self.cfg["image_tokens"]))
-        rows = [(tr('Kontext (Tokens)'), self.ctx_var, tr('Mindestens 16384 für Websuche')),
+        rows = [(tr('Kontext (Tokens)'), self.ctx_var, tr('mindestens 16384 für die Websuche, besser 32768 mit allen Werkzeugen')),
                 (tr('GPU-Layers'), self.ngl_var, tr('„auto“ passt das Modell an den Grafikspeicher an')),
-                (tr('Extra-Argumente'), self.extra_var, tr('z. B. --n-cpu-moe 10 oder -fa on')),
+                (tr('Extra-Argumente'), self.extra_var, tr('z. B. --n-cpu-moe 10 oder --spec-type none')),
                 (tr('Temperatur'), self.temp_var, tr('niedriger = sachlicher, höher = kreativer')),
                 (tr('Presence Penalty'), self.presence_var,
                  tr('bremst Wiederholungen – gegen Denkschleifen bei Qwen (empfohlen 1,5; 0 = aus)')),
-                (tr('Max. Antwort-Tokens'), self.maxtok_var, ""),
+                (tr('Max. Antwort-Tokens'), self.maxtok_var, tr('Denken und Antwort zusammen')),
                 (tr('Max. Tokens pro Bild'), self.imgtok_var, tr('mehr = Details und kleine Schrift besser erkennbar, braucht aber mehr Kontext'))]
         for r, (txt, var, hint) in enumerate(rows, start=7):
             ttk.Label(t, text=txt).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=(3, 0))
@@ -155,6 +164,15 @@ class EinstellungenMixin:
                 ttk.Label(t, text=hint, style="Muted.TLabel", wraplength=round(380 * self.ui_scale)).grid(
                     row=r, column=2, sticky="w", padx=(10, 0), pady=(3, 0))
         r = 7 + len(rows)
+        ttk.Label(t, text=tr('Denken')).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=(3, 0))
+        labels = think_labels()
+        self.think_var = tk.StringVar(value=labels.get(self.cfg["think_limit"], labels["normal"]))
+        combo = ttk.Combobox(t, textvariable=self.think_var, values=list(labels.values()), state="readonly", width=20)
+        combo.grid(row=r, column=1, sticky="w", pady=(3, 0))
+        self.theme.register_combo(combo)
+        ttk.Label(t, text=tr('wie lange das Modell vor einer Antwort überlegen darf'), style="Muted.TLabel",
+                  wraplength=round(380 * self.ui_scale)).grid(row=r, column=2, sticky="w", padx=(10, 0), pady=(3, 0))
+        r += 1
         ttk.Checkbutton(t, text=tr('Bildverständnis laden (mmproj-Datei im Ordner des Modells, ca. 1 GB Grafikspeicher)'),
                         variable=self.vision_var).grid(row=r, column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.compress_var = tk.BooleanVar(value=self.cfg["auto_compress"])
@@ -176,8 +194,7 @@ class EinstellungenMixin:
         self.sys_text.insert("1.0", self.cfg["system_prompt"])
         self.theme.register_text(self.sys_text)
 
-        # ---- Werkzeuge
-        t = tabs["tools"]
+    def _tools_tab(self, t: ttk.Frame):
         self.web_var = tk.BooleanVar(value=self.cfg["web_enabled"])
         self.agent_var = tk.BooleanVar(value=self.cfg["agent_enabled"])
         self.cmd_var = tk.BooleanVar(value=self.cfg["agent_commands"])
@@ -194,7 +211,7 @@ class EinstellungenMixin:
             web, text=tr('Über den Browser in der Seitenleiste – du siehst mit und erledigst Anmeldungen und Captchas '
                          '(sonst im Hintergrund)'), variable=self.web_browser_var)
         self.web_browser_check.pack(anchor="w", padx=(24, 0), pady=(4, 0))
-        # Suchen über: direkt oder über Tor (web.use_tor) – mit Tor nie heimlich direkt, ohne Browser-Seitenleiste
+        # mit Tor nie heimlich direkt und ohne Browser-Seitenleiste
         route = self._route_frame = ttk.Frame(web)
         route.pack(anchor="w", padx=(24, 0), pady=(8, 0))
         ttk.Label(route, text=tr('Suchen über')).pack(side=tk.LEFT)
@@ -212,11 +229,11 @@ class EinstellungenMixin:
         self.tor_btn = ttk.Button(self.tor_row, text=tr('Erneut prüfen'), command=lambda: self._ensure_tor(ask=True),
                                   **icons.opts("refresh"))
         self.tor_btn.pack(anchor="w", pady=(4, 0))
-        # warum es (wieder) „direkt“ ist – nach einem abgelehnten oder gescheiterten Tor-Modus
+        # warum es wieder „direkt“ ist
         self._route_note = tk.StringVar()
         self._route_note_label = ttk.Label(web, textvariable=self._route_note, style="Muted.TLabel",
                                            wraplength=round(560 * self.ui_scale))
-        self._show_route(ask=False)  # beim Start: ein eingerichtetes Tor gleich starten, aber nichts fragen
+        self._show_route(ask=False)  # ein eingerichtetes Tor gleich starten, aber nichts fragen
         ttk.Separator(t).grid(row=3, column=0, columnspan=2, sticky="ew", pady=12)
         self.screen_var = tk.BooleanVar(value=self.cfg["screenshots_enabled"])
         ttk.Checkbutton(t, text=tr(
@@ -231,7 +248,6 @@ class EinstellungenMixin:
         ttk.Checkbutton(t, text=tr(
             'Bildschirmfotos – das Modell darf deinen Bildschirm ansehen (fragt jedes Mal, nur mit Bildverständnis)'), variable=self.screen_var).grid(
             row=7, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        # Programme bedienen nur unter Windows (steuerung.py)
         self.control_var = tk.BooleanVar(value=self.cfg["control_enabled"] and plattform.CAN_CONTROL)
         if plattform.CAN_CONTROL:
             ttk.Checkbutton(t, text=tr(
@@ -240,7 +256,7 @@ class EinstellungenMixin:
                                                                          pady=(4, 0))
         ttk.Checkbutton(t, text=tr('Jede Aktion bestätigen (empfohlen)'), variable=self.confirm_var).grid(
             row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        # Werkzeuggruppen einzeln abschaltbar (jede kostet Kontext); gesperrt, solange ihre Voraussetzung aus ist
+        # jede Gruppe kostet Kontext; gesperrt, solange ihre Voraussetzung aus ist
         ttk.Label(t, text=tr('Werkzeuggruppen'), style="Muted.TLabel").grid(row=10, column=0, columnspan=2, sticky="w",
                                                                             pady=(10, 2))
         gf = ttk.Frame(t)
@@ -279,8 +295,7 @@ class EinstellungenMixin:
         t.rowconfigure(13, weight=1)
         self._fill_folders()
 
-        # ---- Gedächtnis und Erinnerungen
-        t = tabs["memory"]
+    def _memory_tab(self, t: ttk.Frame):
         self.memory_var = tk.BooleanVar(value=self.cfg["memory_enabled"])
         self.reminder_var = tk.BooleanVar(value=self.cfg["reminders_enabled"])
         wrap = round(600 * self.ui_scale)
@@ -315,8 +330,9 @@ class EinstellungenMixin:
         t.rowconfigure(7, weight=1)
         self._fill_memory()
 
-        # ---- Sprache (whisper.cpp)
-        t = tabs["speech"]
+    def _speech_tab(self, t: ttk.Frame):
+        """Spracherkennung (whisper.cpp), Sprachausgabe (Piper) und Hörbuch (Qwen3-TTS über audio.cpp)."""
+        wrap = round(600 * self.ui_scale)
         self.speech_model_var = tk.StringVar(value=speech.MODELS.get(self.cfg["speech_model"],
                                                                      speech.MODELS[speech.DEFAULT_MODEL]))
         self.speech_lang_var = tk.StringVar(value=next((k for k, v in speech.LANGUAGES.items()
@@ -330,12 +346,11 @@ class EinstellungenMixin:
         ttk.Label(t, textvariable=self.speech_status, style="Muted.TLabel", wraplength=wrap).grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(2, 12))
         for r, (label, var, values) in enumerate(((tr('Modell'), self.speech_model_var, list(speech.MODELS.values())),
-                                                  (tr('Sprache'), self.speech_lang_var, list(speech.LANGUAGES))), 4):
+                                                  (tr('Gesprochene Sprache'), self.speech_lang_var, list(speech.LANGUAGES))), 4):
             ttk.Label(t, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=3)
             combo = ttk.Combobox(t, textvariable=var, values=values, state="readonly", width=48)
             combo.grid(row=r, column=1, sticky="w", pady=3)
             self.theme.register_combo(combo)
-        # ---- Sprachausgabe (Piper): Vorlesen und Gesprächsmodus
         ttk.Separator(t).grid(row=6, column=0, columnspan=2, sticky="ew", pady=14)
         ttk.Label(t, text=tr('Sprachausgabe'), style="Title.TLabel").grid(
             row=7, column=0, columnspan=2, sticky="w", pady=(0, 12))
@@ -364,7 +379,6 @@ class EinstellungenMixin:
             'gleich ab, und die Antwort wird vorgelesen. Die Sprachausgabe läuft auf dem Prozessor und braucht keinen '
             'Grafikspeicher.'), style="Muted.TLabel", wraplength=wrap).grid(
             row=13, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        # ---- Hörbuch (Qwen3-TTS über audio.cpp): Werkzeug hoerbuch_erstellen
         ttk.Separator(t).grid(row=14, column=0, columnspan=2, sticky="ew", pady=14)
         ttk.Label(t, text=tr('Hörbuch'), style="Title.TLabel").grid(
             row=15, column=0, columnspan=2, sticky="w", pady=(0, 12))
@@ -390,11 +404,7 @@ class EinstellungenMixin:
                   wraplength=wrap).grid(row=19, column=0, columnspan=2, sticky="w", pady=(4, 0))
         t.columnconfigure(1, weight=1)
 
-        # ---- Bilder (stable-diffusion.cpp)
-        self.images.build_settings(tabs["images"])
-
-        # ---- Darstellung
-        t = tabs["look"]
+    def _look_tab(self, t: ttk.Frame):
         ttk.Label(t, text=tr('Design')).grid(row=0, column=0, sticky="w", padx=(0, 12))
         self.theme_var = tk.StringVar()
         self.theme_combo = ttk.Combobox(t, textvariable=self.theme_var, state="readonly", width=28,
@@ -444,10 +454,10 @@ class EinstellungenMixin:
             'wieder da.'), style="Muted.TLabel", wraplength=round(560 * self.ui_scale)).grid(
             row=10, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
-        # ---- Erweitert: Server-Log, darunter manuelle Updates (aktualisieren.py)
-        t = tabs["log"]
+    def _log_tab(self, t: ttk.Frame):
+        """„Erweitert“: Server-Log, darunter Updates."""
         updates = ttk.Frame(t)
-        updates.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))  # zuerst unten: bleibt sichtbar
+        updates.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))  # zuerst gepackt: bleibt sichtbar
         ttk.Label(t, text=tr('Server-Log'), style="Title.TLabel").pack(side=tk.TOP, anchor="w", pady=(0, 6))
         log_frame, self.log = scrolled(t, wrap=tk.NONE, state=tk.DISABLED, font=(plattform.MONO_FONT, 9),
                                             padx=6, pady=4)
@@ -455,10 +465,9 @@ class EinstellungenMixin:
         self.theme.register_text(self.log)
         self._build_updates(updates)
 
-    # ---------------------------------------------------------------- Manuelle Updates (aktualisieren.py)
+    # ---------------------------------------------------------------- Updates
 
     def _build_updates(self, f: ttk.Frame):
-        """Einstellungen → Erweitert: neueste Fassung suchen und einspielen (vor allem Linux und macOS)."""
         ttk.Separator(f).pack(fill=tk.X, pady=(0, 10))
         ttk.Label(f, text=tr('Updates'), style="Title.TLabel").pack(anchor="w")
         self.update_kind, self.update_info, self.update_cancel = aktualisieren.install_kind(), None, None
@@ -512,7 +521,7 @@ class EinstellungenMixin:
             self.update_status.set(tr('Monhip ist auf dem neuesten Stand (v{0}).', local))
 
     def _startup_update_check(self):
-        """Beim Start (nicht mit Windows-Installer – dort fragt der Starter): einmal je Update fragen."""
+        """Einmal je Update fragen (nicht nach dem Windows-Installer, dort fragt der Starter)."""
         ask, changed = aktualisieren.startup_state(self.cfg, self.version)
         if changed:
             self.save_config()
@@ -521,8 +530,8 @@ class EinstellungenMixin:
 
     def _startup_update_found(self, info: dict | None, err: str | None):
         if err or not info or not aktualisieren.newer(info["version"], self.version) or not self.cfg.get("update_prompt"):
-            return  # offline, nichts Neues oder inzwischen abgelehnt: still
-        self._update_checked(info, None)  # Einstellungen → Erweitert zeigt es dann auch
+            return
+        self._update_checked(info, None)  # steht dann auch in den Einstellungen
         notes = aktualisieren.notes_text(info.get("notes", ""))
         yes, _ = dialogs.ask_with_option(
             tr('Update verfügbar'),
@@ -576,15 +585,15 @@ class EinstellungenMixin:
             return
         kind, detail = result
         version = self.update_info["version"]
-        self.cfg["update_prompt"] = True  # aktualisiert: beim nächsten Update wird beim Start wieder gefragt
+        self.cfg["update_prompt"] = True  # beim nächsten Update wieder fragen
         self.save_config()
-        if kind == "setup":  # der neue Installer übernimmt – Monhip muss dafür zu sein
+        if kind == "setup":  # der neue Installer übernimmt, Monhip muss dafür zu sein
             self.update_status.set(tr('Der Installer für v{0} startet …', version))
             plattform.start_detached([str(detail)], str(Path(detail).parent))
             self.root.after(800, self.on_close)
             return
-        if kind == "deb" and isinstance(detail, Path):  # ohne pkexec: Befehl zeigen
-            command = f"sudo apt install {detail}"
+        if kind == "deb" and isinstance(detail, Path):  # ohne pkexec
+            command = f"sudo apt install {shlex.quote(str(detail))}"
             self.root.clipboard_clear()
             self.root.clipboard_append(command)
             self.update_status.set(tr('Paket geladen: {0}', detail))
@@ -598,7 +607,7 @@ class EinstellungenMixin:
             self.restart()
 
     def _change_ui_language(self, _event=None):
-        """Neue Oberflächensprache speichern und Monhip neu starten; läuft gerade etwas, wird vorher gefragt."""
+        """Oberflächensprache speichern und Monhip neu starten."""
         language = UI_LANGUAGES.get(self.ui_language_var.get())
         if not language or language == self.cfg["ui_language"]:
             return
@@ -621,7 +630,7 @@ class EinstellungenMixin:
         self.restart()
 
     def restart(self):
-        """Monhip beenden (wie über das Fenster-X) und über Monhip.pyw ohne Konsolenfenster neu starten."""
+        """Monhip beenden und ohne Konsolenfenster neu starten."""
         self.on_close()
         exe = Path(sys.executable)
         exe = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
@@ -638,7 +647,7 @@ class EinstellungenMixin:
         geometry = None
         if not self._settings_placed:
             self.root.update_idletasks()
-            # so hoch, wie der längste Reiter braucht, höchstens 90 % des Bildschirms
+            # so hoch wie der längste Reiter, höchstens 90 % des Bildschirms
             screen = win.winfo_screenheight()
             w = min(self._settings_width(), win.winfo_screenwidth())
             h = max(round(600 * self.ui_scale), min(win.winfo_reqheight(), int(screen * 0.9)))
@@ -650,8 +659,8 @@ class EinstellungenMixin:
         win.focus_set()
 
     def _settings_width(self) -> int:
-        """Breite des Einstellungsfensters: Reiterzeile ungekürzt plus Rand; braucht eine Seite mehr, bekommen alle
-        Reiter gleich viel mehr Innenabstand. Gemessen an unsichtbaren Notizbüchern, je Design neu."""
+        """Breite für die ungekürzte Reiterzeile; braucht eine Seite mehr, werden alle Reiter gleich viel breiter. Je
+        Design einmal an unsichtbaren Notizbüchern gemessen."""
         if not self._tabrow or self._tabrow[0] != self.theme.key:
             s = self.theme.style
             full, empty = ttk.Notebook(self.settings_win), ttk.Notebook(self.settings_win)
@@ -659,16 +668,16 @@ class EinstellungenMixin:
                 full.add(ttk.Frame(full), text=self.settings_nb.tab(tab, "text"))
             full.update_idletasks()
             margins = self._pixels(s.lookup("TNotebook", "tabmargins"))
-            # links oben rechts unten – fehlt „rechts“, gilt „links“ (wie bei jedem ttk-Rand)
+            # links oben rechts unten; ohne „rechts“ gilt „links“
             sides = margins[0] + (margins[2] if len(margins) > 2 else margins[0]) if margins else 0
             row = full.winfo_reqwidth() - empty.winfo_reqwidth() + sides
             content = max(t.winfo_reqwidth() for t in self.settings_tabs.values()) + empty.winfo_reqwidth()
             full.destroy()
             empty.destroy()
             n = len(self.settings_nb.tabs())
-            extra = max(0, -(-(content - row) // (2 * n)))  # je Reiter links und rechts so viel mehr
+            extra = max(0, -(-(content - row) // (2 * n)))  # je Reiter links und rechts
 
-            def wider(pad):  # 1 bis 4 Werte wie bei jedem ttk-Rand → links oben rechts unten
+            def wider(pad):  # 1 bis 4 Werte → links oben rechts unten
                 v = self._pixels(pad)
                 left, top = v[0], v[1] if len(v) > 1 else v[0]
                 right, bottom = v[2] if len(v) > 2 else left, v[3] if len(v) > 3 else top
@@ -682,11 +691,11 @@ class EinstellungenMixin:
         return self._tabrow[1] + 2 * SETTINGS_PAD
 
     def _pixels(self, value) -> list[int]:
-        """ttk-Maß (Tupel oder Tcl-Liste, auch „2p“) → Pixel; leer → []."""
+        """ttk-Maß (Tupel, Tcl-Liste, „2p“) → Pixel; leer → []."""
         return [round(self.root.winfo_fpixels(str(v))) for v in self.root.tk.splitlist(value)] if value else []
 
     def _fit_settings(self):
-        """Nach einem Designwechsel: Fensterbreite an die neue Reiterzeile anpassen (Höhe und Lage bleiben)."""
+        """Fensterbreite nach einem Designwechsel anpassen."""
         win = self.settings_win
         height = win.geometry().split("x", 1)[1].split("+", 1)[0]
         win.geometry(f"{min(self._settings_width(), win.winfo_screenwidth())}x{height}")
@@ -694,6 +703,10 @@ class EinstellungenMixin:
     def close_settings(self):
         self.save_config()
         self.settings_win.withdraw()
+        self._ahead = None  # andere Werkzeuge oder Anweisungen: beim nächsten Tippen neu einlesen
+
+    def _think_limit(self) -> str:
+        return next((k for k, v in think_labels().items() if v == self.think_var.get()), DEFAULTS["think_limit"])
 
     def _motion_changed(self):
         self.theme.reduce_motion = self.motion_var.get() or plattform.system_reduces_motion()
@@ -715,20 +728,20 @@ class EinstellungenMixin:
                                     pill=theme["side_sel" if dark else "surface"], border=theme["accent"],
                                     fg=theme["fg"], muted=theme["muted"])
         if hasattr(self, "room"):
-            self.room.refresh_panel()  # Teilnehmerliste nutzt Farben aus dem Design
+            self.room.refresh_panel()
         if hasattr(self, "sources"):
             self.sources.refresh_theme()
         if hasattr(self, "images"):
             self.images.refresh_theme()
-        if getattr(self, "_settings_placed", False):  # andere Reiterbreite
+        if getattr(self, "_settings_placed", False):
             self._fit_settings()
         for tree in self._chat_trees():
             tree.tag_configure("group", foreground=theme["muted"])
             tree.tag_configure("hover", background=theme["side_hover"])
         self._meter_cache.clear()
         self._draw_meter()
-        self._fix_meter_height()  # die Zeile unter der Eingabe kann je Design anders hoch sein
-        if save:  # selbst gewählt: gilt ab jetzt fest, auch wenn das System umstellt
+        self._fix_meter_height()  # kann je Design anders hoch sein
+        if save:  # selbst gewählt gilt fest, auch wenn das System umstellt
             self.cfg["theme"] = self.theme.key
             self.save_config()
 
@@ -739,7 +752,7 @@ class EinstellungenMixin:
         try:
             ctx = int(self.ctx_var.get())
         except ValueError:
-            ctx = self.cfg["ctx"]  # Tippfehler: bisherige Zahl behalten
+            ctx = self.cfg["ctx"]  # Tippfehler: bisherige Zahl
         self.cfg.update({
             "ui_language": UI_LANGUAGES.get(self.ui_language_var.get(), self.cfg["ui_language"]),
             "server_exe": server["exe"] if server else "",
@@ -751,6 +764,7 @@ class EinstellungenMixin:
             "temperature": self.temp_var.get(),
             "max_tokens": self.maxtok_var.get(),
             "presence_penalty": self.presence_var.get(),
+            "think_limit": self._think_limit(),
             "system_prompt": self.sys_text.get("1.0", tk.END).strip(),
             "think_titles": self.think_title_var.get(),
             "notify_done": self.notify_var.get(),
@@ -780,14 +794,14 @@ class EinstellungenMixin:
             **(self.images.settings() if hasattr(self, "images") else {}),
         })
         try:
-            konfig.CONFIG_FILE.write_text(json.dumps(self.cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+            plattform.write_file(konfig.CONFIG_FILE, json.dumps(self.cfg, indent=2, ensure_ascii=False))
         except OSError:
             pass
 
     # ---------------------------------------------------------------- Freigegebene Ordner
 
     def _update_group_boxes(self):
-        """Werkzeuggruppen ohne ihre Voraussetzung (Dateien, Befehle, Internet) gesperrt zeigen."""
+        """Werkzeuggruppen ohne ihre Voraussetzung sperren."""
         files, cmd, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
         needs = {"checkpoints": files, "office": files, "organize": files, "media": files, "processes": cmd, "dev": cmd,
                  "plan": files or cmd, "download": files and web_access}
@@ -821,7 +835,7 @@ class EinstellungenMixin:
 
     def _main_folder(self):
         i = self._selected_folder()
-        if not i:  # None oder schon der Arbeitsordner
+        if not i:  # nichts gewählt oder schon der Arbeitsordner
             return
         new = self.extra_folders.pop(i - 1)
         self.extra_folders.insert(0, self.ws_var.get())
@@ -854,7 +868,7 @@ class EinstellungenMixin:
         return frame, lst
 
     def _fill_memory(self):
-        """Listen im Reiter „Gedächtnis“ neu füllen (nach Werkzeugaufrufen, fälligen Erinnerungen, Löschen)."""
+        """Listen im Reiter „Gedächtnis“ füllen."""
         self._memory_items = memory.load()
         self._reminder_items = reminders.load()
         for lst, items, text, empty in (
@@ -888,7 +902,7 @@ class EinstellungenMixin:
             reminders.remove(item["id"])
             self._fill_memory()
 
-    # ---------------------------------------------------------------- Suchen über: direkt oder über Tor (tor.py)
+    # ---------------------------------------------------------------- Suchen über
 
     def _route(self) -> str:
         """Einstellung „Suchen über“: "direct" oder "tor"."""
@@ -896,7 +910,7 @@ class EinstellungenMixin:
         return next((k for k, v in route_labels().items() if v == label), self.cfg.get("web_route", "direct"))
 
     def _on_route(self):
-        """„Suchen über“ geändert: gilt sofort für alle Internetzugriffe der KI (web.use_tor)."""
+        """Gilt sofort für alle Internetzugriffe der KI."""
         self._route_note_label.pack_forget()
         self._set_route(self._route())
         self._show_route(ask=True)
@@ -905,14 +919,14 @@ class EinstellungenMixin:
         self.route_var.set(route_labels()[key])
         self.cfg["web_route"] = key
         web.use_tor(key == "tor")
-        if key != "tor":  # Monhips eigenes Tor wird nicht mehr gebraucht
+        if key != "tor":
             if self._tor_job:
                 self._tor_job.set()
             threading.Thread(target=self.tor_proc.stop, daemon=True).start()
         self.save_config()
 
     def _show_route(self, ask: bool):
-        """Mit Tor: die Browser-Seitenleiste nicht anbieten (sie ginge direkt ins Netz) und Tor bereitmachen."""
+        """Mit Tor die Browser-Seitenleiste sperren (sie ginge direkt ins Netz) und Tor bereitmachen."""
         tor_on = self._route() == "tor"
         self.web_browser_check.state(["disabled"] if tor_on else ["!disabled"])
         if not tor_on:
@@ -923,10 +937,10 @@ class EinstellungenMixin:
         self._ensure_tor(ask)
 
     def _ensure_tor(self, ask: bool):
-        """Tor-Modus: läuft schon ein Tor? Sonst Monhips eigenes starten – fehlt es, fragen (ask) und laden. Abgelehnt:
-        zurück auf „direkt“."""
+        """Läuft schon ein Tor? Sonst Monhips eigenes starten; fehlt es, fragen (ask) und laden. Abgelehnt: zurück auf
+        „direkt“."""
         if self._tor_job and not self._tor_job.is_set():
-            return  # läuft schon (Einrichten bzw. Starten)
+            return
         self.tor_status.set(tr('Suche Tor …'))
         self.tor_btn.configure(state=tk.DISABLED)
 
@@ -946,7 +960,7 @@ class EinstellungenMixin:
         self.background(web.find_tor, found)
 
     def _start_tor(self):
-        """Monhips eigenes Tor im Hintergrund starten (Verbinden dauert ein paar Sekunden)."""
+        """Monhips eigenes Tor starten."""
         job = self._tor_job = threading.Event()
         self.tor_status.set(tr('Starte Tor und verbinde mit dem Tor-Netz …'))
 
@@ -963,7 +977,7 @@ class EinstellungenMixin:
         self.background(lambda: self.tor_proc.start(job), started)
 
     def _offer_tor(self):
-        """Kein Tor da: das offizielle Tor suchen, fragen, ob Monhip es einrichten soll, laden – dann starten."""
+        """Fragen, ob Monhip das offizielle Tor einrichten soll, laden und starten."""
         job = self._tor_job = threading.Event()
         self.tor_status.set(tr('Suche das offizielle Tor auf torproject.org …'))
 
@@ -1002,7 +1016,7 @@ class EinstellungenMixin:
         self.background(tor.plan, planned)
 
     def _route_back(self, why: str):
-        """Tor-Modus ging nicht (abgelehnt, Fehler): zurück auf direkt – mit Begründung unter der Auswahl."""
+        """Zurück auf „direkt“, mit Begründung unter der Auswahl."""
         self._set_route("direct")
         self._show_route(ask=False)
         self._route_note.set(why)
@@ -1024,7 +1038,6 @@ class EinstellungenMixin:
                                             'Seiten lesen und Downloads gehen trotzdem.'))
 
     def _toggle_autostart(self):
-        """Einstellungen → Darstellung: Monhip beim Anmelden starten (nur für diesen Benutzer)."""
         try:
             plattform.set_autostart(self.autostart_var.get())
         except OSError as e:

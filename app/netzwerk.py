@@ -1,18 +1,9 @@
-"""Netzwerk ansehen – nur lesend (Werkzeug netzwerk_ansehen), für jedes Heimnetz gleich: nur offene Standards und
-was das Benutzerkonto ohne Adminrechte sieht.
-- dieser_pc: Verbindungen je Programm samt Gegenstellen und Datenmenge je Netzwerkkarte
-- heimnetz: Geräte im /24-Netz (anstupsen per UDP, Nachbartabelle, Namen über Reverse-DNS und UPnP; in
-„öffentlichen“ Netzen wird nicht angestupst)
-- internet: Router per UPnP fragen (Leitung, Geschwindigkeit, Datenmenge)
-Inhalte des Datenverkehrs sieht es nie; im Teamwork gibt es das Werkzeug nicht."""
-
-from i18n import tr
+"""Netzwerk ansehen (Werkzeug netzwerk_ansehen), nur lesend und für jedes Heimnetz gleich: offene Standards und was das
+Benutzerkonto ohne Adminrechte sieht, nie Inhalte des Datenverkehrs. Im Teamwork gibt es das Werkzeug nicht."""
 
 import ipaddress
-import json
 import re
 import socket
-import subprocess
 import threading
 import time
 import urllib.parse
@@ -21,20 +12,21 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import plattform
+from i18n import number, tr
+from plattform import own_address
+from speicher import size_text
 
 SSDP_ADDR = ("239.255.255.250", 1900)
-SSDP_WAIT = 2.0             # so lange sammelt die UPnP-Suche Antworten
-PROBE_WAIT = 1.5            # so lange nach dem Anstupsen warten, bis die ARP-Antworten da sind
-DNS_WAIT = 2.5              # höchstens so lange auf Namen (Reverse-DNS) warten
-RATE_WAIT = 2.0             # Abstand der zwei Messungen für die aktuelle Geschwindigkeit
-MAX_DESCRIPTIONS = 24       # so viele UPnP-Gerätebeschreibungen höchstens laden
+SSDP_WAIT = 2.0             # Sekunden, die die UPnP-Suche Antworten sammelt
+PROBE_WAIT = 1.5            # Sekunden nach dem Anstupsen, bis die ARP-Antworten da sind
+DNS_WAIT = 2.5              # Sekunden auf Namen (Reverse-DNS) warten
+RATE_WAIT = 2.0             # Sekunden zwischen den zwei Messungen der Geschwindigkeit
+MAX_DESCRIPTIONS = 24
 IGD_SERVICE = "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1"
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # Heimnetz: nie über einen Proxy
-_names: dict[str, tuple[float, str]] = {}  # Reverse-DNS-Zwischenspeicher: IP → (Zeit, Name)
+_names: dict[str, tuple[float, str]] = {}  # Reverse-DNS: IP → (Zeit, Name)
 
 _PS_SCRIPT = r"""
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ErrorActionPreference = 'SilentlyContinue'
 $names = @{}; foreach ($p in Get-Process) { $names[$p.Id] = $p.ProcessName }
 $c = @(Get-NetTCPConnection -State Established | ForEach-Object {
@@ -49,20 +41,11 @@ $k = @(Get-NetConnectionProfile | ForEach-Object { [string]$_.NetworkCategory })
 
 # ---------------------------------------------------------------- Hilfen
 
-def size_text(n: float) -> str:
-    """Bytes lesbar: „12,3 GB“."""
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(n) < 1024 or unit == "TB":
-            return (f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}").replace(".", ",")
-        n /= 1024
-    return ""
-
-
 def rate_text(bits_per_second: float) -> str:
-    """Bit/s lesbar: „2,3 Mbit/s“."""
+    """Bit/s lesbar."""
     for unit, div in (("Gbit/s", 1e9), ("Mbit/s", 1e6), ("kbit/s", 1e3)):
         if bits_per_second >= div:
-            return f"{bits_per_second / div:.1f} {unit}".replace(".", ",")
+            return f"{number(bits_per_second / div)} {unit}"
     return f"{bits_per_second:.0f} bit/s"
 
 
@@ -83,13 +66,13 @@ def is_private(ip: str) -> bool:
 
 
 def random_mac(mac: str) -> bool:
-    """Lokal verwaltete MAC-Adresse – meist eine zufällige „private WLAN-Adresse“."""
+    """Lokal verwaltete MAC-Adresse, meist eine zufällige „private WLAN-Adresse“."""
     m = re.match(r"([0-9a-fA-F]{2})[-:]", mac or "")
     return bool(m) and bool(int(m.group(1), 16) & 0x02)
 
 
 def resolve_names(ips, wait: float = DNS_WAIT) -> dict[str, str]:
-    """Reverse-DNS für viele Adressen gleichzeitig, höchstens wait Sekunden."""
+    """Reverse-DNS für viele Adressen gleichzeitig."""
     now, out, todo = time.time(), {}, []
     for ip in dict.fromkeys(ips):
         cached = _names.get(ip)
@@ -118,18 +101,6 @@ def resolve_names(ips, wait: float = DNS_WAIT) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------- Was dieser Rechner sieht
-
-def _powershell_json() -> dict:
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", _PS_SCRIPT], capture_output=True, timeout=60,
-                       creationflags=_NO_WINDOW)
-    text = r.stdout.decode("utf-8", "replace").strip()
-    data = json.loads(text) if text.startswith("{") else {}
-    for key in ("c", "a", "n", "cat"):  # PowerShell 5 macht aus einer Liste mit einem Eintrag gern ein Objekt
-        if isinstance(data.get(key), dict) or isinstance(data.get(key), str):
-            data[key] = [data[key]]
-        data.setdefault(key, [])
-    return data
-
 
 def parse_ss(text: str) -> list[dict]:
     """Ausgabe von „ss -tnpH state established“ → [{"p", "ip", "port"}]."""
@@ -164,13 +135,13 @@ def parse_proc_net_arp(text: str) -> list[dict]:
     out = []
     for line in text.splitlines()[1:]:
         cols = line.split()
-        if len(cols) >= 4 and cols[2] == "0x2":  # 0x2 = vollständig (Antwort bekommen)
+        if len(cols) >= 4 and cols[2] == "0x2":  # Antwort bekommen
             out.append({"ip": cols[0], "mac": cols[3], "state": "Reachable"})
     return out
 
 
 def parse_proc_net_route(text: str) -> str:
-    """Standard-Gateway aus /proc/net/route (Adressen als Hex, niederwertiges Byte zuerst)."""
+    """Standard-Gateway (Adressen als Hex, niederwertiges Byte zuerst)."""
     for line in text.splitlines()[1:]:
         cols = line.split()
         if len(cols) >= 3 and cols[1] == "00000000" and cols[2] != "00000000":
@@ -179,7 +150,7 @@ def parse_proc_net_route(text: str) -> str:
 
 
 def parse_lsof(text: str) -> list[dict]:
-    """macOS: lsof → [{"p", "ip", "port"}] (Programmnamen nur für eigene Prozesse)."""
+    """macOS: lsof → [{"p", "ip", "port"}]."""
     out = []
     for line in text.splitlines()[1:]:
         cols = line.split()
@@ -192,8 +163,7 @@ def parse_lsof(text: str) -> list[dict]:
 
 
 def parse_netstat_ib(text: str) -> list[dict]:
-    """macOS: „netstat -ibn“ → Datenmenge je Netzwerkkarte (Spalten von rechts gezählt); Karten ohne Verkehr fallen
-    weg."""
+    """macOS: „netstat -ibn“ → Datenmenge je Netzwerkkarte (Spalten von rechts gezählt)."""
     out, seen = [], set()
     for line in text.splitlines()[1:]:
         cols = line.split()
@@ -210,7 +180,7 @@ def parse_netstat_ib(text: str) -> list[dict]:
 
 
 def parse_arp_an(text: str) -> list[dict]:
-    """macOS (und BSD): „arp -an“ → Nachbarn mit Antwort – ohne „(incomplete)“, Rundruf und Multicast."""
+    """macOS: „arp -an“ → Nachbarn mit Antwort."""
     out = []
     for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+) on", text):
         ip, mac = m.group(1), ":".join(part.zfill(2) for part in m.group(2).lower().split(":"))
@@ -230,30 +200,20 @@ def _mac_view() -> dict:
     for key, args, parse in (("c", ["lsof", "-nP", "-iTCP", "-sTCP:ESTABLISHED"], parse_lsof),
                              ("a", ["netstat", "-ibn"], parse_netstat_ib), ("n", ["arp", "-an"], parse_arp_an),
                              ("gw", ["route", "-n", "get", "default"], parse_route_get)):
-        try:
-            r = subprocess.run(args, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
-            data[key] = parse(r.stdout)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        data[key] = parse(plattform.output(args, 20))
     return data
 
 
 def local_view() -> dict:
-    """Was dieses Konto sieht: {"c": Verbindungen, "a": Netzwerkkarten, "gw": Gateway, "n": Nachbarn, "cat":
-    Netzwerk-Kategorien}."""
+    """{"c": Verbindungen, "a": Netzwerkkarten, "gw": Gateway, "n": Nachbarn, "cat": Netzwerk-Kategorien}."""
     if plattform.MAC:
         return _mac_view()
     if plattform.WINDOWS:
-        try:
-            return _powershell_json()
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return {"c": [], "a": [], "gw": "", "n": [], "cat": []}
-    data = {"c": [], "a": [], "gw": "", "n": [], "cat": []}
-    try:
-        r = subprocess.run(["ss", "-tnpH", "state", "established"], capture_output=True, text=True, timeout=20)
-        data["c"] = parse_ss(r.stdout)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        found = plattform.ps_json(_PS_SCRIPT) or {}
+        return {**{key: plattform.as_list(found.get(key)) for key in ("c", "a", "n", "cat")},
+                "gw": found.get("gw") or ""}
+    data = {"c": parse_ss(plattform.output(["ss", "-tnpH", "state", "established"], 20)), "a": [], "gw": "", "n": [],
+            "cat": []}
     for key, path, parse in (("a", "/proc/net/dev", parse_proc_net_dev), ("n", "/proc/net/arp", parse_proc_net_arp),
                              ("gw", "/proc/net/route", parse_proc_net_route)):
         try:
@@ -263,22 +223,10 @@ def local_view() -> dict:
     return data
 
 
-def own_address(gateway: str) -> str:
-    """Eigene Adresse in Richtung Gateway (UDP-connect schickt nichts, wählt nur die Netzwerkkarte)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect((gateway or "192.0.2.1", 9))
-        return s.getsockname()[0]
-    except OSError:
-        return ""
-    finally:
-        s.close()
-
-
-# ---------------------------------------------------------------- UPnP (SSDP) – Router und Geräte
+# ---------------------------------------------------------------- UPnP (SSDP)
 
 def parse_ssdp(data: bytes) -> dict:
-    """Antwort auf M-SEARCH → Kopfzeilen (klein geschrieben)."""
+    """Antwort auf M-SEARCH → Kopfzeilen."""
     out = {}
     for line in data.decode("utf-8", "replace").split("\r\n")[1:]:
         if ":" in line:
@@ -288,8 +236,7 @@ def parse_ssdp(data: bytes) -> dict:
 
 
 def ssdp_search(st: str = "ssdp:all", wait: float = SSDP_WAIT, iface: str = "") -> dict[str, list[dict]]:
-    """UPnP-Geräte: IP → [Antworten]. iface: eigene Adresse für die Suche (sonst nimmt Windows gern die falsche
-    Karte)."""
+    """UPnP-Geräte: IP → [Antworten]. iface: eigene Adresse (sonst nimmt Windows gern die falsche Karte)."""
     msg = (f'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 1\r\n'
            f"ST: {st}\r\n\r\n").encode()
     found: dict[str, list[dict]] = defaultdict(list)
@@ -326,7 +273,7 @@ def _get(url: str, timeout: float = 3) -> str:
 
 
 def describe_device(ip: str, location: str) -> dict:
-    """UPnP-Gerätebeschreibung laden – nur vom Gerät selbst (Adresse in location = Absender, im Heimnetz)."""
+    """Gerätebeschreibung laden, nur vom Absender selbst."""
     url = urllib.parse.urlsplit(location)
     if url.scheme != "http" or url.hostname != ip:
         return {}
@@ -345,7 +292,7 @@ def describe_device(ip: str, location: str) -> dict:
 
 
 def devices_upnp(found: dict[str, list[dict]]) -> dict[str, dict]:
-    """Je Absender die erste Beschreibung (gleichzeitig, höchstens MAX_DESCRIPTIONS Geräte)."""
+    """Je Absender die erste Beschreibung."""
     out: dict[str, dict] = {}
     jobs = [(ip, next((a["location"] for a in answers if a.get("location")), "")) for ip, answers in found.items()]
     jobs = [(ip, loc) for ip, loc in jobs if loc][:MAX_DESCRIPTIONS]
@@ -364,7 +311,7 @@ def devices_upnp(found: dict[str, list[dict]]) -> dict[str, dict]:
 
 
 def soap(control_url: str, action: str, service: str = IGD_SERVICE) -> dict[str, str]:
-    """UPnP-Aufruf ohne Anmeldung → {Feld: Wert} (New…)."""
+    """UPnP-Aufruf ohne Anmeldung → {Feld: Wert}."""
     body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
             's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
             f'<u:{action} xmlns:u="{service}"/></s:Body></s:Envelope>')
@@ -377,11 +324,11 @@ def soap(control_url: str, action: str, service: str = IGD_SERVICE) -> dict[str,
 
 
 def counter_delta(first: int, second: int, bits: int = 32) -> int:
-    """Differenz eines Zählers, der überlaufen kann (UPnP-Zähler sind 32 Bit, also nach 4 GB wieder bei 0)."""
+    """Differenz eines Zählers, der überlaufen kann (32 Bit: nach 4 GB)."""
     return second - first if second >= first else second + (1 << bits) - first
 
 
-# ---------------------------------------------------------------- Berichte (Text fürs Sprachmodell)
+# ---------------------------------------------------------------- Berichte fürs Sprachmodell
 
 def report_pc(view: dict | None = None) -> str:
     view = view or local_view()
@@ -413,8 +360,7 @@ def report_pc(view: dict | None = None) -> str:
 
 
 def probe_subnet(own: str, wait: float = PROBE_WAIT) -> int:
-    """Jede Adresse des /24-Netzes um own anstupsen (leeres UDP an Port 9), damit sie in der Nachbartabelle steht.
-    → Anzahl"""
+    """Jede Adresse des /24-Netzes anstupsen (leeres UDP an Port 9), damit sie in der Nachbartabelle steht."""
     net = ipaddress.ip_network(f"{own}/24", strict=False)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
@@ -435,7 +381,7 @@ def probe_subnet(own: str, wait: float = PROBE_WAIT) -> int:
 
 
 def report_lan(probe: bool = True, ask=None) -> str:
-    """ask(titel, text) → bool: in einem „öffentlichen“ Netz vor dem Anstupsen fragen (ohne ask: nicht anstupsen)."""
+    """ask(titel, text) → bool: in einem „öffentlichen“ Netz erst fragen (ohne ask: nicht anstupsen)."""
     view = local_view()
     gateway = str(view.get("gw") or "")
     own = own_address(gateway)
@@ -454,7 +400,7 @@ def report_lan(probe: bool = True, ask=None) -> str:
         public = not probe
     if probe and not public:
         probed = probe_subnet(own)
-        view = local_view()  # Nachbartabelle nach dem Anstupsen
+        view = local_view()  # jetzt mit den Angestupsten
     search.join(SSDP_WAIT + 1)
     net = ipaddress.ip_network(f"{own}/24", strict=False)
     devices: dict[str, dict] = {}
@@ -529,7 +475,7 @@ def report_internet(wait: float = RATE_WAIT) -> str:
         rx, tx = counter_delta(first[0], second[0]) * 8 / dt, counter_delta(first[1], second[1]) * 8 / dt
         lines.append(f"- Gerade genutzt (gemessen über {dt:.0f} s): ↓ {rate_text(rx)} ↑ {rate_text(tx)}")
         totals = second
-        try:  # manche Router haben 64-Bit-Zähler (laufen nicht nach 4 GB über)
+        try:  # manche Router haben 64-Bit-Zähler
             extra = soap(url, "GetAddonInfos")
             totals = (int(extra.get("NewX_AVM_DE_TotalBytesReceived64") or totals[0]),
                       int(extra.get("NewX_AVM_DE_TotalBytesSent64") or totals[1]))

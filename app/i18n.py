@@ -64,6 +64,18 @@ def tr(text: str, *args, **kwargs) -> str:
     return translated.format(*args, **kwargs) if args or kwargs else translated
 
 
+def number(value: float, digits: int = 1) -> str:
+    """Zahl mit fester Zahl Nachkommastellen, wie die Oberfläche sie schreibt: „2,5“ bzw. „2.5“."""
+    text = f"{value:.{digits}f}"
+    return text if _language == "en" else text.replace(".", ",")
+
+
+def count(value: int) -> str:
+    """Ganze Zahl mit Tausendertrennung: „262.144“ bzw. „262,144“."""
+    text = f"{value:,}"
+    return text if _language == "en" else text.replace(",", ".")
+
+
 def tr_in(language: str, text: str, *args) -> str:
     """Wie tr, aber in einer bestimmten Sprache – z. B. der Hinweis beim Wechsel in der gerade gewählten Sprache."""
     translated = ENGLISH.get(text, text) if language == "en" else text

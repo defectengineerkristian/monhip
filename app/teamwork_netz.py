@@ -1,6 +1,5 @@
-"""Teamwork – Netzwerkteil: RoomServer beim Gastgeber (Teilnehmer, Nachrichten, Ereignisse, Long-Polling bis 20 s),
-RoomClient bei jedem Teilnehmer. Jede Anfrage ist HMAC-SHA256-signiert, der Schlüssel geht nie übers Netz;
-Größe und Häufigkeit sind begrenzt. Der Server reicht nur Chatnachrichten weiter – was eine KI tut, entscheidet ihr
+"""Teamwork, Netzwerkteil: RoomServer beim Gastgeber, RoomClient bei jedem Teilnehmer. Jede Anfrage ist mit HMAC-SHA256
+signiert, der Schlüssel geht nie übers Netz. Der Server reicht nur Nachrichten weiter; was eine KI tut, entscheidet ihr
 eigener Rechner."""
 
 import base64
@@ -26,41 +25,41 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import plattform
 import teamwork_projekt as projekt
 
 PROTOCOL = 1
 DEFAULT_PORT = 47821
 MAX_BODY = 4 * 1024 * 1024        # Bytes pro Anfrage
-MAX_FILE = 100 * 1024 * 1024      # Bytes pro geteilter Datei (/api/upload)
-MAX_ROOM_FILES = 2 * 1024 ** 3    # so viel speichert der Gastgeber an Dateien je Raum
-MAX_TEXT = 600_000                # Zeichen pro Nachricht (inkl. angehängter Dokumente)
-MAX_MESSAGES = 1500               # so viele Nachrichten behält der Gastgeber
+MAX_FILE = 100 * 1024 * 1024      # Bytes pro geteilter Datei
+MAX_ROOM_FILES = 2 * 1024 ** 3    # Dateien je Raum
+MAX_TEXT = 600_000                # Zeichen pro Nachricht samt Dokumenten
+MAX_MESSAGES = 1500
 POLL_WAIT = 20                    # Sekunden, die /api/events auf Neues wartet
-OFFLINE_AFTER = 45                # ohne Abfrage so lange → offline
-MAX_CLOCK_SKEW = 300              # erlaubte Zeitabweichung der Signatur (Sekunden)
-MAIN_MAX = 3000                   # Zeichen für den Hauptauftrag (geht bei jeder Antwort jeder KI mit)
+OFFLINE_AFTER = 45                # Sekunden ohne Abfrage
+MAX_CLOCK_SKEW = 300              # Sekunden Abweichung der Uhren
+MAIN_MAX = 3000                   # Zeichen; geht bei jeder Antwort jeder KI mit
 TASK_TEXT = 300                   # Zeichen je Aufgabe bzw. Ergebnisnotiz
-MAX_TASKS = 200                   # so viele offene Aufgaben je Raum
-KEEP_DONE = 100                   # so viele erledigte Aufgaben bleiben in der Liste
+MAX_TASKS = 200                   # offene Aufgaben je Raum
+KEEP_DONE = 100                   # erledigte bleiben in der Liste
 STATUS_MAX = 120                  # Zeichen für den Teamstand einer KI
-SOCKET_TIMEOUT = 60               # Sekunden ohne Daten auf einer Verbindung → sie wird geschlossen
-MAX_CONNECTIONS = 128  # gleichzeitige Verbindungen beim Gastgeber
-MAX_PENDING_UPLOADS = 4  # so viele Uploads werden gleichzeitig angenommen, bevor die Signatur geprüft ist
-UPLOAD_WAIT = 30                  # so lange wartet ein Upload höchstens auf einen freien Platz
-REQUEST_ID = "_r"  # zufällige, mitsignierte ID jeder Anfrage – gegen wiederholte mitgeschnittene Anfragen
+SOCKET_TIMEOUT = 60               # Sekunden ohne Daten auf einer Verbindung
+MAX_CONNECTIONS = 128
+MAX_PENDING_UPLOADS = 4  # gleichzeitig, bevor die Signatur geprüft ist
+UPLOAD_WAIT = 30                  # Sekunden bis zu einem freien Platz
+REQUEST_ID = "_r"  # mitsignierte Zufalls-ID: jede Anfrage gilt nur einmal
 NAME_RE = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß._-]{2,24}$")
-FILE_ID_RE = re.compile(r"[0-9a-f]{24}")  # IDs geteilter Dateien (secrets.token_hex(12) beim Gastgeber)
-RESERVED_NAMES = {"main"}         # „@main“ = Hauptauftrag des Raums
+FILE_ID_RE = re.compile(r"[0-9a-f]{24}")
+RESERVED_NAMES = {"main"}         # „@main“ = Hauptauftrag
 
-# Anklopfen statt Schlüssel weitergeben: Räume per UDP-Rundfrage finden, anfragen, der Gastgeber klickt „Zulassen“.
-# Den eigenen Schlüssel berechnen beide per Diffie-Hellman (RFC 3526, Gruppe 14); gegen einen Mittelsmann zeigen
-# beide denselben vierstelligen Prüfcode.
+# Anklopfen: Räume per UDP-Rundfrage finden, anfragen, der Gastgeber klickt „Zulassen“. Den eigenen Schlüssel
+# berechnen beide per Diffie-Hellman (RFC 3526, Gruppe 14); gegen einen Mittelsmann zeigen beide denselben Prüfcode.
 DISCOVERY_MAGIC = b"MONHIP-RAUMSUCHE/1"
-DISCOVERY_WAIT = 1.5              # so lange sammelt die Suche Antworten (Sekunden)
-KNOCK_WAIT = 20                   # Long-Polling des Wartenden
-KNOCK_TTL = 600                   # so lange bleibt eine Anfrage offen
-MAX_KNOCKS = 8                    # gleichzeitig wartende Anfragen
-REJECT_PAUSE = 60                 # nach „Ablehnen“ so lange keine neue Anfrage von derselben Adresse
+DISCOVERY_WAIT = 1.5              # Sekunden
+KNOCK_WAIT = 20                   # Sekunden Long-Polling
+KNOCK_TTL = 600                   # Sekunden, die eine Anfrage offen bleibt
+MAX_KNOCKS = 8
+REJECT_PAUSE = 60                 # Sekunden Sperre nach „Ablehnen“
 GUEST_RE = re.compile(r"[0-9a-f]{16}")
 DH_P = int("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD"
            "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
@@ -86,13 +85,13 @@ def dh_secret(private: int, peer: int) -> bytes:
 
 
 def guest_key(secret: bytes, kid: str) -> tuple[str, str]:
-    """Aus dem gemeinsamen Geheimnis: (eigener Schlüssel des Teilnehmers, vierstelliger Prüfcode)."""
+    """(Eigener Schlüssel des Teilnehmers, vierstelliger Prüfcode)."""
     key = hmac.new(secret, b"monhip-gast-schluessel:" + kid.encode(), hashlib.sha256).digest()[:18]
     code = int.from_bytes(hmac.new(secret, b"monhip-pruefcode:" + kid.encode(), hashlib.sha256).digest()[:4], "big")
     return base64.urlsafe_b64encode(key).decode(), f"{code % 10000:04d}"
 
 
-# Direkt zum Gastgeber, nie über einen Proxy der Umgebung – sonst liefe der Verlauf samt Dateien durch fremde Hände
+# nie über einen Proxy der Umgebung: sonst liefe der Verlauf samt Dateien durch fremde Hände
 _direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -103,8 +102,7 @@ class RoomError(Exception):
 
 
 class _LimitedHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer mit Obergrenze für gleichzeitige Verbindungen (jede kostet einen Thread, auch vor der
-    Signaturprüfung); darüber wird gleich geschlossen."""
+    """Mit Obergrenze: jede Verbindung kostet einen Thread, auch vor der Signaturprüfung."""
     daemon_threads = True
 
     def __init__(self, *args, **kwargs):
@@ -128,19 +126,49 @@ class _LimitedHTTPServer(ThreadingHTTPServer):
             self._slots.release()
 
     def handle_error(self, request, client_address):
-        if isinstance(sys.exc_info()[1], OSError):  # Teilnehmer hat die Verbindung getrennt – kein Fehler
+        if isinstance(sys.exc_info()[1], OSError):  # Verbindung getrennt
             return
         super().handle_error(request, client_address)
 
 
 # ---------------------------------------------------------------- Hilfsfunktionen
 
+def base_url(host: str, port: int) -> str:
+    return f"http://{f'[{host}]' if ':' in host else host}:{port}"
+
+
+def reply_error(raw: bytes) -> str:
+    """Meldung aus einer Fehlerantwort: {"error": "…"} oder wie llama.cpp {"error": {"message": "…"}}."""
+    try:
+        err = json.loads(raw or b"{}").get("error")
+    except (ValueError, AttributeError):
+        return ""
+    if isinstance(err, dict):
+        err = err.get("message")
+    return str(err or "")[:500]
+
+
+def ask_plain(url: str, data: dict | None = None, timeout: float = 15) -> dict:
+    """Unsignierte Anfrage – nur zum Anklopfen, Koppeln und Nachsehen."""
+    body = json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    try:
+        with _direct.open(req, timeout=timeout) as r:
+            res = json.loads(r.read(65536) or b"{}")
+    except urllib.error.HTTPError as e:
+        raise RoomError(e.code, reply_error(e.read(65536)) or str(e.reason)) from None
+    except ValueError:
+        res = None
+    if not isinstance(res, dict):
+        raise RoomError(502, "Unerwartete Antwort – läuft dort Monhip?")
+    return res
+
 def new_key() -> str:
     return secrets.token_urlsafe(18)
 
 
 def _signer(key: str, method: str, path: str, ts: str) -> "hmac.HMAC":
-    """Signatur einer Anfrage ohne Inhalt – der Inhalt kommt mit update() dazu (auch in Stücken)."""
+    """Signatur ohne Inhalt; der kommt mit update() dazu."""
     return hmac.new(key.encode(), f"{method}\n{path}\n{ts}\n".encode(), hashlib.sha256)
 
 
@@ -151,8 +179,7 @@ def sign(key: str, method: str, path: str, ts: str, body: bytes) -> str:
 
 
 def safe_file_name(name: str) -> str:
-    """Dateiname ohne Pfad und ohne unter Windows verbotene Zeichen – nur zur Anzeige; gespeichert wird unter einer
-    zufälligen ID."""
+    """Name zur Anzeige, ohne Pfad und verbotene Zeichen; gespeichert wird unter einer zufälligen ID."""
     name = re.split(r"[\\/]", str(name or ""))[-1]
     name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
     stem = name.split(".")[0].upper()
@@ -162,13 +189,12 @@ def safe_file_name(name: str) -> str:
 
 
 def valid_file_id(fid) -> bool:
-    """Ist fid eine Datei-ID des Gastgebers? Eine ID wie „../../x“ schriebe sonst irgendwohin."""
+    """Schützt vor IDs wie „../../x“."""
     return isinstance(fid, str) and bool(FILE_ID_RE.fullmatch(fid))
 
 
 def make_invite(host: str, port: int, key: str, room: str, guest: str = "") -> str:
-    """Einladungscode (Adresse, Port, Raumname, Schlüssel). guest: Kennung eines eigenen Schlüssels nach dem
-    Anklopfen."""
+    """Einladungscode; guest: Kennung eines eigenen Schlüssels nach dem Anklopfen."""
     d = {"v": PROTOCOL, "h": host, "p": port, "k": key, "r": room}
     if guest:
         d["g"] = guest
@@ -195,7 +221,7 @@ def valid_name(name: str) -> bool:
 
 
 def mentions(text: str) -> set[str]:
-    """Alle @Namen einer Nachricht (kleingeschrieben)."""
+    """Alle @Namen, kleingeschrieben."""
     return {m.lower() for m in re.findall(r"(?<![\w@])@([A-Za-z0-9ÄÖÜäöüß._-]{2,24})", text or "")}
 
 
@@ -204,21 +230,21 @@ def _clean_line(value, limit: int) -> str:
 
 
 def _clean_ask(value) -> dict | None:
-    """Rückfrage einer KI: {"chain": [wartende KI-Namen]} – gegen Rückfragen im Kreis."""
+    """Rückfrage einer KI: {"chain": [wartende KIs]} gegen Rückfragen im Kreis."""
     if not isinstance(value, dict) or not isinstance(value.get("chain"), list):
         return None
     return {"chain": [n for n in value["chain"][:10] if isinstance(n, str) and valid_name(n)]}
 
 
 def _clean_tools(value) -> dict:
-    """Werkzeuge einer KI für die Anzeige – nur kurze Namen mit Ja/Nein."""
+    """Werkzeuge einer KI für die Anzeige."""
     if not isinstance(value, dict):
         return {}
     return {str(k)[:20]: bool(v) for k, v in list(value.items())[:10]}
 
 
 def _clean_ctx(value) -> list[int] | None:
-    """[belegt, gesamt] als zwei plausible ganze Zahlen – alles andere wird verworfen."""
+    """[belegt, gesamt] als plausible ganze Zahlen."""
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         return None
     used, total = value
@@ -228,20 +254,21 @@ def _clean_ctx(value) -> list[int] | None:
 
 
 def _tailscale_exe() -> str | None:
-    exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
+    exe = plattform.which("tailscale") or (r"C:\Program Files\Tailscale\tailscale.exe" if plattform.WINDOWS else
+                                           "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
     return exe if Path(exe).exists() else None
 
 
 def tailscale_status(addrs: list[tuple[str, str]] | None = None) -> str:
-    """"verbunden", "nicht verbunden" oder "" (nicht installiert). addrs: schon ermittelte local_addresses()."""
+    """"verbunden", "nicht verbunden" oder "" (nicht installiert)."""
     if any(kind == "Tailscale" for _, kind in (local_addresses() if addrs is None else addrs)):
         return "verbunden"
     return "nicht verbunden" if _tailscale_exe() else ""
 
 
 def local_addresses() -> list[tuple[str, str]]:
-    """[(IPv4, Art)] der eigenen Adressen, Tailscale zuerst; 169.254.x.x fehlt (nicht erreichbar)."""
-    ips = set()
+    """[(IPv4, Art)], Tailscale zuerst."""
+    ips = {plattform.own_address()} - {""}  # unter Linux kennt der eigene Rechnername oft nur 127.0.1.1
     try:
         ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
     except OSError:
@@ -250,7 +277,7 @@ def local_addresses() -> list[tuple[str, str]]:
     if exe:
         try:
             r = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                               creationflags=plattform.NO_WINDOW)
             ips.update(x.strip() for x in r.stdout.split() if x.strip())
         except (OSError, subprocess.SubprocessError):
             pass
@@ -278,30 +305,28 @@ class RoomServer:
         self.store = store
         self.cond = threading.Condition()
         self.members: dict[str, dict] = {}
-        self.messages: dict[str, dict] = {}       # Einfügereihenfolge = Chatreihenfolge
+        self.messages: dict[str, dict] = {}
         self.events: deque = deque(maxlen=8000)
         self.seq = 0
         self._next = 0
         self._posts: dict[str, deque] = {}
-        self.files: dict[str, dict] = {}          # Datei-ID → name, size, sha256, author, time (liegt in _dateien/)
-        self.project: projekt.ProjectFolder | None = None  # gemeinsamer Projektordner (set_project)
-        self.main = {"text": "", "by": "", "time": ""}     # Hauptauftrag: legen die Menschen fest, KIs lesen ihn nur
-        self.tasks: list[dict] = []                        # gemeinsame Aufgabenliste (_task)
+        self.files: dict[str, dict] = {}          # Datei-ID → Angaben; liegt in …_dateien/
+        self.project: projekt.ProjectFolder | None = None  # gemeinsamer Projektordner
+        self.main = {"text": "", "by": "", "time": ""}     # Hauptauftrag: KIs lesen ihn nur
+        self.tasks: list[dict] = []                        # gemeinsame Aufgabenliste
         self._task_next = 0
-        # Nur der eigene Teilnehmer des Gastgebers kennt dieses Zeichen (verbindet sich lokal) – daran erkennt ihn der
-        # Server
+        # daran erkennt der Server den eigenen Teilnehmer des Gastgebers
         self.host_token = secrets.token_hex(16)
-        # Anklopfen: eigene Schlüssel zugelassener Teilnehmer (gespeichert) und offene Anfragen; on_knock meldet eine
-        # neue (aus einem Server-Thread)
+        # Anklopfen: Schlüssel zugelassener Teilnehmer und offene Anfragen
         self.guests: dict[str, dict] = {}
         self.knocks: dict[str, dict] = {}
         self.on_knock = None
-        self.owner = ""                                    # Name des Gastgebers – zeigt die Raumsuche an
-        self.discoverable = True                           # auf die Raumsuche im Heimnetz antworten
-        self.discovery_port = DEFAULT_PORT                 # UDP-Port der Raumsuche (Tests: ein anderer)
+        self.owner = ""                                    # Name des Gastgebers für die Raumsuche
+        self.discoverable = True
+        self.discovery_port = DEFAULT_PORT                 # für Tests änderbar
         self._udp: socket.socket | None = None
         self._uploads = threading.BoundedSemaphore(MAX_PENDING_UPLOADS)
-        self._request_ids: dict[str, int] = {}             # schon gesehene Anfrage-IDs → gültig bis (Zeitstempel)
+        self._request_ids: dict[str, int] = {}             # Anfrage-ID → gültig bis
         self._request_lock = threading.Lock()
         self._dirty = False
         self.httpd: ThreadingHTTPServer | None = None
@@ -314,10 +339,10 @@ class RoomServer:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
-            # Höchstens so lange auf das nächste Stück warten – sonst hielte jede stumme Verbindung einen Thread fest
+            # sonst hielte jede stumme Verbindung einen Thread fest
             timeout = SOCKET_TIMEOUT
 
-            def log_message(self, *args):  # keine Konsolenausgabe
+            def log_message(self, *args):
                 pass
 
             def do_GET(self):
@@ -331,46 +356,11 @@ class RoomServer:
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         threading.Thread(target=self._housekeeping, daemon=True).start()
-        if self.discoverable and (self._lan_bind() or self.bind == "127.0.0.1" and self.discovery_port != DEFAULT_PORT):
-            threading.Thread(target=self._discovery, daemon=True).start()
+        if self.discoverable and (in_lan(self.bind) or self.bind == "127.0.0.1" and self.discovery_port != DEFAULT_PORT):
+            threading.Thread(target=answer_search, args=(self, DISCOVERY_MAGIC, self._search_info), daemon=True).start()
 
-    def _lan_bind(self) -> bool:
-        """Nur ein Raum, der im Heimnetz erreichbar ist, antwortet auf die Raumsuche (nicht „nur dieser PC“)."""
-        if self.bind == "0.0.0.0":
-            return True
-        try:
-            a = ipaddress.ip_address(self.bind)
-        except ValueError:
-            return False
-        return a.version == 4 and a.is_private and not a.is_loopback
-
-    def _discovery(self):
-        """Raumsuche: auf die UDP-Rundfrage DISCOVERY_MAGIC mit Raumname, Port und Gastgeber antworten."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # mehrere Räume auf einem Rechner
-            sock.bind(("" if self.bind == "0.0.0.0" else self.bind, self.discovery_port))
-        except OSError:
-            sock.close()
-            return
-        sock.settimeout(1.0)
-        self._udp = sock
-        while self.httpd:
-            try:
-                data, addr = sock.recvfrom(256)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            if data.strip() != DISCOVERY_MAGIC:
-                continue
-            reply = json.dumps({"v": PROTOCOL, "room": self.room, "port": self.port, "owner": self.owner},
-                               ensure_ascii=False).encode("utf-8")
-            try:
-                sock.sendto(reply, addr)
-            except OSError:
-                pass
-        sock.close()
+    def _search_info(self) -> dict:
+        return {"v": PROTOCOL, "room": self.room, "port": self.port, "owner": self.owner}
 
     def stop(self):
         if self.httpd:
@@ -426,14 +416,12 @@ class RoomServer:
             self._dirty = False
         try:
             self.store.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.store.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self.store)
+            plattform.write_file(self.store, json.dumps(data, ensure_ascii=False))
         except OSError:
             pass
 
     def _housekeeping(self):
-        """Alle paar Sekunden: Teilnehmer ohne Lebenszeichen als offline markieren, Verlauf speichern."""
+        """Alle paar Sekunden: Teilnehmer ohne Lebenszeichen auf offline, Verlauf speichern."""
         while self.httpd:
             time.sleep(5)
             changed = False
@@ -472,21 +460,19 @@ class RoomServer:
         while len(self.messages) > MAX_MESSAGES:
             self.messages.pop(next(iter(self.messages)))
         self._dirty = True
-        # Kopie: _patch schreibt msg weiter – sonst hängte der Teilnehmer die Fortsetzung doppelt an
+        # Kopie: _patch schreibt msg weiter, die Fortsetzung hinge sonst doppelt an
         self._emit({"type": "message", "message": dict(msg)})
         return msg
 
     def snapshot(self) -> dict:
-        """Stand zum Zeitpunkt seq (nur mit self.cond) – Kopien, weil erst nach dem Freigeben der Sperre verschickt
-        wird."""
+        """Stand bei seq (nur mit self.cond) – Kopien, weil erst nach dem Freigeben der Sperre verschickt wird."""
         return {"room": self.room, "seq": self.seq, "members": self._public_members(),
                 "messages": [dict(m) for m in self.messages.values()],
                 "project": self.project.info() if self.project else None, "main": dict(self.main),
                 "tasks": [dict(t) for t in self.tasks]}
 
     def set_project(self, root: Path | None, write: bool = True, by: str = ""):
-        """Projektordner freigeben (root) bzw. beenden (None), mit Hinweis im Verlauf; die anderen erfahren nur den
-        Ordnernamen."""
+        """Projektordner freigeben bzw. beenden (None); die anderen erfahren nur den Ordnernamen."""
         with self.cond:
             self.project = projekt.ProjectFolder(root, write, self._versions_dir()) if root else None
             info = self.project.info() if self.project else None
@@ -502,22 +488,22 @@ class RoomServer:
         body = None
         try:
             route = urllib.parse.urlparse(h.path)
-            if route.path == "/api/knock":  # Anklopfen: ohne Signatur – den Schlüssel gibt es ja erst danach
+            if route.path == "/api/knock":  # ohne Signatur: den Schlüssel gibt es erst danach
                 self._reply(h, 200, self._knock_route(h, method, route))
                 return
-            # Rohdaten statt JSON, eigene Grenze: geteilte Datei bzw. Datei für den Projektordner
+            # Rohdaten statt JSON
             upload = method == "POST" and route.path in ("/api/upload", "/api/project/upload")
             length = h.headers.get("Content-Length") or "0"
-            # nur Ziffern: „-1“ läse sonst ohne Grenze
+            # nur Ziffern: „-1“ läse ohne Grenze
             if not (length.isascii() and length.isdigit()):
                 raise RoomError(400, "Ungültige Länge der Anfrage.")
             length = int(length)
             if length > (MAX_FILE if upload else MAX_BODY):
                 raise RoomError(413, "Datei zu groß (höchstens 100 MB)." if upload else "Anfrage zu groß.")
-            if upload:  # Zeitstempel schon vor dem Lesen prüfen, Inhalt in eine temporäre Datei
+            if upload:  # Zeitstempel schon vor dem Lesen prüfen
                 ts, mac = self._start_signature(h, method)
                 body = self._read_upload(h, length, mac)
-            else:  # höchstens MAX_BODY – erst lesen, damit auch Fehlermeldungen sauber ankommen
+            else:  # erst lesen, damit auch Fehlermeldungen ankommen
                 body = h.rfile.read(length) if length else b""
                 if len(body) != length:
                     raise ConnectionError("Verbindung abgebrochen.")
@@ -542,12 +528,12 @@ class RoomServer:
             if not handler:
                 raise RoomError(404, "Unbekannter Pfad.")
             result = handler(data, query)
-            if isinstance(result, Path):  # /api/file: Datei direkt von der Festplatte schicken
+            if isinstance(result, Path):  # Datei direkt von der Festplatte
                 self._reply_file(h, result)
             else:
                 self._reply(h, 200, result)
         except RoomError as e:
-            h.close_connection = True  # evtl. ungelesener Inhalt – die Verbindung nicht weiterverwenden
+            h.close_connection = True  # evtl. ungelesener Inhalt
             self._reply(h, e.code, {"error": str(e)})
         except (ValueError, KeyError, TypeError, RecursionError) as e:
             h.close_connection = True
@@ -559,7 +545,7 @@ class RoomServer:
                 body.close()
 
     def _start_signature(self, h, method: str) -> tuple[int, "hmac.HMAC"]:
-        """Zeitstempel prüfen und die Signatur (wie sign()) beginnen – der Inhalt kommt beim Lesen dazu."""
+        """Zeitstempel prüfen und die Signatur beginnen."""
         ts = h.headers.get("X-MS-Zeit", "")
         if not (ts.isascii() and ts.isdigit()) or abs(time.time() - int(ts)) > MAX_CLOCK_SKEW:
             raise RoomError(401, "Zeitstempel fehlt oder weicht zu stark ab (Uhrzeit der Rechner prüfen).")
@@ -592,7 +578,7 @@ class RoomServer:
                 self.knocks.pop(kid, None)
 
     def _knock(self, d: dict, ip: str) -> dict:
-        """Neue Anfrage: Namen prüfen, Schlüssel berechnen (er bleibt hier), die Oberfläche fragen lassen."""
+        """Neue Anfrage; die Oberfläche des Gastgebers entscheidet."""
         name, ai = str(d.get("name", "")).strip(), str(d.get("ai", "")).strip()
         if not valid_name(name) or not valid_name(ai) or name.lower() == ai.lower():
             raise RoomError(400, "Namen: 2–24 Zeichen, nur Buchstaben, Ziffern, Punkt, Binde- und Unterstrich; dein "
@@ -624,7 +610,7 @@ class RoomServer:
         return {"id": kid, "pub": format(dh_public(private), "x"), "room": self.room}
 
     def _knock_status(self, q: dict) -> dict:
-        """Long-Polling des Wartenden: „wartet“, „zugelassen“, „abgelehnt“ oder „unbekannt“ – nie der Schlüssel."""
+        """Long-Polling: „wartet“, „zugelassen“, „abgelehnt“ oder „unbekannt“."""
         kid = str(q.get("id", ""))
         deadline = time.time() + min(KNOCK_WAIT, max(0.0, float(q.get("wait", KNOCK_WAIT))))
         with self.cond:
@@ -637,8 +623,7 @@ class RoomServer:
                 self.cond.wait(max(0.05, deadline - time.time()))
 
     def decide(self, kid: str, allow: bool) -> bool:
-        """Entscheidung des Gastgebers (nur aus seiner Oberfläche); zugelassen gilt der Schlüssel ab jetzt. → False,
-        wenn die Anfrage nicht mehr offen ist."""
+        """Entscheidung des Gastgebers → False, wenn die Anfrage nicht mehr offen ist."""
         with self.cond:
             k = self.knocks.get(kid)
             if not k or k["status"] != "wartet":
@@ -653,7 +638,7 @@ class RoomServer:
         return True
 
     def revoke(self, kid: str) -> bool:
-        """Eigenen Schlüssel eines Teilnehmers wieder entziehen – seine nächste Anfrage scheitert."""
+        """Einem Teilnehmer den eigenen Schlüssel entziehen."""
         with self.cond:
             gone = self.guests.pop(kid, None)
         if gone:
@@ -661,8 +646,7 @@ class RoomServer:
         return bool(gone)
 
     def _read_upload(self, h, length: int, mac):
-        """Upload (bis 100 MB) lesen und signieren – in eine temporäre Datei (vor der Prüfung soll niemand den Speicher
-        füllen), höchstens MAX_PENDING_UPLOADS gleichzeitig."""
+        """Upload lesen und signieren, in eine temporäre Datei: vor der Prüfung soll niemand den Speicher füllen."""
         if not self._uploads.acquire(timeout=UPLOAD_WAIT):
             raise RoomError(503, "Gerade laufen zu viele Uploads – bitte gleich noch einmal versuchen.")
         f = tempfile.SpooledTemporaryFile(max_size=1 << 20)
@@ -684,8 +668,7 @@ class RoomServer:
             self._uploads.release()
 
     def _check_replay(self, rid: str, ts: int):
-        """Jede Anfrage-ID gilt nur einmal (gegen wiederholte mitgeschnittene Anfragen); ältere Monhip-Versionen
-        schicken keine."""
+        """Schutz vor wiederholten mitgeschnittenen Anfragen; ältere Fassungen schicken keine ID."""
         if not rid:
             return
         if len(rid) > 64:
@@ -694,7 +677,7 @@ class RoomServer:
         with self._request_lock:
             if rid in self._request_ids:
                 raise RoomError(409, "Diese Anfrage kam schon einmal – Wiederholung abgewiesen.")
-            if len(self._request_ids) >= 4096:  # abgelaufene vergessen (ihr Zeitstempel wird ohnehin abgelehnt)
+            if len(self._request_ids) >= 4096:  # abgelaufene vergessen
                 self._request_ids = {k: v for k, v in self._request_ids.items() if v >= now}
             self._request_ids[rid] = ts + MAX_CLOCK_SKEW + 1
 
@@ -739,13 +722,13 @@ class RoomServer:
         with self.cond:
             old = None
             for m in list(self.members.values()):
-                if client and m.get("client") == client:  # dieselbe Monhip-Installation kommt wieder
+                if client and m.get("client") == client:  # dieselbe Installation kommt wieder
                     old = m
                     continue
                 taken = {m["name"].lower(), m["ai"].lower()}
                 if name.lower() in taken or ai.lower() in taken:
                     if m["name"].lower() == name.lower() and not m["online"]:
-                        old = m  # derselbe Name, alter Eintrag ist offline
+                        old = m  # alter Eintrag ist offline
                     else:
                         raise RoomError(409, f"Der Name „{name if name.lower() in taken else ai}“ ist im Raum "
                                              "schon vergeben.")
@@ -777,8 +760,7 @@ class RoomServer:
                 if remaining <= 0:
                     break
                 self.cond.wait(remaining)
-            # Die Nummern sind lückenlos: neu sind genau die letzten seq − since (statt unter der Sperre alles zu
-            # durchsuchen)
+            # die Nummern sind lückenlos: neu sind genau die letzten seq − since
             new = list(itertools.islice(reversed(self.events), max(0, self.seq - since)))
             return {"seq": self.seq, "events": new[::-1]}
 
@@ -800,14 +782,13 @@ class RoomServer:
                 "owner": m["name"], "text": text, "content": content, "files": self._clean_files(d.get("files")),
                 "done": kind == "human" or bool(d.get("done")), "model": m["model"] if kind == "ai" else "",
                 "nonce": str(d.get("nonce", ""))[:40],
-                # Antwort einer KI auf diese Nachricht (Rückfragen); nur bekannte IDs
+                # Rückfrage einer KI; nur bekannte IDs
                 "reply_to": d["reply_to"] if isinstance(d.get("reply_to"), str) and d["reply_to"] in self.messages
                 else ""})
             return {"id": msg["id"]}
 
     def _clean_files(self, files) -> list[dict]:
-        """Datei-Angaben einer Nachricht (höchstens 10): Name und Größe vom Gastgeber, unbekannte IDs fallen weg (nur
-        unter cond)."""
+        """Name und Größe kommen vom Gastgeber, unbekannte IDs fallen weg."""
         out = []
         for f in (files if isinstance(files, list) else [])[:10]:
             if not isinstance(f, dict):
@@ -820,7 +801,7 @@ class RoomServer:
         return out
 
     def _patch(self, d: dict, _q) -> dict:
-        """Eine KI schreibt ihre laufende Antwort fort: Text, Werkzeuge, Dateien, fertig."""
+        """Eine KI schreibt ihre laufende Antwort fort."""
         with self.cond:
             m = self._get_member(d.get("member"))
             msg = self.messages.get(d.get("id", ""))
@@ -837,9 +818,9 @@ class RoomServer:
                                 | {"ok": t.get("ok") if t.get("ok") in (True, False, None) else None}
                                 for t in d["tools"][:50] if isinstance(t, dict)]
                 event["tools"] = msg["tools"]
-            if isinstance(d.get("files"), list):  # von der KI geteilte Dateien (immer die ganze Liste)
+            if isinstance(d.get("files"), list):  # immer die ganze Liste
                 msg["files"] = event["files"] = self._clean_files(d["files"])
-            if d.get("ask") is not None:  # die Nachricht endet mit einer Rückfrage an eine andere KI (ki_fragen)
+            if d.get("ask") is not None:  # Rückfrage an eine andere KI
                 msg["ask"] = event["ask"] = _clean_ask(d["ask"])
             if d.get("done"):
                 msg["done"] = True
@@ -851,15 +832,15 @@ class RoomServer:
         return self.store.with_name(self.store.stem + "_dateien") if self.store else None
 
     def _versions_dir(self) -> Path | None:
-        """Alte Fassungen geänderter/gelöschter Dateien des Projektordners (nur beim Gastgeber)."""
+        """Alte Fassungen aus dem Projektordner."""
         return self.store.with_name(self.store.stem + "_projekt_alt") if self.store else None
 
     def _project(self, d: dict, _q) -> dict:
-        """Dateiaktion einer KI im gemeinsamen Projektordner (projekt.ProjectFolder)."""
+        """Dateiaktion einer KI im gemeinsamen Projektordner."""
         with self.cond:
             m = self._get_member(d.get("member"))
         op = str(d.get("op", ""))
-        if op in ("put", "file"):  # nur über die eigenen Endpunkte (Rohdaten), nicht als JSON
+        if op in ("put", "file"):  # nur über die eigenen Endpunkte
             raise RoomError(400, "Unbekannte Aktion.")
         return self._project_run(m, op, d.get("args") or {})
 
@@ -874,21 +855,18 @@ class RoomServer:
             raise RoomError(e.code, str(e)) from None
 
     def _project_upload(self, body, q: dict) -> dict:
-        """Datei vom Rechner einer KI in den Projektordner (Rohdaten als Datei-Objekt, höchstens MAX_FILE)."""
         with self.cond:
             m = self._get_member(q.get("member", ""))
         return self._project_run(m, "put", {"path": q.get("path", ""), "data": body.read(),
                                             "overwrite": q.get("overwrite") == "1"})
 
     def _project_file(self, _d, q: dict) -> Path:
-        """Datei aus dem Projektordner auf den Rechner einer KI (wird direkt von der Festplatte geschickt)."""
         with self.cond:
             m = self._get_member(q.get("member", ""))
         return self._project_run(m, "file", {"path": q.get("path", "")})["path"]
 
     def _upload(self, body, q: dict) -> dict:
-        """Datei eines Teilnehmers unter zufälliger ID speichern; body (temporäre Datei) wird in Stücken kopiert und
-        gehasht."""
+        """Datei eines Teilnehmers unter zufälliger ID speichern."""
         folder = self._files_dir()
         if not folder:
             raise RoomError(501, "Dieser Raum kann keine Dateien speichern.")
@@ -933,20 +911,20 @@ class RoomServer:
             m = self._get_member(d.get("member"))
             if "model" in d:
                 m["model"] = str(d["model"])[:80]
-            for k in ("ai_ready", "busy"):  # nur Ja/Nein – die anderen zeigen es an
+            for k in ("ai_ready", "busy"):
                 if k in d:
                     m[k] = bool(d[k])
             if "tools" in d:
                 m["tools"] = _clean_tools(d["tools"])
-            if "ctx" in d:  # Füllstand des Kontexts der KI: [belegt, gesamt]
+            if "ctx" in d:  # [belegt, gesamt]
                 m["ctx"] = _clean_ctx(d["ctx"])
-            if "status" in d:  # Teamstand: kurze Statuszeile der KI für die anderen
+            if "status" in d:  # kurze Statuszeile der KI
                 m["status"] = _clean_line(d["status"], STATUS_MAX)
             self._emit_members()
             return {"ok": True}
 
     def _main(self, d: dict, _q) -> dict:
-        """Hauptauftrag setzen: jeder Teilnehmer darf; eine KI nicht (kein Werkzeug dafür)."""
+        """Hauptauftrag setzen: jeder Teilnehmer, aber keine KI."""
         text = str(d.get("text", "")).strip()
         if len(text) > MAIN_MAX:
             raise RoomError(413, f"Der Hauptauftrag ist zu lang (höchstens {MAIN_MAX} Zeichen).")
@@ -958,14 +936,14 @@ class RoomServer:
             return {"ok": True}
 
     def _stop(self, d: dict, _q) -> dict:
-        """„Alle KIs stoppen“: jeder Rechner hält daraufhin die Antwort seiner KI an (nichts im Verlauf)."""
+        """Jeder Rechner hält daraufhin die Antwort seiner KI an."""
         with self.cond:
             m = self._get_member(d.get("member"))
             self._emit({"type": "stop", "by": m["name"]})
             return {"ok": True}
 
     def _participant(self, name) -> str:
-        """Teilnehmer- oder KI-Name in der Schreibweise des Raums ("" = niemand); unbekannt → Fehler."""
+        """Name in der Schreibweise des Raums ("" = niemand)."""
         name = str(name or "").strip().lstrip("@")
         if not name:
             return ""
@@ -976,7 +954,7 @@ class RoomServer:
         raise RoomError(404, f"„{name}“ ist nicht im Raum.")
 
     def _task(self, d: dict, _q) -> dict:
-        """Gemeinsame Aufgabenliste: add, claim, assign, done, reopen, edit, remove. who = Teilnehmer oder seine KI."""
+        """Gemeinsame Aufgabenliste; who = Teilnehmer oder seine KI."""
         op = str(d.get("op", ""))
         with self.cond:
             m = self._get_member(d.get("member"))
@@ -1038,13 +1016,11 @@ class RoomServer:
 # ---------------------------------------------------------------- Teilnehmer
 
 class RoomClient:
-    """Verbindung eines Teilnehmers zum Gastgeber. on_event(art, daten) aus dem Hintergrund-Thread: snapshot, event,
-    state."""
+    """Verbindung eines Teilnehmers. on_event(art, daten) aus dem Hintergrund-Thread: snapshot, event, state."""
 
     def __init__(self, host: str, port: int, key: str, profile: dict, on_event, guest: str = ""):
-        host = f"[{host}]" if ":" in host else host
-        self.base, self.key, self.profile, self.on_event = f"http://{host}:{port}", key, dict(profile), on_event
-        self.guest = guest  # Kennung des eigenen Schlüssels nach dem Anklopfen ("" = Raumschlüssel)
+        self.base, self.key, self.profile, self.on_event = base_url(host, port), key, dict(profile), on_event
+        self.guest = guest  # Kennung des eigenen Schlüssels, "" = Raumschlüssel
         self.member: str | None = None
         self.seq = 0
         self.running = False
@@ -1065,11 +1041,10 @@ class RoomClient:
             return json.loads(r.read() or b"{}")
 
     def download(self, fid: str, dest: Path):
-        """Geteilte Datei nach dest holen (erst als .part, dann umbenannt)."""
         self._fetch_to(f"/api/file?{urllib.parse.urlencode({'member': self.member, 'id': fid})}", dest)
 
     def project_upload(self, path: Path, target: str, overwrite: bool = False) -> dict:
-        """Datei von diesem Rechner in den Projektordner des Gastgebers (target relativ zum Projektordner)."""
+        """target: relativ zum Projektordner des Gastgebers."""
         path = Path(path)
         if path.stat().st_size > MAX_FILE:
             raise RoomError(413, f"„{path.name}“ ist zu groß (höchstens 100 MB).")
@@ -1078,11 +1053,10 @@ class RoomClient:
             return json.loads(r.read() or b"{}")
 
     def project_download(self, rel: str, dest: Path):
-        """Datei aus dem Projektordner des Gastgebers nach dest auf diesem Rechner."""
         self._fetch_to(f"/api/project/file?{urllib.parse.urlencode({'member': self.member, 'path': rel})}", dest)
 
     def _fetch_to(self, path: str, dest: Path):
-        """GET path → Datei dest (erst als .part, dann umbenannt – ein Abbruch hinterlässt nichts Halbes)."""
+        """Erst als .part, dann umbenannt: ein Abbruch hinterlässt nichts Halbes."""
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".part")
@@ -1099,8 +1073,7 @@ class RoomClient:
             tmp.unlink(missing_ok=True)
 
     def _open(self, method: str, path: str, body: bytes | Path, content_type: str, timeout: float):
-        """Signierte Anfrage. body: Bytes oder Datei (Path) – die wird in Stücken signiert und gesendet."""
-        # mitsignierte Zufalls-ID: der Gastgeber nimmt jede Anfrage nur einmal an
+        """Signierte Anfrage; eine Datei als body wird in Stücken signiert und gesendet."""
         path += ("&" if "?" in path else "?") + f"{REQUEST_ID}={secrets.token_hex(12)}"
         ts = str(int(time.time()))
         mac, headers, upload = _signer(self.key, method, path, ts), {"Content-Type": content_type, "X-MS-Zeit": ts}, None
@@ -1122,11 +1095,7 @@ class RoomClient:
         try:
             return _direct.open(req, timeout=timeout)
         except urllib.error.HTTPError as e:
-            try:
-                msg = json.loads(e.read() or b"{}").get("error") or e.reason
-            except ValueError:
-                msg = e.reason
-            raise RoomError(e.code, str(msg)) from None
+            raise RoomError(e.code, reply_error(e.read()) or str(e.reason)) from None
         finally:
             if upload:  # urlopen kehrt erst zurück, wenn alles gesendet ist
                 upload.close()
@@ -1166,7 +1135,7 @@ class RoomClient:
                 self._set_state("ok")
                 delay = 1.0
             except RoomError as e:
-                if e.code == 404 and self.running:  # Gastgeber kennt uns nicht mehr (z. B. neu gestartet)
+                if e.code == 404 and self.running:  # Gastgeber neu gestartet
                     try:
                         self.on_event("snapshot", self.join())
                         continue
@@ -1206,19 +1175,18 @@ class RoomClient:
         self._req("POST", "/api/patch", data)
 
     def stop_all(self):
-        """Alle KIs im Raum anhalten."""
         self._req("POST", "/api/stop", {"member": self.member})
 
     def task(self, op: str, who: str = "", **args) -> dict:
-        """Aufgabenliste ändern (op siehe RoomServer._task); who = Name des Teilnehmers oder seiner KI."""
+        """Aufgabenliste ändern; who = Teilnehmer oder seine KI."""
         return self._req("POST", "/api/task", {"member": self.member, "op": op, "who": who, **args})
 
     def set_main(self, text: str):
-        """Hauptauftrag des Raums ersetzen (leer = keiner)."""
+        """Hauptauftrag des Raums, leer = keiner."""
         self._req("POST", "/api/main", {"member": self.member, "text": text})
 
     def project(self, op: str, args: dict) -> dict:
-        """Aktion im gemeinsamen Projektordner des Gastgebers (list, read, search, write, edit, mkdir, delete)."""
+        """Aktion im Projektordner: list, read, search, write, edit, mkdir, delete."""
         return self._req("POST", "/api/project", {"member": self.member, "op": op, "args": args}, timeout=120)
 
     def update_member(self, **fields):
@@ -1233,11 +1201,10 @@ class RoomClient:
             pass
 
 
-# ---------------------------------------------------------------- Raumsuche und Anklopfen (Teilnehmer)
+# ---------------------------------------------------------------- Raumsuche und Anklopfen
 
 def _broadcasts() -> set[str]:
-    """Ziele der Rundfrage: allgemein und das /24-Netz je eigener Adresse (Router lassen 255.255.255.255 nicht immer
-    durch)."""
+    """Allgemeine Adresse und das /24-Netz je eigener Adresse (Router lassen 255.255.255.255 nicht immer durch)."""
     out = {"255.255.255.255"}
     for ip, kind in local_addresses():
         if kind == "Heimnetz":
@@ -1245,8 +1212,46 @@ def _broadcasts() -> set[str]:
     return out
 
 
-def discover(timeout: float = DISCOVERY_WAIT, port: int = DEFAULT_PORT, targets=None) -> list[dict]:
-    """Räume im Heimnetz: [{"host", "port", "room", "owner"}] – blockiert etwa timeout Sekunden. targets: für Tests."""
+def in_lan(bind: str) -> bool:
+    """Im Heimnetz erreichbar? Nur dann wird auf die Suche geantwortet."""
+    if bind in ("0.0.0.0", ""):
+        return True
+    try:
+        a = ipaddress.ip_address(bind)
+    except ValueError:
+        return False
+    return a.version == 4 and a.is_private and not a.is_loopback
+
+
+def answer_search(server, magic: bytes, info):
+    """Auf die UDP-Rundfrage magic mit info() antworten, solange server (Raum oder Rechenstation) läuft."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # mehrere Räume auf einem Rechner
+        sock.bind(("" if server.bind in ("0.0.0.0", "") else server.bind, server.discovery_port))
+    except OSError:
+        sock.close()
+        return
+    sock.settimeout(1.0)
+    server._udp = sock
+    while server.httpd:
+        try:
+            data, addr = sock.recvfrom(256)
+        except (TimeoutError, ConnectionResetError):  # Windows meldet so, dass der letzte Fragende schon weg war
+            continue
+        except OSError:
+            break
+        if data.strip() == magic:
+            try:
+                sock.sendto(json.dumps(info(), ensure_ascii=False).encode("utf-8"), addr)
+            except OSError:
+                pass
+    sock.close()
+
+
+def ask_lan(magic: bytes, port: int, timeout: float, targets, read) -> list[dict]:
+    """Rundfrage im Heimnetz: read(Antwort, Host) → {"host", "port", …}, ValueError bei Unbrauchbarem. targets: diese
+    Adressen statt aller (Tests)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     found: dict[tuple[str, int], dict] = {}
     try:
@@ -1254,45 +1259,36 @@ def discover(timeout: float = DISCOVERY_WAIT, port: int = DEFAULT_PORT, targets=
         sock.settimeout(0.2)
         for target in targets or _broadcasts():
             try:
-                sock.sendto(DISCOVERY_MAGIC, (target, port))
+                sock.sendto(magic, (target, port))
             except OSError:
                 pass
         end = time.time() + timeout
         while time.time() < end:
             try:
                 data, addr = sock.recvfrom(2048)
-            except socket.timeout:
+            except (TimeoutError, ConnectionResetError):
                 continue
             except OSError:
                 break
             try:
-                d = json.loads(data.decode("utf-8"))
-                room_port = int(d["port"])
-                name = str(d["room"])[:60]
-            except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+                entry = read(json.loads(data.decode("utf-8")), addr[0])
+            except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-            if 0 < room_port < 65536 and name:
-                found[(addr[0], room_port)] = {"host": addr[0], "port": room_port, "room": name,
-                                               "owner": str(d.get("owner", ""))[:24]}
+            found[(addr[0], entry["port"])] = entry
     finally:
         sock.close()
-    return sorted(found.values(), key=lambda r: (r["room"].lower(), r["host"]))
+    return list(found.values())
 
 
-def _plain(url: str, data: dict | None = None, timeout: float = 15) -> dict:
-    """Unsignierte Anfrage (nur fürs Anklopfen)."""
-    body = json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, method="POST" if data is not None else "GET",
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with _direct.open(req, timeout=timeout) as r:
-            return json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        try:
-            msg = json.loads(e.read() or b"{}").get("error") or e.reason
-        except ValueError:
-            msg = e.reason
-        raise RoomError(e.code, str(msg)) from None
+def discover(timeout: float = DISCOVERY_WAIT, port: int = DEFAULT_PORT, targets=None) -> list[dict]:
+    """[{"host", "port", "room", "owner"}] im Heimnetz; blockiert etwa timeout Sekunden."""
+    def read(d: dict, host: str) -> dict:
+        name, room_port = str(d["room"])[:60], int(d["port"])
+        if not name or not 0 < room_port < 65536:
+            raise ValueError(room_port)
+        return {"host": host, "port": room_port, "room": name, "owner": str(d.get("owner", ""))[:24]}
+
+    return sorted(ask_lan(DISCOVERY_MAGIC, port, timeout, targets, read), key=lambda r: (r["room"].lower(), r["host"]))
 
 
 class Knock:
@@ -1301,10 +1297,10 @@ class Knock:
 
     def __init__(self, host: str, port: int, name: str, ai: str, client: str = ""):
         self.host, self.port = host, port
-        self.base = f"http://{f'[{host}]' if ':' in host else host}:{port}"
+        self.base = base_url(host, port)
         private = dh_private()
-        res = _plain(self.base + "/api/knock", {"name": name, "ai": ai, "client": client,
-                                                 "pub": format(dh_public(private), "x")})
+        res = ask_plain(self.base + "/api/knock", {"name": name, "ai": ai, "client": client,
+                                                   "pub": format(dh_public(private), "x")})
         try:
             self.id, self.room = str(res["id"]), str(res.get("room") or "Raum")[:60]
             if not GUEST_RE.fullmatch(self.id):
@@ -1314,7 +1310,7 @@ class Knock:
             raise RoomError(502, "Der Gastgeber hat unerwartet geantwortet.") from None
 
     def status(self, wait: float = KNOCK_WAIT) -> str:
-        res = _plain(f"{self.base}/api/knock?id={self.id}&wait={wait:g}", timeout=wait + 15)
+        res = ask_plain(f"{self.base}/api/knock?id={self.id}&wait={wait:g}", timeout=wait + 15)
         return str(res.get("status", "unbekannt"))
 
     def invite(self) -> str:

@@ -2,8 +2,6 @@
 - to_stl(): STL für den 3D-Druck (Z oben, Höhe in mm, mittig auf z = 0)
 - write_viewer(): eigenständige HTML-Seite mit WebGL-Betrachter, das Modell darin als base64 (geht ohne Server)"""
 
-from i18n import get_language, tr
-
 import base64
 import html
 import json
@@ -11,6 +9,9 @@ import math
 import struct
 from array import array
 from pathlib import Path
+
+import plattform
+from i18n import get_language, tr
 
 _JSON, _BIN = 0x4E4F534A, 0x004E4942
 _COMP = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
@@ -158,10 +159,7 @@ def to_stl(glb: Path, stl: Path, height_mm: float = 100.0) -> tuple[float, float
         length = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
         face.pack_into(out, off, nx / length, ny / length, nz / length, *a, *b, *c, 0)
         off += 50
-    stl = Path(stl)
-    tmp = stl.with_name(stl.name + ".part")
-    tmp.write_bytes(out)
-    tmp.replace(stl)
+    plattform.write_file(Path(stl), out)
     return (hi[0] - lo[0]) * f, (hi[1] - lo[1]) * f, height_mm
 
 

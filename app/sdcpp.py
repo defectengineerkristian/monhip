@@ -1,8 +1,5 @@
 """Bilder und Videos mit stable-diffusion.cpp: Programm von GitHub nach server/sd-b<build>-<art>/, Modelle von Hugging
-Face nach modelle/bild/<Modell>/. sd-server hält das Modell; Aufträge laufen über /sdcpp/v1 (abschicken,
-Fortschritt mit Vorschau, abbrechen). Linux: fertige Programme für Prozessor und Vulkan, sonst einer aus dem PATH."""
-
-from i18n import tr
+Face nach modelle/bild/<Modell>/. sd-server hält das Modell; Aufträge laufen über /sdcpp/v1."""
 
 import base64
 import json
@@ -17,12 +14,13 @@ from pathlib import Path
 
 import downloads
 import engines
-import hoerbuch
+import ffmpeg
 import llamacpp
 import plattform
 import rocm_packages
 import rocm_runtime
 from backend import ManagedServer, _free_port, _local
+from i18n import tr
 
 SERVER_DIR = llamacpp.SERVER_DIR
 MODEL_DIR = plattform.DATA_DIR / "modelle" / "bild"
@@ -33,9 +31,7 @@ _FOLDER_RE = re.compile(r"sd-b(\d+)-(.+)$")          # Ordner in server/: sd-b10
 _TAG_RE = re.compile(r"master-(\d+)-[0-9a-f]+$")      # Releases heißen „master-1060-0b3b98d“
 COMPUTE_MIB = 3500  # Grafikspeicher fürs Rechnen eines Bildes mit 1024 × 1024 (zusätzlich zu den Modelldateien)
 
-# Bildmodelle: Rolle (= Startoption von sd-server) → (Repository, Pfad); fehlende Dateien lädt plan/install.
-# "gb" = Download in GB, "align" = Vielfaches der Bildseiten, "sigmas" = fester Zeitplan (Turbo). Bearbeiten
-# (ref_images) können alle.
+# "files": Rolle (= Startoption von sd-server), Repository, Pfad; "gb": Download; "align": Vielfaches der Bildseiten
 _FLUX2_VAE = ("vae", "Comfy-Org/Flux-2-Klein-4B", "split_files/vae/flux2-vae.safetensors")
 _QWEN21 = "Comfy-Org/Qwen-Image-2.1"
 _QWEN3VL = "Qwen/Qwen3-VL-8B-Instruct-GGUF"
@@ -52,6 +48,8 @@ MODELS = {  # das erste ist der Standard (DEFAULT_MODEL)
         "steps": 8, "cfg": 1.0, "sampler": "euler", "gb": 14.1, "align": 32,
         # Zeitplan des Turbo-Modells (sd.cpp: --sigmas qwen-image-2.1-turbo) – bestimmt die 8 Schritte
         "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0],
+        # im Rechenmodus „Kompatibel“ zusätzlich zu COMPAT_ARGS
+        "compat_args": ["--flash-attn", "off", "--model-args", "qwen_image_2_1_prefix_cache=false"],
         # Ohne CUDA dieselben Gewichte als GGUF Q8_0: den int8-Rechenweg (convrot) gibt es ausgereift nur unter CUDA
         # (auf AMD mit Vulkan kamen Bildfetzen heraus)
         "portable": {"diffusion-model": ("AtomicChat/Qwen-Image-2.1-Turbo-GGUF", "Qwen-Image-2.1-Turbo-Q8_0.gguf")},
@@ -79,9 +77,7 @@ MODELS = {  # das erste ist der Standard (DEFAULT_MODEL)
 DEFAULT_MODEL = "qwen-image-2.1-turbo"  # bietet auch der Windows-Installer an (ImageModel.cs)
 EDIT_AREA = 1024 * 1024  # Bearbeiten: Ergebnis mit etwa so vielen Pixeln, Seitenverhältnis wie die Vorlage
 
-# Videomodelle – dieselbe Engine (/sdcpp/v1/vid_gen), aufgebaut wie die Bildmodelle (Textverständnis t5xxl). Dazu fps,
-# Bildzahl frame_step·n + 1 (bis max_frames) und Formate (Seiten Vielfaches von 32). Ergebnis WebM; Vorschau und
-# Abspielen über ffmpeg.
+# Videomodelle – dieselbe Engine, aufgebaut wie die Bildmodelle; Bildzahl = frame_step·n + 1 (bis max_frames)
 _WAN22 = "QuantStack/Wan2.2-TI2V-5B-GGUF"
 VIDEO_MODELS = {  # das erste ist der Standard (DEFAULT_VIDEO_MODEL)
     "wan2.2-ti2v-5b": {
@@ -95,19 +91,23 @@ VIDEO_MODELS = {  # das erste ist der Standard (DEFAULT_VIDEO_MODEL)
         "steps": 20, "cfg": 5.0, "sampler": "euler", "flow_shift": 5.0, "gb": 12.9, "align": 32,
         "fps": 24, "frame_step": 4, "max_frames": 121,
         "compute_mib": 8000,  # Rechnen eines Videos – deutlich mehr als bei einem Bild
-        # Gewichte im Arbeitsspeicher, auf der Grafikkarte nur solange nötig – sonst blockierte das Textverständnis (~6
-        # GB) beim Zusammensetzen (VAE)
+        # Gewichte nur solange nötig auf der Grafikkarte – sonst blockierte das Textverständnis (~6 GB) den Decoder
         "server_args": ["--offload-to-cpu"],
         "sizes": {"landscape": (1280, 704), "portrait": (704, 1280)},
         "license": tr('Apache 2.0 – die Videos dürfen auch kommerziell genutzt werden.'),
     },
 }
 DEFAULT_VIDEO_MODEL = "wan2.2-ti2v-5b"
-QWEN_VULKAN_COMPAT_ENV = ("GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2")
+# Umgehungen für Vulkan-Fehler auf AMD-Karten („Rechenmodus für Bilder“). Kacheln beim letzten Schritt (Decoder, VAE)
+# verhindern Mosaik und falsche Farben und kosten nur Sekunden. „Kompatibel“ hilft auch gegen Farbrauschen: Decoder
+# auf dem Prozessor, Entrauschen ohne die anfälligen Vulkan-Optimierungen – ein Bild dauert ein Vielfaches.
+TILE_ARGS = ["--vae-tiling", "--vae-relative-tile-size", "0.5"]
+COMPAT_ARGS = ["--backend", "vae=cpu", "--conv-direct", "off"]
+VULKAN_COMPAT_ENV = ("GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2")
+_NOISY_RE = re.compile(r"\bRX\s*90\d0\b|\bR9700\b", re.I)  # RDNA 4: Farbrauschen mit Qwen-Image unter Windows
 
 
-class Cancelled(RuntimeError):
-    """Der Auftrag wurde abgebrochen („Stopp“)."""
+Cancelled = engines.Cancelled
 
 
 # ---------------------------------------------------------------- Installiert?
@@ -165,9 +165,7 @@ def _files(key: str, kind: str | None = None) -> list[tuple[str, str, str]]:
 
 def engine_kind() -> str:
     """Art der installierten Bild-Engine („cuda12“, „rocm“, „vulkan“, „cpu“); „“ = keine oder unbekannt."""
-    exe = find_server()
-    m = _FOLDER_RE.match(exe.parent.name) if exe else None
-    return m.group(2) if m else ""
+    return engines.kind_of(find_server(), _FOLDER_RE)
 
 
 def model_files(key: str, kind: str | None = None) -> list[tuple[str, Path, str]]:
@@ -194,28 +192,14 @@ def _usable(exe: Path, kind: str) -> bool:
 
 def ready(key: str) -> bool:
     """Engine und Modell da – bei einem Videomodell auch ffmpeg (Vorschaubild, Abspielen)."""
-    return bool(find_server() and model_ready(key) and (not is_video(key) or hoerbuch.find_ffmpeg()))
-
-
-_kind_label = engines.kind_label
+    return bool(find_server() and model_ready(key) and (not is_video(key) or ffmpeg.find()))
 
 
 def describe(key: str) -> str:
     """Kurzer Stand für die Einstellungen: Programm und Modell."""
-    exe = find_server()
-    m = _FOLDER_RE.match(exe.parent.name) if exe else None
-    if not exe:
-        program = tr('Bild-Engine noch nicht installiert')
-    elif m:
-        program = f"stable-diffusion.cpp b{m.group(1)} ({_kind_label(m.group(2))})"
-    else:
-        program = f"sd-server ({exe})"
     model = spec(key)["name"]
-    return program + (tr(' · Modell {0}', model) if model_ready(key) else tr(' · Modell {0} fehlt noch', model))
-
-
-def size_on_disk(key: str) -> int:
-    return sum(dest.stat().st_size for _, dest, _ in model_files(key) if dest.is_file())
+    return (engines.describe(find_server(), _FOLDER_RE, "stable-diffusion.cpp", tr('Bild-Engine noch nicht installiert'))
+            + (tr(' · Modell {0}', model) if model_ready(key) else tr(' · Modell {0} fehlt noch', model)))
 
 
 def missing_gb(key: str) -> float:
@@ -293,55 +277,46 @@ def _pick(release: dict, vendor: str, cuda: tuple[int, int] | None,
 def plan(key: str = DEFAULT_MODEL, update: bool = True) -> dict:
     """Was fehlt (Netzwerk, im Thread): program, weights, size; bei Videomodellen ggf. ffmpeg. update=False: eine
     vorhandene Bild-Engine nicht aktualisieren."""
-    have = find_server()
-    ffmpeg, ffmpeg_target = (hoerbuch.ffmpeg_download() if is_video(key) and not hoerbuch.find_ffmpeg()
-                             else (None, None))
-    extra = {"ffmpeg": ffmpeg, "ffmpeg_target": ffmpeg_target}
-    if not update and have:
-        weights = [(dest.name, url, downloads.head_size(url), dest) for _, dest, url in model_files(key)
-                   if not dest.is_file()]
-        return {"tag": "", "kind": "", "gpu": "", "target": None, "program": [], "weights": weights,
-                "model": _key(key), "size": sum(x[2] for x in weights) + (ffmpeg[2] if ffmpeg else 0), **extra}
-    vendor, gpu, cuda = llamacpp.detect_gpu()
-    system = None if plattform.WINDOWS else plattform.which("sd-server")
-    tag, kind, target, program, rocm_version = "", "", None, [], None
-    try:
-        releases = downloads.get_json(RELEASES_URL)
-    except (OSError, ValueError):
-        if not system:
-            raise
-        releases = []
-    for rel in releases:
+    key = _key(key)
+    p = {"tag": "", "kind": "", "gpu": "", "target": None, "program": [], "model": key, "runtime": None,
+         "rocm_version": None, "ffmpeg": None, "ffmpeg_target": None}
+    if is_video(key) and not ffmpeg.find():
+        p["ffmpeg"], p["ffmpeg_target"] = ffmpeg.offer()
+    kind = _plan_engine(p) if update or not find_server() else None
+    p["weights"] = engines.weights((dest, url) for _, dest, url in model_files(key, kind))
+    p["size"] = (engines.total_size(p) + (p["runtime"]["size"] if p["runtime"] else 0)
+                 + (p["ffmpeg"][2] if p["ffmpeg"] else 0))
+    return p
+
+
+def _plan_engine(p: dict) -> str:
+    """Passende Bild-Engine (mit ROCm auch die AMD-Laufzeit) in den Plan eintragen → ihre Art."""
+    vendor, p["gpu"], cuda = llamacpp.detect_gpu()
+
+    def pick(rel):
         m = _TAG_RE.match(rel.get("tag_name", ""))
-        if rel.get("draft") or not m:
-            continue
-        kind, assets = _pick(rel, vendor, cuda, gpu=gpu)
-        if assets:
-            tag, target = rel["tag_name"], SERVER_DIR / f"sd-b{m.group(1)}-{kind}"
-            if kind == "rocm":
-                rocm_version = re.search(r"-rocm-(\d+\.\d+\.\d+)-", assets[0]["name"]).group(1)
-            if not (target / SERVER_EXE).is_file():
-                program = [(a["name"], a["browser_download_url"], a["size"], downloads.asset_sha256(a)) for a in assets]
-            break
-    else:
-        if not system:
-            raise RuntimeError(tr('Auf GitHub wurde keine passende Version von stable-diffusion.cpp gefunden.'))
-    weights = [(dest.name, url, downloads.head_size(url), dest) for _, dest, url in model_files(key, kind)
-               if not dest.is_file()]
-    runtime = rocm_packages.plan(rocm_version) if rocm_version and not _rocm_available(rocm_version) else None
-    return {"tag": tag, "kind": _kind_label(kind) if kind else "", "gpu": gpu, "target": target, "program": program,
-            "weights": weights, "model": _key(key), "rocm_version": rocm_version,
-            "runtime": runtime, **extra,
-            "size": (sum(x[2] for x in program) + sum(x[2] for x in weights) + (runtime["size"] if runtime else 0)
-                     + (ffmpeg[2] if ffmpeg else 0))}
+        kind, assets = _pick(rel, vendor, cuda, gpu=p["gpu"]) if m else ("", [])
+        return (rel["tag_name"], m.group(1), kind, assets) if assets else None
+
+    system = not plattform.WINDOWS and bool(plattform.which("sd-server"))
+    found = engines.find_release(RELEASES_URL, "stable-diffusion.cpp", pick, installed=system)
+    if not found:
+        return ""
+    p["tag"], build, kind, assets = found
+    p.update(kind=engines.kind_label(kind), target=SERVER_DIR / f"sd-b{build}-{kind}")
+    if not (p["target"] / SERVER_EXE).is_file():
+        p["program"] = [downloads.asset_file(a) for a in assets]
+    if kind == "rocm":
+        version = p["rocm_version"] = re.search(r"-rocm-(\d+\.\d+\.\d+)-", assets[0]["name"]).group(1)
+        p["runtime"] = None if _rocm_available(version) else rocm_packages.plan(version)
+    return kind
 
 
 def install(p: dict, progress, cancel):
-    """Lädt, was plan() aufzählt: bei ROCm erst die AMD-Laufzeit, dann ggf. ffmpeg, das Programm (ältere derselben Art
-    fliegen raus) und die Modelldateien."""
+    """Lädt, was plan() aufzählt: bei ROCm erst die AMD-Laufzeit, dann ggf. ffmpeg, das Programm und die Modelldateien."""
     done = rocm_packages.install(p["runtime"], lambda d, _n: progress(d, p["size"]), cancel) if p.get("runtime") else 0
     if p.get("ffmpeg"):
-        done = hoerbuch.install_ffmpeg(p["ffmpeg"], p["ffmpeg_target"], progress, cancel, done, p["size"])
+        done = ffmpeg.install(p["ffmpeg"], p["ffmpeg_target"], progress, cancel, done, p["size"])
     engines.install(p, SERVER_DIR, SERVER_EXE, _FOLDER_RE, progress, cancel, done=done, check=_check_rocm)
 
 
@@ -361,7 +336,7 @@ def _check_rocm(p: dict):
 
 def free_vram_mib() -> int | None:
     """Freier Grafikspeicher der ersten NVIDIA-Karte (nvidia-smi); ohne NVIDIA unbekannt (None)."""
-    out = llamacpp._run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+    out = plattform.output(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"])
     m = re.search(r"\d+", out)
     return int(m.group()) if m else None
 
@@ -396,25 +371,24 @@ def compatibility_mode(value) -> str:
     return value if value in ("auto", "normal", "compatible") else "auto"
 
 
-def _use_compatibility(key: str, exe: Path, mode: str) -> bool:
-    """Workaround für Farbrauschen mit Qwen, b1068/Vulkan und RX 9070 XT unter Windows – nur diese Kombination
-    automatisch; andere können den Modus gezielt wählen."""
-    if key != "qwen-image-2.1-turbo" or mode == "normal":
-        return False
+def _workaround(key: str, exe: Path, mode: str) -> str:
+    """"tiles", "compatible" oder "" (keine). „Automatisch“ greift auf AMD-Karten, die mit Vulkan rechnen. Videos nie:
+    Ihr Decoder bräuchte auf dem Prozessor viel zu lange."""
+    if is_video(key) or mode == "normal":
+        return ""
     if mode == "compatible":
-        return True
-    if not plattform.WINDOWS:
-        return False
-    build = _FOLDER_RE.fullmatch(exe.parent.name)
-    if not build or build.groups() != ("1068", "vulkan"):
-        return False
+        return mode
+    if engines.kind_of(exe, _FOLDER_RE) != "vulkan":
+        return ""
     vendor, gpu, _ = llamacpp.detect_gpu()
-    return vendor == "amd" and bool(re.search(r"\bRX\s*9070\s*XT\b", gpu, re.I))
+    if vendor != "amd":
+        return ""
+    return "compatible" if plattform.WINDOWS and key == "qwen-image-2.1-turbo" and _NOISY_RE.search(gpu) else "tiles"
 
 
 class ImageServer(ManagedServer):
     """sd-server: lädt das Bildmodell einmal und hält es bis stop() (wie backend.LlamaServer). get_compatibility()
-    liefert „Qwen-Image: Rechenmodus“ (auto, normal, compatible)."""
+    liefert „Rechenmodus für Bilder“ (auto, normal, compatible)."""
 
     def __init__(self, log_cb, get_compatibility=None):
         super().__init__(log_cb)
@@ -430,46 +404,42 @@ class ImageServer(ManagedServer):
     def ready_for(self, key: str) -> bool:
         key = _key(key)
         return (self.is_running() and self.model == key and not self._reload_required and
-                (key != "qwen-image-2.1-turbo" or self._compatibility_mode ==
-                 compatibility_mode(self._get_compatibility())))
+                (is_video(key) or self._compatibility_mode == compatibility_mode(self._get_compatibility())))
 
     def require_reload(self):
         """Nach einer Engine-Installation erst den nächsten Auftrag mit dem neuen Programm starten."""
         self._reload_required = True
 
-    def start(self, key: str, cancel: threading.Event, timeout: float = 900):
-        """Startet sd-server mit dem Modell und blockiert, bis es geladen ist (im Thread aufrufen)."""
-        key = _key(key)
-        mode = compatibility_mode(self._get_compatibility())
-        # „Kompatibel“ bleibt als Vulkan-Rückweg verfügbar, auch nach einer ROCm-Installation.
-        exe = (find_server("vulkan") if key == "qwen-image-2.1-turbo" and mode == "compatible" else None) or find_server()
+    def _choose(self, key: str, mode: str) -> tuple[Path, str]:
+        """(Programm, Umgehung) für das Modell. „Kompatibel“ und eine ROCm-Laufzeit, die nicht lädt, nehmen die Fassung
+        mit Vulkan."""
+        exe = (find_server("vulkan") if mode == "compatible" and not is_video(key) else None) or find_server()
         if not exe or not model_ready(key):
             raise RuntimeError(tr('Bild-Engine oder Bild- bzw. Videomodell fehlt – bitte unter Einstellungen → Medien '
                                   'herunterladen.'))
-        m = spec(key)
-        runtime_problem = None
-        is_rocm = exe.parent.name.endswith("-rocm") and plattform.WINDOWS
-        if is_rocm:
-            runtime_problem = rocm_runtime.probe(exe, os.environ)
-            if runtime_problem:
-                fallback = find_server("vulkan")
-                if not fallback:
+        problem, kind = None, engines.kind_of(exe, _FOLDER_RE) if plattform.WINDOWS else ""
+        if kind == "rocm":
+            problem = rocm_runtime.probe(exe, os.environ)
+            if problem:
+                exe = find_server("vulkan")
+                if not exe:
                     raise RuntimeError(tr('Die ROCm-Laufzeit ließ sich nicht laden ({0}). Bitte die vollständige '
                                           'passende AMD-ROCm-Laufzeit installieren oder unter Einstellungen → '
-                                          'Bilder die Bild-Engine aktualisieren.', runtime_problem))
-                exe, is_rocm = fallback, False
-        elif plattform.WINDOWS and exe.parent.name.endswith("-vulkan"):
-            for native in SERVER_DIR.glob(f"sd-*-rocm/{SERVER_EXE}"):
-                absent = rocm_runtime.missing(native)
-                if absent:
-                    runtime_problem = ", ".join(absent)
-                    break
-        compatible = _use_compatibility(key, exe, mode)
-        if runtime_problem:
-            self.log_cb(tr('ROCm-Laufzeit unvollständig ({0}). Verwende die vorhandene Vulkan-Engine.\n', runtime_problem))
-            if key == "qwen-image-2.1-turbo":
-                vendor, gpu, _ = llamacpp.detect_gpu()
-                compatible = compatible or (vendor == "amd" and bool(re.search(r"\bRX\s*9070\s*XT\b", gpu, re.I)))
+                                          'Bilder die Bild-Engine aktualisieren.', problem))
+        elif kind == "vulkan":
+            problem = next((", ".join(absent) for native in SERVER_DIR.glob(f"sd-*-rocm/{SERVER_EXE}")
+                            if (absent := rocm_runtime.missing(native))), None)
+        workaround = _workaround(key, exe, mode)
+        if problem:
+            self.log_cb(tr('ROCm-Laufzeit unvollständig ({0}). Verwende die vorhandene Vulkan-Engine.\n', problem))
+            workaround = workaround or _workaround(key, exe, "auto")  # „Normal“ war für ROCm gewählt
+        return exe, workaround
+
+    def start(self, key: str, cancel: threading.Event, timeout: float = 900):
+        """Startet sd-server mit dem Modell und blockiert, bis es geladen ist (im Thread aufrufen)."""
+        key, mode = _key(key), compatibility_mode(self._get_compatibility())
+        exe, workaround = self._choose(key, mode)
+        m = spec(key)
         with self._start_lock:
             self.stop()
             if cancel.is_set():
@@ -478,31 +448,31 @@ class ImageServer(ManagedServer):
             args = [str(exe), "--listen-ip", "127.0.0.1", "--listen-port", str(port)]
             for role, dest, _ in model_files(key):
                 args += [f"--{role}", str(dest)]
-            # Standardwerte; die Verteilung auf Grafikkarte und Arbeitsspeicher macht sd-server selbst (--auto-fit).
-            # --eager-load: alle Gewichte schon beim Start laden (sonst rechnet das erste Bild 20 s länger)
+            # Die Verteilung auf Grafikkarte und Arbeitsspeicher macht sd-server selbst (--auto-fit). --eager-load: alle
+            # Gewichte schon beim Start laden (sonst rechnet das erste Bild 20 s länger)
             args += ["--cfg-scale", str(m["cfg"]), "--steps", str(m["steps"]), "--sampling-method", m["sampler"],
                      "--eager-load"]
             if m.get("sigmas"):
                 args += ["--sigmas", ",".join(str(sigma) for sigma in m["sigmas"])]
             args += m.get("server_args", [])
             env = {}
-            if compatible:
-                # Bestätigter Vergleichspfad 03: Entrauschen auf der GPU, Decoder auf der CPU, ohne die betroffenen
-                # Vulkan-Optimierungen und den Prefix-Cache.
-                args += ["--backend", "vae=cpu", "--flash-attn", "off", "--conv-direct", "off",
-                         "--model-args", "qwen_image_2_1_prefix_cache=false"]
-                env = {name: "1" for name in QWEN_VULKAN_COMPAT_ENV}
-                self.log_cb(tr('Qwen-Image: Kompatibilitätsmodus aktiv. Die Berechnung dauert länger.\n'))
-            proc = self._spawn(args, exe, env, adjust=(lambda e: rocm_runtime.environment(exe, e)) if is_rocm else None)
+            if workaround == "tiles":
+                args += TILE_ARGS
+            elif workaround:
+                args += COMPAT_ARGS + m.get("compat_args", [])
+                env = {name: "1" for name in VULKAN_COMPAT_ENV}
+                self.log_cb(tr('Bilder: Kompatibilitätsmodus aktiv. Die Berechnung dauert länger.\n'))
+            rocm = plattform.WINDOWS and engines.kind_of(exe, _FOLDER_RE) == "rocm"
+            proc = self._spawn(args, exe, env, adjust=(lambda e: rocm_runtime.environment(exe, e)) if rocm else None)
             with self._lock:
                 self.proc, self.port, self.model = proc, port, None
-                self._compatibility_mode, self.compatibility_active = mode, compatible
+                self._compatibility_mode, self.compatibility_active = mode, workaround == "compatible"
                 self._reload_required = False
         self._watch(proc, tr('Hinweis: sd-server konnte nicht an das Programm gebunden werden – nach einem Absturz '
                              'läuft er evtl. weiter (Task-Manager: sd-server).\n'))
+        self._wait_ready(proc, key, cancel, time.time() + timeout)
 
-        url = f"http://127.0.0.1:{port}/sdcpp/v1/models/status"
-        deadline = time.time() + timeout
+    def _wait_ready(self, proc, key: str, cancel: threading.Event, deadline: float):
         while time.time() < deadline:
             if cancel.is_set() or self.proc is not proc:
                 self.stop(proc)
@@ -511,7 +481,7 @@ class ImageServer(ManagedServer):
                 raise RuntimeError(tr('Die Bild-Engine hat sich beendet (Code {0}) – Details unter Einstellungen → '
                                       'Erweitert (Server-Log).', proc.returncode))
             try:
-                status = _request(url, timeout=3)
+                status = _request(f"{self.base_url}/sdcpp/v1/models/status", timeout=3)
             except (OSError, RuntimeError, ValueError):
                 status = {}
             if status.get("state") == "ready":
@@ -522,111 +492,95 @@ class ImageServer(ManagedServer):
             if status.get("state") == "error":
                 self.stop(proc)
                 raise RuntimeError(tr('Das Bildmodell ließ sich nicht laden: {0}', status.get("error") or "?"))
-            time.sleep(0.5)
+            cancel.wait(0.25)
         self.stop(proc)
         raise RuntimeError(tr('Zeitüberschreitung beim Laden des Bildmodells.'))
+
+    @staticmethod
+    def _body(m: dict, prompt: str, width: int, height: int, seed: int, **more) -> dict:
+        sample = {"sample_steps": m["steps"], "sample_method": m["sampler"], "guidance": {"txt_cfg": m["cfg"]}}
+        if m.get("sigmas"):
+            sample["custom_sigmas"] = m["sigmas"]
+        if m.get("flow_shift"):
+            sample["flow_shift"] = m["flow_shift"]
+        return {"prompt": prompt, "negative_prompt": "", "width": width, "height": height, "seed": seed, "preview": "proj",
+                "preview_interval": 1, "sample_params": sample, **more}
+
+    def _job(self, kind: str, body: dict, stop: threading.Event, poll: float, failed: str, on_state) -> dict:
+        """Auftrag abschicken und bis zum Ergebnis verfolgen. on_state(Stand, Vorschau-Angaben, neues Vorschaubild oder
+        None) bei jedem Blick; stop bricht ab (Cancelled); failed = Meldung mit {0} für den Grund."""
+        base, seen, cancel_sent = f"{self.base_url}/sdcpp/v1", None, False
+        jid = _request(f"{base}/{kind}", body).get("id")
+        if not jid:
+            raise RuntimeError(tr('Die Bild-Engine hat den Auftrag nicht angenommen.'))
+        while True:
+            if stop.is_set() and not cancel_sent:
+                try:
+                    _request(f"{base}/jobs/{jid}/cancel", {})
+                except (OSError, RuntimeError):
+                    pass
+                cancel_sent = True
+            if not self.is_running():
+                raise RuntimeError(tr('Die Bild-Engine wurde beendet.'))
+            state = _request(f"{base}/jobs/{jid}", timeout=60)
+            status = state.get("status")
+            if status == "completed":
+                return state.get("result") or {}
+            if status == "cancelled" or (cancel_sent and status == "failed"):
+                raise Cancelled(tr('Abgebrochen.'))
+            if status == "failed":
+                raise RuntimeError(failed.format((state.get("error") or {}).get("message") or "?"))
+            preview = state.get("preview") or {}
+            key = (preview.get("pass"), preview.get("step"))
+            image = base64.b64decode(preview["b64_json"]) if key != seen and preview.get("b64_json") else None
+            seen = key
+            on_state(state, preview, image)
+            time.sleep(poll) if cancel_sent else stop.wait(poll)
 
     def generate(self, prompt: str, width: int, height: int, count: int, seed: int, stop: threading.Event,
                  on_progress=None, poll: float = 0.25, refs: list[bytes] | None = None) -> list[bytes]:
         """Auftrag mit count Bildern → PNG-Bytes. on_progress(erledigt, gesamt, vorschau) über alle Bilder; refs =
-        Vorlagen zum Bearbeiten (prompt sagt, was sich ändert); stop bricht ab (Cancelled)."""
+        Vorlagen zum Bearbeiten (prompt sagt, was sich ändert)."""
         m = MODELS[self.model or DEFAULT_MODEL]
-        base = self.base_url
-        sample = {"sample_steps": m["steps"], "sample_method": m["sampler"], "guidance": {"txt_cfg": m["cfg"]}}
-        if m.get("sigmas"):
-            sample["custom_sigmas"] = m["sigmas"]
-        body = {"prompt": prompt, "negative_prompt": "", "width": width, "height": height, "seed": seed,
-                "batch_count": count, "embed_image_metadata": True, "output_format": "png",
-                "preview": "proj", "preview_interval": 1, "sample_params": sample}
+        total = max(1, count * m["steps"])
+        body = self._body(m, prompt, width, height, seed, batch_count=count, embed_image_metadata=True,
+                          output_format="png")
         if refs:
             body["ref_images"] = [base64.b64encode(r).decode("ascii") for r in refs]
-        job = _request(base + "/sdcpp/v1/img_gen", body)
-        jid = job.get("id")
-        if not jid:
-            raise RuntimeError(tr('Die Bild-Engine hat den Auftrag nicht angenommen.'))
-        total = max(1, count * m["steps"])
-        seen, cancel_sent = None, False
-        while True:
-            if stop.is_set() and not cancel_sent:
-                try:
-                    _request(f"{base}/sdcpp/v1/jobs/{jid}/cancel", {})
-                except (OSError, RuntimeError):
-                    pass
-                cancel_sent = True
-            if not self.is_running():
-                raise RuntimeError(tr('Die Bild-Engine wurde beendet.'))
-            st = _request(f"{base}/sdcpp/v1/jobs/{jid}")
-            status = st.get("status")
-            if status == "completed":
-                images = (st.get("result") or {}).get("images") or []
-                if not images:
-                    raise RuntimeError(tr('Die Bild-Engine hat kein Bild geliefert.'))
-                if on_progress:
-                    on_progress(total, total, None)
-                return [base64.b64decode(img["b64_json"]) for img in sorted(images, key=lambda i: i.get("index", 0))]
-            if status == "cancelled" or (cancel_sent and status == "failed"):
-                raise Cancelled(tr('Abgebrochen.'))
-            if status == "failed":
-                err = st.get("error") or {}
-                raise RuntimeError(tr('Bild konnte nicht erzeugt werden: {0}', err.get("message") or "?"))
-            pv = st.get("preview") or {}
+
+        def report(_state, pv, image):
             if on_progress and pv.get("step"):
                 done = (max(1, pv.get("pass") or 1) - 1) * m["steps"] + min(pv["step"], pv.get("total_steps") or m["steps"])
-                key = (pv.get("pass"), pv.get("step"))
-                image = base64.b64decode(pv["b64_json"]) if key != seen and pv.get("b64_json") else None
-                seen = key
                 on_progress(min(done, total), total, image)
-            time.sleep(poll)
+
+        result = self._job("img_gen", body, stop, poll, tr('Bild konnte nicht erzeugt werden: {0}'), report)
+        if not result.get("images"):
+            raise RuntimeError(tr('Die Bild-Engine hat kein Bild geliefert.'))
+        if on_progress:
+            on_progress(total, total, None)
+        return [base64.b64decode(img["b64_json"]) for img in sorted(result["images"], key=lambda i: i.get("index", 0))]
 
     def generate_video(self, prompt: str, width: int, height: int, frames: int, seed: int, stop: threading.Event,
                        on_progress=None, poll: float = 0.5, start_image: bytes | None = None) -> tuple[bytes, dict]:
         """Ein Video → (WebM-Bytes, {"fps", "frames"}). start_image: erstes Bild (PNG-Bytes). on_progress(erledigt,
-        gesamt, vorschau, abschnitt) – abschnitt "decode", sobald die Bilder entstehen; stop bricht ab (Cancelled)."""
+        gesamt, vorschau, abschnitt) – abschnitt "decode", sobald die Bilder entstehen."""
         m = VIDEO_MODELS[video_key(self.model)]
-        base = self.base_url
-        sample = {"sample_steps": m["steps"], "sample_method": m["sampler"], "flow_shift": m["flow_shift"],
-                  "guidance": {"txt_cfg": m["cfg"]}}
-        body = {"prompt": prompt, "negative_prompt": "", "width": width, "height": height, "seed": seed,
-                "video_frames": frames, "fps": m["fps"], "output_format": "webm", "preview": "proj",
-                "preview_interval": 1, "sample_params": sample}
+        total = m["steps"]
+        body = self._body(m, prompt, width, height, seed, video_frames=frames, fps=m["fps"], output_format="webm")
         if start_image:
             body["init_image"] = base64.b64encode(start_image).decode("ascii")
-        job = _request(base + "/sdcpp/v1/vid_gen", body)
-        jid = job.get("id")
-        if not jid:
-            raise RuntimeError(tr('Die Video-Engine hat den Auftrag nicht angenommen.'))
-        total = m["steps"]
-        seen, cancel_sent = None, False
-        while True:
-            if stop.is_set() and not cancel_sent:
-                try:
-                    _request(f"{base}/sdcpp/v1/jobs/{jid}/cancel", {})
-                except (OSError, RuntimeError):
-                    pass
-                cancel_sent = True
-            if not self.is_running():
-                raise RuntimeError(tr('Die Bild-Engine wurde beendet.'))
-            st = _request(f"{base}/sdcpp/v1/jobs/{jid}", timeout=60)
-            status = st.get("status")
-            if status == "completed":
-                result = st.get("result") or {}
-                if not result.get("b64_json"):
-                    raise RuntimeError(tr('Die Video-Engine hat kein Video geliefert.'))
-                if on_progress:
-                    on_progress(total, total, None, "")
-                return base64.b64decode(result["b64_json"]), {"fps": result.get("fps") or m["fps"],
-                                                              "frames": result.get("frame_count") or frames}
-            if status == "cancelled" or (cancel_sent and status == "failed"):
-                raise Cancelled(tr('Abgebrochen.'))
-            if status == "failed":
-                err = st.get("error") or {}
-                raise RuntimeError(tr('Video konnte nicht erzeugt werden: {0}', err.get("message") or "?"))
+
+        def report(state, pv, image):
             if on_progress:
-                prog, pv = st.get("progress") or {}, st.get("preview") or {}
+                prog = state.get("progress") or {}
                 stage = "decode" if "decod" in str(prog.get("stage") or "").lower() else ""
                 done = pv.get("step") or (prog.get("completed") if prog.get("unit") == "steps" else 0) or 0
-                key = (pv.get("pass"), pv.get("step"))
-                image = base64.b64decode(pv["b64_json"]) if key != seen and pv.get("b64_json") else None
-                seen = key
                 on_progress(total if stage else min(int(done), total), total, image, stage)
-            time.sleep(poll)
+
+        result = self._job("vid_gen", body, stop, poll, tr('Video konnte nicht erzeugt werden: {0}'), report)
+        if not result.get("b64_json"):
+            raise RuntimeError(tr('Die Bild-Engine hat kein Video geliefert.'))
+        if on_progress:
+            on_progress(total, total, None, "")
+        return base64.b64decode(result["b64_json"]), {"fps": result.get("fps") or m["fps"],
+                                                      "frames": result.get("frame_count") or frames}

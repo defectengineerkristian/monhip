@@ -1,31 +1,25 @@
-"""Bereich „Medien“ (intern Modus "images"). Seitenleiste mit drei Abschnitten: BILDER (erstellen, bearbeiten,
-hochskalieren mit Real-ESRGAN), VIDEOS (sdcpp.VIDEO_MODELS, Abspielen über ffmpeg), 3D (trellis.py, Betrachter und
-STL über modell3d.py); darunter die gemeinsame Galerie (galerie.py). Oben rechts Bildmodell wählen und laden
-(fehlende Dateien lädt Monhip nach Rückfrage), in der Mitte die Vorschau samt Aktionen, unten Beschreibung und
-„Generieren“.
-
-Grafikspeicher: Passen Sprach- und Bildmodell nicht zusammen hinein, fragt Monhip und entlädt das Sprachmodell;
-umgekehrt gibt das Laden eines Sprachmodells den Speicher des Bildmodells frei (release)."""
-
-from i18n import error_text, get_language, tr
+"""Bereich „Medien“ (intern Modus "images"): Bilder erstellen, bearbeiten und hochskalieren, Videos, 3D-Modelle und die
+gemeinsame Galerie. Passen Sprach- und Bildmodell nicht zusammen in den Grafikspeicher, wird nach Rückfrage das
+Sprachmodell entladen; lädt eines, gibt das Bildmodell seinen Speicher frei."""
 
 import base64
+import contextlib
 import itertools
-import json
 import os
 import random
-import re
 import tempfile
 import threading
 import time
 import tkinter as tk
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, ttk
+from tkinter import font as tkfont
 
 import backend
 import dialogs
+import downloads
+import ffmpeg
 import filedrop
 import galerie
 import hochskalieren
@@ -37,20 +31,21 @@ import sdcpp
 import trellis
 import videos
 from backend import model_name
+from i18n import count, error_text, number, tr
+from speicher import size_text
 from themes import FAMILY
 from widgets import Glide, PopupMenu, bind_right_click
 
-THUMB = 56                      # Vorschaubilder der Galerie (Pixel bei 100 %)
-SOURCE_THUMB = 44               # Vorlage beim Bearbeiten (Höhe in Pixeln bei 100 %)
-SOURCE_MAX = 2048  # Vorlage höchstens so groß (längere Seite) ans Bildmodell
+THUMB = 56                      # Pixel bei 100 %
+SOURCE_THUMB = 44
+SOURCE_MAX = 2048  # längere Seite
 FORMATS = {"square": (1024, 1024), "portrait": (832, 1216), "landscape": (1216, 832)}
 COUNTS = ("1", "2", "3", "4")
-LIST_CHUNK = 24                 # so viele Galerie-Einträge je Schritt (der Rest folgt im Leerlauf)
-PHOTO_CACHE = 4  # so viele zuletzt gezeigte Bilder bleiben dekodiert
-HQ_DELAY_MS = 180  # so lange nach einer Größenänderung, bis die Vorschau sauber neu verkleinert wird
-VIDEO_SECONDS = 3               # vorgewählte Länge eines Videos
+LIST_CHUNK = 24                 # Galerie-Einträge je Schritt, der Rest folgt im Leerlauf
+PHOTO_CACHE = 4  # so viele Bilder bleiben dekodiert
+HQ_DELAY_MS = 180  # Ruhe nach einer Größenänderung, bis die Vorschau sauber verkleinert wird
+VIDEO_SECONDS = 3
 
-# Für das Sprachmodell („Beschreibung verbessern“) – deutsch wie alle Texte für Modelle
 IMPROVE_PROMPT = (
     "Du verbesserst Bildbeschreibungen für ein Bildmodell. Mache aus der Beschreibung des Nutzers eine "
     "anschauliche, genaue Bildbeschreibung auf Englisch (die versteht das Bildmodell am besten): Motiv, Umgebung, "
@@ -79,10 +74,22 @@ IMPROVE_VIDEO_PROMPT = (
     "zwei bis vier Sätzen, als Fließtext. Nur eine Szene ohne Schnitt. Behalte alles bei, was der Nutzer "
     "ausdrücklich wünscht, und erfinde nichts, was dem widerspricht. Antworte nur mit der Beschreibung, ohne "
     "Einleitung, ohne Überschrift und ohne Anführungszeichen.")
-# Zusatz beim 3D-Modell aus einer Beschreibung: so wird das Bild eine gute Vorlage für TRELLIS.2
+# Zusatz zur Beschreibung: so wird das Bild eine gute Vorlage für TRELLIS.2
 OBJECT_HINT = (". A single complete object, centered and fully in frame, isolated on a plain white background, "
                "three-quarter view from slightly above, soft even studio lighting, no shadow on the ground, no text, "
                "no other objects.")
+
+
+# Unterbereich → (Modelle oben rechts, Eintrag in config.json, Vorgabe)
+IMAGE_CHOICE = (sdcpp.MODELS, "image_model", sdcpp.DEFAULT_MODEL)
+CHOICES = {"create": IMAGE_CHOICE, "edit": IMAGE_CHOICE,
+           "upscale": (hochskalieren.UPSCALERS, "upscale_model", hochskalieren.DEFAULT),
+           "video": (sdcpp.VIDEO_MODELS, "video_model", sdcpp.DEFAULT_VIDEO_MODEL),
+           "3d": (trellis.VARIANTS, "model3d_variant", trellis.DEFAULT_VARIANT)}
+
+
+def new_seed() -> int:
+    return random.randint(0, 2 ** 31 - 1)
 
 
 def format_labels() -> dict[str, str]:
@@ -91,7 +98,6 @@ def format_labels() -> dict[str, str]:
 
 
 def video_format_labels(key: str | None = None) -> dict[str, str]:
-    """Formate des Videomodells (sdcpp.VIDEO_MODELS[…]["sizes"])."""
     sizes = sdcpp.VIDEO_MODELS[sdcpp.video_key(key)]["sizes"]
     return {fmt: tr('Querformat ({0} × {1})', w, h) if fmt == "landscape" else tr('Hochformat ({0} × {1})', w, h)
             for fmt, (w, h) in sizes.items()}
@@ -101,23 +107,13 @@ def length_labels(key: str | None = None) -> dict[int, str]:
     return {n: tr('{0} s', n) for n in sdcpp.video_lengths(key)}
 
 
-def improve_prompt(base_url: str, text: str, timeout: float = 180, system: str = IMPROVE_PROMPT) -> str:
-    """Bildbeschreibung bzw. Bearbeitungsanweisung über das geladene Sprachmodell ausbauen (ohne Denkprozess)."""
-    payload = {"messages": [{"role": "system", "content": system},
-                            {"role": "user", "content": text.strip()}],
-               "stream": False, "max_tokens": 400, "temperature": 0.7,
-               "chat_template_kwargs": {"enable_thinking": False}}
-    req = urllib.request.Request(base_url + "/v1/chat/completions", data=json.dumps(payload).encode("utf-8"),
-                                 headers=backend._auth({"Content-Type": "application/json"}))
-    with backend._local.open(req, timeout=timeout) as r:  # mit Schlüssel, nie über einen Proxy (wie backend)
-        msg = json.loads(r.read())["choices"][0]["message"]
-    out = re.sub(r"(?s)<think>.*?(</think>|$)", "", msg.get("content") or "").strip()
-    return out.strip(" \"'„“”«»").strip()
+def improve_prompt(base_url: str, text: str, system: str = IMPROVE_PROMPT) -> str:
+    """Beschreibung über das geladene Sprachmodell ausbauen."""
+    return backend.ask(base_url, system, text.strip(), 400, 0.7).strip(" \"'„“”«»").strip()
 
 
 def fit_photo(src: tk.PhotoImage, box_w: int, box_h: int, master) -> tk.PhotoImage:
-    """src so groß wie möglich in box_w × box_h – als Bruch zoom/subsample, den Tk in einem Durchgang rechnet; mit
-    ganzen Faktoren spränge das Bild sichtbar."""
+    """src so groß wie möglich in box_w × box_h, als Bruch zoom/subsample (ganze Faktoren spränge das Bild sichtbar)."""
     sw, sh = max(1, src.width()), max(1, src.height())
     best, size = None, 0
     for d in range(1, 9):
@@ -125,7 +121,7 @@ def fit_photo(src: tk.PhotoImage, box_w: int, box_h: int, master) -> tk.PhotoIma
         z = min(box_w // cw, box_h // ch)
         if z >= 1 and cw * z > size:
             best, size = (z, d), cw * z
-    if best is None:  # selbst 1/8 ist zu groß: ganzzahlig wie früher
+    if best is None:  # selbst 1/8 ist zu groß
         return src.subsample(max(-(-sw // max(1, box_w)), -(-sh // max(1, box_h))))
     z, d = best
     if (z, d) == (1, 1):
@@ -136,13 +132,12 @@ def fit_photo(src: tk.PhotoImage, box_w: int, box_h: int, master) -> tk.PhotoIma
 
 
 def short(text: str, font, width: int) -> str:
-    """Erste Zeile von text, mit „…“ auf width Pixel gekürzt – die Länge wird halbierend gesucht (bei langen
-    Beschreibungen sonst tausende Messungen je Eintrag)."""
+    """Erste Zeile von text, mit „…“ auf width Pixel gekürzt (halbierend gesucht, sonst tausende Messungen)."""
     line = " ".join((text or "").split())
-    # jedes Zeichen ist mindestens ein Pixel breit – mehr Zeichen als Pixel passen nie
+    # jedes Zeichen ist mindestens ein Pixel breit
     if len(line) <= width and font.measure(line) <= width:
         return line
-    lo, hi = 0, min(len(line), width)  # längster Anfang, der mit „…“ noch passt
+    lo, hi = 0, min(len(line), width)
     while lo < hi:
         mid = (lo + hi + 1) // 2
         if font.measure(line[:mid] + "…") <= width:
@@ -153,8 +148,7 @@ def short(text: str, font, width: int) -> str:
 
 
 def resolution_labels() -> dict[int, str]:
-    """Feinheit der Form beim 3D-Modell (trellis.RESOLUTIONS)."""
-    return {1024: tr('Fein (1024)'), 512: tr('Schnell (512)')}  # 1024 braucht etwa 16 GB Grafikspeicher
+    return {1024: tr('Fein (1024)'), 512: tr('Schnell (512)')}  # 1024 braucht etwa 16 GB
 
 
 def compatibility_labels() -> dict[str, str]:
@@ -162,11 +156,10 @@ def compatibility_labels() -> dict[str, str]:
 
 
 def length_text(seconds) -> str:
-    """Länge eines Videos ohne Einheit: „2,1“ bzw. „2.1“ (Englisch), ganze Sekunden ohne Nachkomma: „5“."""
+    """„2,1“ bzw. „2.1“ (Englisch), ganze Sekunden ohne Nachkomma."""
     if not isinstance(seconds, (int, float)):
         return "?"
-    text = f"{seconds:.1f}".removesuffix(".0")
-    return text.replace(".", ",") if get_language() == "de" else text
+    return number(seconds, 0 if float(round(seconds, 1)).is_integer() else 1)
 
 
 def clock(secs: float) -> str:
@@ -176,12 +169,10 @@ def clock(secs: float) -> str:
 
 
 def first_image(paths) -> Path | None:
-    """Erstes Bild unter abgelegten bzw. eingefügten Dateien."""
     return next((Path(p) for p in paths if images.is_image(p) and Path(p).is_file()), None)
 
 
 class ImageMode:
-    """Seitenleiste (side_parent) und Seite des Bereichs (in main_parent)."""
 
     _counter = itertools.count(1)
 
@@ -193,47 +184,46 @@ class ImageMode:
                                         lambda: app.cfg.get("image_qwen_compatibility", "auto"))
         self.busy = False
         self.stop_event = threading.Event()
-        # Unterbereich: "create", "edit", "upscale", "video", "3d"
+        # "create", "edit", "upscale", "video", "3d"
         self.mode = "create"
-        self._drafts = {"create": "", "edit": "", "upscale": "", "video": "", "3d": ""}  # Beschreibung je Unterbereich
-        self.source: dict | None = None  # Vorlage (Bearbeiten, 3D, Startbild): path, png, thumb, w, h, name
-        # Video in der Vorschau: Einzelbilder als PPM, ein PhotoImage zeigt sie im Takt
-        self._clip: dict | None = None             # {"item", "frames", "fps", "size", "index"} des gezeigten Videos
+        self._drafts = {"create": "", "edit": "", "upscale": "", "video": "", "3d": ""}  # Beschreibungen
+        self.source: dict | None = None  # Vorlage bzw. Startbild: path, png, thumb, w, h, name
+        # gezeigtes Video: Einzelbilder als PPM, ein PhotoImage zeigt sie im Takt
+        self._clip: dict | None = None             # {"item", "frames", "fps", "box", "index", …}
         self._clip_img: tk.PhotoImage | None = None
         self._clip_after = None
         self._clip_paused = False
-        self._clip_stop: threading.Event | None = None  # bricht das Laden der Einzelbilder ab (anderes Video, Größe)
-        self._clip_want: tuple | None = None       # Flächengröße, für die gerade Einzelbilder geladen werden
-        self.extend: dict | None = None            # Video (Galerie-Eintrag), das gerade verlängert wird – sein letztes
-                                                   # Bild ist dann das Startbild (source)
+        self._clip_stop: threading.Event | None = None  # bricht das Laden der Einzelbilder ab
+        self._clip_want: tuple | None = None       # Flächengröße, für die gerade geladen wird
+        self.extend: dict | None = None            # Video, das verlängert wird (sein letztes Bild ist source)
         self._source_img: tk.PhotoImage | None = None
-        self.shown: dict | None = None             # Bild in der großen Vorschau (Galerie-Eintrag)
-        self._full: tk.PhotoImage | None = None    # … in voller Größe (Galerie-Bild oder Vorlage)
-        self._full_path: Path | None = None        # … und seine Datei
-        self._display: tk.PhotoImage | None = None # … so groß, wie es gerade zu sehen ist
+        self.shown: dict | None = None             # Galerie-Eintrag in der großen Vorschau
+        self._full: tk.PhotoImage | None = None    # … in voller Größe
+        self._full_path: Path | None = None
+        self._display: tk.PhotoImage | None = None # … wie gerade zu sehen
         self._hq: tuple | None = None              # (Datei, Breite, Höhe) der sauber verkleinerten Fassung
         self._hq_after = None
-        self._live: tk.PhotoImage | None = None    # Zwischenbild während des Erzeugens
+        self._live: tk.PhotoImage | None = None    # Zwischenbild beim Erzeugen
         self._live_src: tk.PhotoImage | None = None
         self._thumbs: dict[str, tk.PhotoImage] = {}
-        self._labels: dict[tuple[str, int], str] = {}  # gekürzte Beschriftungen der Galerie (_short)
-        # zuletzt gezeigte Bilder: Datei → {"stamp", "full", "hq"} – Blättern ohne neu zu dekodieren und zu verkleinern
+        self._labels: dict[tuple[str, int], str] = {}  # gekürzte Beschriftungen
+        # zuletzt gezeigte Bilder: Datei → {"stamp", "full", "hq"}
         self._photos: dict[str, dict] = {}
-        self._listed = False                       # Galerie erst beim ersten Zeigen füllen (schneller Start)
+        self._listed = False                       # Galerie erst beim ersten Zeigen füllen
         self._ctx_item: dict | None = None
         self._t0 = 0.0
-        self._phase = ""                           # "download", "load" (Bildmodell laden), "run", "run3d", "upscale"
-        self._stage: dict = {}                     # Stand beim 3D-Modell (trellis.parse_progress)
+        self._phase = ""                           # "download", "load", "run", "run3d", "upscale"
+        self._stage: dict = {}                     # trellis.parse_progress
         self._chain = False                        # 3D-Modell aus einer Beschreibung: erst Bild, dann 3D
-        self._prefix = ""                          # … davor in der Statuszeile: „Teil 1 von 2 (Bild)“ usw.
-        self._dl_kind = "image"                    # was gerade heruntergeladen wird: "image", "upscale" bzw. "3d"
-        self._steps = (0, 1, 1)                    # (erledigte Schritte, alle Schritte, Anzahl Bilder)
-        self._vjob = False                         # der laufende Auftrag ist ein Video (Laden bzw. Rechnen)
-        self._vstage = ""                          # … und ist beim Zusammensetzen der Bilder ("decode")
+        self._prefix = ""                          # „Teil 1 von 2 (Bild)“
+        self._dl_name = ""
+        self._steps = (0, 1, 1)                    # (Schritte fertig, alle, Anzahl Bilder)
+        self._vjob = False                         # laufender Auftrag ist ein Video
+        self._vstage = ""                          # "decode": setzt die Bilder zusammen
         self._tick_after = None
-        self._checking = False                     # sucht gerade, was fürs Bildmodell fehlt
+        self._checking = False                     # sucht gerade, was fehlt
         self._font = None
-        self._list_gen = 0                         # zählt refresh_list hoch – überholte Füll-Schritte enden
+        self._list_gen = 0                         # überholte Füll-Schritte enden
         self.bg, self.muted = "#ffffff", "#777777"
         self._build_side(side_parent)
         self._build_page(main_parent)
@@ -244,7 +234,6 @@ class ImageMode:
     def _build_side(self, parent):
         top = ttk.Frame(parent, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         top.pack(side=tk.TOP, fill=tk.X)
-        # Unterbereiche in drei Abschnitten, der gewählte ist markiert
         ttk.Label(top, text=tr('BILDER'), style="Sidebar.TLabel").pack(anchor="w", pady=(4, 2))
         self.create_btn = ttk.Button(top, text=tr('Bild erstellen'), style="Sidebar.TButton",
                                      command=lambda: self.set_mode("create", fresh=True),
@@ -284,23 +273,23 @@ class ImageMode:
         self.tree = tree
 
         menu = PopupMenu(self.app.root, self.s)
-        for label, cmd in ((tr('Öffnen'), self.open_file), (tr('Bearbeiten'), self.edit_item),
-                           (tr('In 3D umwandeln'), self.to_3d), (tr('Hochskalieren'), self.to_upscale),
-                           (tr('Als Startbild für ein Video'), self.to_video),
+        for label, cmd in ((tr('Öffnen'), self.open_file), (tr('Bearbeiten'), self._use_in("edit")),
+                           (tr('In 3D umwandeln'), self._use_in("3d")), (tr('Hochskalieren'), self._use_in("upscale")),
+                           (tr('Als Startbild für ein Video'), self._use_in("video")),
                            (tr('Im Ordner zeigen'), self.show_in_folder), (tr('Kopieren'), self.copy),
                            (tr('Speichern unter…'), self.save_as), (tr('Beschreibung übernehmen'), self.reuse_prompt),
                            (tr('Löschen'), self.delete)):
             menu.add_command(label=label, command=lambda c=cmd: c(self._ctx_item))
         self.app.theme.register_menu(menu)
         self.menu = menu
-        menu3d = PopupMenu(self.app.root, self.s)  # für 3D-Modelle in der Galerie
+        menu3d = PopupMenu(self.app.root, self.s)
         for label, cmd in ((tr('Ansehen'), self.view_3d), (tr('Als STL speichern…'), self.save_stl),
                            (tr('GLB speichern unter…'), self.save_glb), (tr('Im Ordner zeigen'), self.show_in_folder),
                            (tr('Löschen'), self.delete)):
             menu3d.add_command(label=label, command=lambda c=cmd: c(self._ctx_item))
         self.app.theme.register_menu(menu3d)
         self.menu3d = menu3d
-        menu_video = PopupMenu(self.app.root, self.s)  # für Videos in der Galerie
+        menu_video = PopupMenu(self.app.root, self.s)
         for label, cmd in ((tr('Im Player öffnen'), self.open_file), (tr('Verlängern'), self.extend_video),
                            (tr('Video speichern unter…'), self.save_as), (tr('Im Ordner zeigen'), self.show_in_folder),
                            (tr('Beschreibung übernehmen'), self.reuse_prompt), (tr('Löschen'), self.delete)):
@@ -310,11 +299,10 @@ class ImageMode:
 
     def _build_page(self, parent):
         theme = self.app.theme
-        # liegt im Bereich „Medien“ über dem ganzen Chatbereich (place), sonst unsichtbar
+        # liegt per place über dem Chatbereich
         page = theme.register_frame(tk.Frame(parent, borderwidth=0, highlightthickness=0))
         self.page = page
 
-        # ---- Kopfzeile wie im Chat: Titel links, Bildmodell rechts, darunter der Stand
         top = ttk.Frame(page, style="Top.TFrame", padding=(24, 16, 20, 10))
         top.pack(side=tk.TOP, fill=tk.X)
         self.title_var = tk.StringVar()
@@ -337,7 +325,7 @@ class ImageMode:
         top.columnconfigure(0, weight=1)
         ttk.Separator(page).pack(side=tk.TOP, fill=tk.X)
 
-        # ---- unten: Beschreibung und Knöpfe (zuerst packen, damit sie beim Verkleinern sichtbar bleiben)
+        # zuerst packen, damit die Knöpfe beim Verkleinern sichtbar bleiben
         opts = ttk.Frame(page, padding=(18, 2, 18, 12))
         opts.pack(side=tk.BOTTOM, fill=tk.X)
         self._opts = opts
@@ -357,7 +345,6 @@ class ImageMode:
         cnt.pack(side=tk.LEFT, padx=(6, 14))
         theme.register_combo(cnt)
         self.count_combo = cnt
-        # Video: Format und Länge (Format nur ohne Startbild)
         vkey = self.video_key()
         vformats = video_format_labels(vkey)
         self.vformat_var = tk.StringVar(value=vformats.get(cfg.get("video_format"), next(iter(vformats.values()))))
@@ -402,14 +389,13 @@ class ImageMode:
         self._inp = inp
         field = ttk.Frame(inp, style="Input.TFrame")
         field.pack(fill=tk.BOTH, expand=True)
-        # so hoch wie das Eingabefeld im Chat
         self.prompt = tk.Text(field, height=2, width=1, wrap=tk.WORD, font=(FAMILY, 11), padx=8, pady=4, undo=True)
         self.prompt.pack(fill=tk.BOTH, expand=True)
         self.prompt.bind("<Return>", self._on_enter)
         self.prompt.bind("<<Paste>>", self._on_paste)
         theme.register_field(field, self.prompt)
 
-        # Vorlage beim Bearbeiten (nur im Unterbereich „Bild bearbeiten“, über der Beschreibung)
+        # Vorlage
         row = ttk.Frame(page, padding=(18, 8, 18, 0))
         self.source_row = row
         self.source_label = ttk.Label(row, cursor="hand2")
@@ -421,31 +407,28 @@ class ImageMode:
             side=tk.RIGHT)
         self.source_clear = ttk.Button(row, width=3, command=self.clear_source, **icons.only("close"))
 
-        # Fortschritt (nur während Download, Laden und Erzeugen) und Statuszeile
         self.progress_row = ttk.Frame(page, padding=(18, 4, 18, 0))
         self.progress = ttk.Progressbar(self.progress_row, mode="determinate", maximum=100)
         self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.glide = Glide(self.progress)  # Fortschritt gleitet statt in ganzen Rechenschritten zu springen
+        self.glide = Glide(self.progress)
         self.status_var = tk.StringVar()
         self.status = ttk.Label(page, textvariable=self.status_var, style="Muted.TLabel", padding=(18, 4, 18, 0))
         self.status.pack(side=tk.BOTTOM, fill=tk.X)
         self.progress_row.pack(side=tk.BOTTOM, fill=tk.X)
         self.progress_row.pack_forget()
 
-        # ---- Mitte: große Vorschau, darunter die Aktionen zum gezeigten Bild
         self.actions = ttk.Frame(page, padding=(18, 4, 18, 0))
         for label, icon, cmd in ((tr('Speichern unter…'), "download", self.save_as),
                                  (tr('Kopieren'), "copy", self.copy),
                                  (tr('Im Ordner zeigen'), "folder", self.show_in_folder),
-                                 (tr('Bearbeiten'), "edit", self.edit_item),
-                                 (tr('In 3D'), "refresh", self.to_3d),
+                                 (tr('Bearbeiten'), "edit", self._use_in("edit")),
+                                 (tr('In 3D'), "refresh", self._use_in("3d")),
                                  (tr('Beschreibung übernehmen'), "reply", self.reuse_prompt)):
             ttk.Button(self.actions, text=label, command=lambda c=cmd: c(self.shown), **icons.opts(icon)).pack(
                 side=tk.LEFT, padx=(0, 6))
         self.info_var = tk.StringVar()
         ttk.Label(self.actions, textvariable=self.info_var, style="Muted.TLabel").pack(side=tk.RIGHT)
         self.actions.pack(side=tk.BOTTOM, fill=tk.X)
-        # … bzw. zum gezeigten 3D-Modell (statt der Bild-Aktionen)
         self.actions3d = ttk.Frame(page, padding=(18, 4, 18, 0))
         ttk.Button(self.actions3d, text=tr('Ansehen'), style="Accent.TButton", command=lambda: self.view_3d(self.shown),
                    **icons.opts("play", "accent_fg")).pack(side=tk.LEFT, padx=(0, 6))
@@ -455,7 +438,6 @@ class ImageMode:
             ttk.Button(self.actions3d, text=label, command=lambda c=cmd: c(self.shown), **icons.opts(icon)).pack(
                 side=tk.LEFT, padx=(0, 6))
         ttk.Label(self.actions3d, textvariable=self.info_var, style="Muted.TLabel").pack(side=tk.RIGHT)
-        # … bzw. zum gezeigten Video
         self.actions_video = ttk.Frame(page, padding=(18, 4, 18, 0))
         self.pause_btn = ttk.Button(self.actions_video, text=tr('Pause'), command=self.toggle_clip,
                                     **icons.opts("stop"))
@@ -491,24 +473,22 @@ class ImageMode:
         self.update_engine()
         self.model_changed()
         if self.shown and self.shown.get("video") and self._clip is None:
-            self.page.update_idletasks()  # erst die richtige Größe der Fläche, dann die Bilder in dieser Größe
+            self.page.update_idletasks()  # erst die richtige Größe der Fläche
             self._start_clip()
 
     def hide(self):
-        self._end_clip()  # im Chat läuft kein Video weiter (Rechenzeit, Speicher)
+        self._end_clip()
         self.page.place_forget()
 
     def focus(self):
-        # ohne Beschreibung (3D aus einem Bild, Hochskalieren) nimmt die Vorschau Strg+V entgegen
+        # ohne Beschreibung nimmt die Vorschau Strg+V entgegen
         (self.canvas if self._no_prompt() else self.prompt).focus_set()
 
     def _no_prompt(self) -> bool:
-        """Unterbereich ohne Beschreibung: Hochskalieren und 3D-Modell aus einem Bild."""
         return self.mode == "upscale" or (self.mode == "3d" and self.from_var.get() == "image")
 
     def set_mode(self, mode: str, fresh: bool = False):
-        """Unterbereich wechseln: "create", "edit", "upscale", "video" bzw. "3d". fresh: erneuter Klick auf „Bild
-        erstellen“ beginnt ein neues Bild."""
+        """Unterbereich wechseln; fresh: noch ein Klick auf „Bild erstellen“ beginnt ein neues Bild."""
         if mode != self.mode and self.busy:
             self._set_status(tr('Bitte warten, bis das Bild fertig ist – oder es mit „Stopp“ abbrechen.'))
             return
@@ -532,11 +512,10 @@ class ImageMode:
         self.focus()
 
     def _apply_mode(self):
-        """Seitenleiste, Titel und Bedienelemente passend zum Unterbereich (beim Bearbeiten Format nach Vorlage, bei 3D
-        Feinheit und TRELLIS.2-Variante statt Bildmodell)."""
+        """Bedienelemente passend zum Unterbereich."""
         edit, mode3d, upscale = self.mode == "edit", self.mode == "3d", self.mode == "upscale"
         video = self.mode == "video"
-        from_text = mode3d and self.from_var.get() == "text"  # 3D-Modell aus einer Beschreibung
+        from_text = mode3d and self.from_var.get() == "text"
         for btn, key in ((self.create_btn, "create"), (self.edit_btn, "edit"), (self.upscale_btn, "upscale"),
                          (self.video_btn, "video"), (self.model3d_btn, "3d")):
             btn.state(["selected" if key == self.mode else "!selected"])
@@ -558,7 +537,7 @@ class ImageMode:
             self.factor_label.pack(side=tk.LEFT)
             self.factor_combo.pack(side=tk.LEFT, padx=(6, 14))
         elif video:
-            if not self.source:  # mit Startbild richtet sich das Format nach dem Bild
+            if not self.source:  # sonst richtet sich das Format nach dem Startbild
                 self.vformat_label.pack(side=tk.LEFT)
                 self.vformat_combo.pack(side=tk.LEFT, padx=(6, 14))
             self.length_label.pack(side=tk.LEFT)
@@ -576,24 +555,13 @@ class ImageMode:
         self.source_row.pack_forget()
         if edit or upscale or video or (mode3d and not from_text):
             self.source_row.pack(side=tk.BOTTOM, fill=tk.X, after=self._inp if edit or video else self._opts)
-        if upscale:
-            self.load_btn.grid_remove()
-            self.pick.configure(values=[u["name"] for u in hochskalieren.UPSCALERS.values()])
-        elif mode3d:
-            self.load_btn.grid_remove()
-            self.pick.configure(values=[v["name"] for v in trellis.VARIANTS.values()])
-        elif video:
-            self.load_btn.grid()
-            self.pick.configure(values=[m["name"] for m in sdcpp.VIDEO_MODELS.values()])
-        else:
-            self.load_btn.grid()
-            self.pick.configure(values=[m["name"] for m in sdcpp.MODELS.values()])
+        (self.load_btn.grid_remove if upscale or mode3d else self.load_btn.grid)()
+        self.pick.configure(values=[m["name"] for m in CHOICES[self.mode][0].values()])
         self.gen_btn.configure(text=self._gen_text())
         self.update_engine()
         self._update_source_row()
 
     def _on_from(self):
-        """„Aus einem Bild“ / „Aus einer Beschreibung“ umgeschaltet."""
         self.app.cfg["model3d_from"] = self.from_var.get()
         self._apply_mode()
         if self.from_var.get() == "image" and self.source and self.shown is None:
@@ -616,7 +584,7 @@ class ImageMode:
         return sdcpp.video_key(self.app.cfg.get("video_model"))
 
     def current_key(self) -> str:
-        """Modell oben rechts: im Unterbereich „Video erstellen“ das Videomodell, sonst das Bildmodell."""
+        """Bild- bzw. Videomodell oben rechts."""
         return self.video_key() if self.mode == "video" else self.model_key()
 
     def _video_format(self) -> str:
@@ -630,9 +598,8 @@ class ImageMode:
                     else next(iter(lengths)))
 
     def _video_size(self) -> tuple[int, int]:
-        """Videogröße: mit Startbild das Format nach seinem Seitenverhältnis, sonst das gewählte."""
         sizes = sdcpp.VIDEO_MODELS[self.video_key()]["sizes"]
-        if self.extend and self.extend.get("width"):  # Verlängern: genau so groß wie das Video davor
+        if self.extend and self.extend.get("width"):  # Verlängern: so groß wie das Video davor
             return self.extend["width"], self.extend["height"]
         if self.source:
             fmt = "portrait" if self.source["h"] > self.source["w"] and "portrait" in sizes else "landscape"
@@ -654,7 +621,6 @@ class ImageMode:
         return next((k for k, v in resolution_labels().items() if v == self.res_var.get()), trellis.RESOLUTIONS[0])
 
     def new_image(self):
-        """Leere Vorschau, Beschreibung leeren – für das nächste Bild (Strg+N)."""
         if self.mode != "create":
             self.set_mode("create")
         self.tree.selection_remove(self.tree.selection())
@@ -674,7 +640,6 @@ class ImageMode:
     # ================================================================ Galerie
 
     def refresh_list(self, select: str | None = None):
-        from tkinter import font as tkfont
         if self._font is None:
             self._font = tkfont.Font(font=(FAMILY, 10))
         self.tree.delete(*self.tree.get_children())
@@ -685,7 +650,7 @@ class ImageMode:
         self._fill_list(items, 0, self._list_gen, select, [])
 
     def _fill_list(self, items: list[dict], start: int, gen: int, select: str | None, missing: list[dict]):
-        """LIST_CHUNK Einträge einfügen, den Rest danach – eine große Galerie hielte den Bereich sonst auf."""
+        """LIST_CHUNK Einträge einfügen, den Rest danach – sonst hielte eine große Galerie das Fenster an."""
         if gen != self._list_gen:
             return
         tree = self.tree
@@ -719,7 +684,7 @@ class ImageMode:
             self.app.background(lambda: self._make_thumbs(missing), lambda *_: None)
 
     def _short(self, text: str, width: int) -> str:
-        """short() mit Gedächtnis: refresh_list beschriftet nach jedem neuen Bild alle Einträge neu."""
+        """short() mit Gedächtnis: nach jedem neuen Bild werden alle Einträge neu beschriftet."""
         key = (text, width)
         if key not in self._labels:
             if len(self._labels) > 4000:
@@ -728,13 +693,13 @@ class ImageMode:
         return self._labels[key]
 
     def _thumb(self, item: dict) -> tk.PhotoImage | None:
-        """Quadratisches Vorschaubild (Mitte) aus bilder/.vorschau/ – None, wenn es in dieser Größe noch fehlt."""
+        """Quadratisches Vorschaubild; None, wenn es in dieser Größe noch fehlt."""
         img = self._thumbs.get(item["file"])
         if img is not None:
             return img
         path, px = self.gallery.thumb(item), round(THUMB * self.s)
         try:
-            if path.is_file() and min(images.png_size(path)) == px:
+            if path.is_file() and min(images.size(path)) == px:
                 full = tk.PhotoImage(master=self.tree, file=str(path))
                 x0, y0 = (full.width() - px) // 2, (full.height() - px) // 2
                 img = tk.PhotoImage(master=self.tree, width=px, height=px)
@@ -746,22 +711,17 @@ class ImageMode:
         return None
 
     def _make_thumbs(self, items: list[dict]):
-        """Fehlende Vorschaubilder erzeugen (Hintergrund, je 16 in einem Aufruf), jedes gleich in der Liste zeigen."""
+        """Fehlende Vorschaubilder erzeugen (im Thread)."""
         px = round(THUMB * self.s)
-        jobs = []
         for item in items:
             src = self.gallery.path(item)
             try:
-                w, h = images.png_size(src)
+                w, h = images.size(src)
+                f = px / max(1, min(w, h))
+                images.convert(src, self.gallery.thumb(item), max(px, round(w * f)), max(px, round(h * f)))
             except (OSError, ValueError):
                 continue
-            f = px / max(1, min(w, h))
-            jobs.append((item, (src, self.gallery.thumb(item), max(px, round(w * f)), max(px, round(h * f)))))
-        for i in range(0, len(jobs), 16):
-            chunk = jobs[i:i + 16]
-            for (item, _), size in zip(chunk, images.fit_many([job for _, job in chunk])):
-                if size:
-                    self.app.ui(self._thumb_ready, item)
+            self.app.ui(self._thumb_ready, item)
 
     def _thumb_ready(self, item: dict):
         self._thumbs.pop(item["file"], None)
@@ -790,10 +750,7 @@ class ImageMode:
         self._ctx_item = self.gallery.find(iid)
         item = self._ctx_item or {}
         menu = self.menu3d if item.get("model3d") else self.menu_video if item.get("video") else self.menu
-        try:
-            menu.tk_popup(e.x_root, e.y_root)
-        finally:
-            menu.grab_release()
+        menu.tk_popup(e.x_root, e.y_root)
 
     # ================================================================ Große Vorschau
 
@@ -810,7 +767,6 @@ class ImageMode:
             self._start_clip()
 
     def show_source(self):
-        """Die Vorlage groß zeigen (Klick auf ihr Vorschaubild: wie sah das Bild vor dem Bearbeiten aus?)."""
         if not self.source:
             return
         self._end_clip()
@@ -837,15 +793,14 @@ class ImageMode:
                 entry = {"stamp": stamp, "full": tk.PhotoImage(master=self.canvas, file=key), "hq": None}
             except tk.TclError:
                 return
-        self._photos[key] = entry  # ans Ende: zuletzt benutzt
+        self._photos[key] = entry  # zuletzt benutzt = hinten
         while len(self._photos) > PHOTO_CACHE:
             self._photos.pop(next(iter(self._photos)))
         self._full, self._full_path = entry["full"], path
-        if entry["hq"] and entry["hq"][:2] == self._box():  # saubere Fassung in dieser Größe schon da
+        if entry["hq"] and entry["hq"][:2] == self._box():
             self._display, self._hq = entry["hq"][2], (key, *entry["hq"][:2])
 
     def _update_actions(self):
-        """Aktionen unter der Vorschau nur, solange ein Eintrag der Galerie zu sehen ist."""
         item = self.shown
         is3d = bool(item and item.get("model3d"))
         is_video = bool(item and item.get("video"))
@@ -872,7 +827,7 @@ class ImageMode:
             if item.get("resolution"):
                 parts.append(str(item["resolution"]))
             if item.get("triangles"):
-                parts.append(tr('{0} Dreiecke', f"{item['triangles']:,}".replace(",", ".")))
+                parts.append(tr('{0} Dreiecke', count(item["triangles"])))
             if item.get("seconds"):
                 parts.append(clock(item["seconds"]))
             self.info_var.set("  ·  ".join(p for p in parts if p))
@@ -902,11 +857,11 @@ class ImageMode:
         if w < 20 or h < 20:
             return
         if schedule_hq and self.shown and self.shown.get("video") and self._clip_want not in (None, (w, h)):
-            self._schedule_hq()  # Fläche hat sich geändert: Einzelbilder in der neuen Größe laden
+            self._schedule_hq()  # Einzelbilder in der neuen Größe laden
         if self._live is not None:
             c.create_image(w // 2, h // 2, image=self._live)
             return
-        if self._clip_img is not None and self._clip and self._clip["box"] == (w, h):  # Video läuft in dieser Größe
+        if self._clip_img is not None and self._clip and self._clip["box"] == (w, h):
             c.create_image(w // 2, h // 2, image=self._clip_img)
             return
         if self._full is not None:
@@ -915,16 +870,15 @@ class ImageMode:
                 img = self._display
             elif fw <= w and fh <= h:
                 img = self._display = self._full
-            else:  # sofort grob, kurz darauf sauber verkleinert (images.fit)
+            else:  # sofort grob, kurz darauf sauber (_make_hq)
                 img = self._display = fit_photo(self._full, w, h, self.canvas)
                 if schedule_hq:
                     self._schedule_hq()
             c.create_image(w // 2, h // 2, image=img)
             return
-        # Platzhalter
         key = self.current_key()
         button = None
-        # ohne Hinweistexte – nur „Bild auswählen…“ zum Bearbeiten und für 3D aus einem Bild
+        # Platzhalter: möglichst nur ein Knopf
         if self.mode == "3d":
             text = None
             button = self.choose_btn if self.from_var.get() != "text" else None
@@ -945,17 +899,13 @@ class ImageMode:
             return
         tid = c.create_text(w // 2, h // 2, text=text, width=min(w - 40, round(560 * self.s)), fill=self.muted,
                             font=(FAMILY, 11), justify=tk.CENTER, anchor="n")
-        if button:  # Text und Knopf zusammen mittig, der Knopf unter dem Text
-            x0, y0, x1, y1 = c.bbox(tid)
-            top = max(gap, (h - (y1 - y0) - gap - button.winfo_reqheight()) // 2)
-            c.coords(tid, w // 2, top)
-            c.create_window(w // 2, top + (y1 - y0) + gap, window=button, anchor="n")
-        else:
-            x0, y0, x1, y1 = c.bbox(tid)
-            c.coords(tid, w // 2, max(gap, (h - (y1 - y0)) // 2))
+        _x0, y0, _x1, y1 = c.bbox(tid)  # Text und Knopf zusammen mittig
+        top = max(gap, (h - (y1 - y0) - gap - button.winfo_reqheight()) // 2)
+        c.coords(tid, w // 2, top)
+        c.create_window(w // 2, top + (y1 - y0) + gap, window=button, anchor="n")
 
     def _missing_text(self) -> str:
-        """Was fürs gewählte Bild- bzw. Videomodell noch fehlt (ohne Netz geschätzt)."""
+        """Was noch fehlt, ohne Netz geschätzt."""
         key = self.current_key()
         name, gb = sdcpp.spec(key)["name"], sdcpp.missing_gb(key)
         if sdcpp.is_video(key):
@@ -964,7 +914,7 @@ class ImageMode:
                 parts.append(tr('die Engine stable-diffusion.cpp'))
             if gb:
                 parts.append(tr('das Videomodell {0} (etwa {1:.0f} GB)', name, max(1, gb)))
-            if not videos.find_ffmpeg():
+            if not ffmpeg.find():
                 parts.append(tr('ffmpeg zum Abspielen'))
             return ", ".join(parts)
         if not sdcpp.find_server():
@@ -978,8 +928,7 @@ class ImageMode:
         self._hq_after = self.canvas.after(HQ_DELAY_MS, self._make_hq)
 
     def _make_hq(self):
-        """Gezeigtes Bild im Hintergrund sauber verkleinern und austauschen; bei einem Video die Einzelbilder in der
-        neuen Größe laden."""
+        """Gezeigtes Bild im Hintergrund sauber verkleinern; bei einem Video die Einzelbilder neu laden."""
         self._hq_after = None
         src, (w, h) = self._full_path, self._box()
         if self.shown and self.shown.get("video") and self._clip_want != (w, h):
@@ -988,7 +937,7 @@ class ImageMode:
             return
         images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix="bildvorschau-", suffix=".png", dir=images.TEMP_DIR)
-        os.close(fd)  # PowerShell schreibt hinein – unter Windows nur ohne offenen Griff
+        os.close(fd)
         target = Path(name)
 
         def done(_r, err):
@@ -1004,20 +953,19 @@ class ImageMode:
             finally:
                 target.unlink(missing_ok=True)
 
-        self.app.background(lambda: images.fit(src, target, w, h), done)
+        self.app.background(lambda: images.convert(src, target, w, h), done)
 
     # ================================================================ Videos abspielen (videos.py)
 
     def _start_clip(self):
-        """Einzelbilder des Videos in Größe der Fläche laden (Hintergrund) und in Schleife zeigen; eine laufende
-        Wiedergabe macht an derselben Stelle weiter."""
+        """Einzelbilder in Größe der Fläche laden und in Schleife zeigen; eine laufende Wiedergabe macht dort weiter."""
         item = self.shown
         path = self.gallery.video_path(item) if item else None
         if self._clip_stop:
             self._clip_stop.set()
         box = self._box()
         self._clip_want = box
-        if not path or not videos.find_ffmpeg() or box[0] < 20 or box[1] < 20:
+        if not path or not ffmpeg.find() or box[0] < 20 or box[1] < 20:
             return
         vw = item.get("width") or (self._full.width() if self._full else box[0])
         vh = item.get("height") or (self._full.height() if self._full else box[1])
@@ -1051,7 +999,7 @@ class ImageMode:
         self.app.background(lambda: videos.frames(path, w, h, stop), done)
 
     def _next_frame(self):
-        """Das Bild zeigen, das jetzt dran ist (Echtzeit: bei Verzögerung wird übersprungen, nicht langsamer)."""
+        """Das Bild zeigen, das jetzt dran ist – bei Verzögerung wird übersprungen, nicht langsamer."""
         self._clip_after = None
         clip = self._clip
         if not clip or self._clip_img is None:
@@ -1072,7 +1020,7 @@ class ImageMode:
             self._clip_after = self.canvas.after(max(5, round(wait * 1000)), self._next_frame)
 
     def _end_clip(self):
-        """Wiedergabe beenden und die Einzelbilder freigeben (anderes Bild, Bereich verlassen, neuer Auftrag)."""
+        """Wiedergabe beenden, Einzelbilder freigeben."""
         if self._clip_stop:
             self._clip_stop.set()
             self._clip_stop = None
@@ -1082,7 +1030,6 @@ class ImageMode:
         self._clip = self._clip_img = self._clip_want = None
 
     def toggle_clip(self, _item=None):
-        """„Pause“ / „Abspielen“ (auch ein Klick ins Video)."""
         if not (self.shown and self.shown.get("video")):
             return
         self._clip_paused = not self._clip_paused
@@ -1110,7 +1057,7 @@ class ImageMode:
     # ================================================================ Vorlage zum Bearbeiten
 
     def choose_source(self):
-        upscale = self.mode == "upscale"  # hochskaliert werden meist Bilder aus der Galerie: dort beginnen
+        upscale = self.mode == "upscale"  # meist aus der Galerie: dort beginnen
         if upscale:
             self.gallery.dir.mkdir(parents=True, exist_ok=True)
         path = filedialog.askopenfilename(
@@ -1122,7 +1069,6 @@ class ImageMode:
             self.set_source(Path(path))
 
     def on_drop(self, paths):
-        """Dateien aufs Fenster gezogen: das erste Bild wird Vorlage bzw. Startbild eines Videos."""
         path = first_image(paths)
         if path:
             self.set_source(path)
@@ -1130,7 +1076,7 @@ class ImageMode:
             self._set_status(tr('Nur Bilder (PNG, JPG, BMP, GIF) lassen sich bearbeiten.'))
 
     def _on_paste(self, _e=None):
-        """Strg+V in der Beschreibung: ein kopiertes Bild wird Vorlage, sonst normal Text einfügen."""
+        """Ein kopiertes Bild wird Vorlage, sonst normal Text einfügen."""
         path = first_image(filedrop.clipboard_files(self.app.root))
         if path:
             self.set_source(path)
@@ -1142,40 +1088,19 @@ class ImageMode:
             return "break"
         return None
 
-    def edit_item(self, item: dict | None):
-        """Ein Bild aus der Galerie weiterbearbeiten."""
-        if item:
-            self.set_source(self.gallery.path(item), name=item.get("prompt"), mode="edit")
-
-    def to_3d(self, item: dict | None):
-        """Aus einem Bild der Galerie ein 3D-Modell machen: wird zur Vorlage im Unterbereich „3D-Modell“."""
-        if item:
-            self.set_source(self.gallery.path(item), name=item.get("prompt"), mode="3d")
-
-    def to_upscale(self, item: dict | None):
-        """Ein Bild der Galerie hochskalieren: wird zur Vorlage im Unterbereich „Bilder hochskalieren“."""
-        if item:
-            self.set_source(self.gallery.path(item), name=item.get("prompt"), mode="upscale")
-
-    def to_video(self, item: dict | None):
-        """Ein Bild der Galerie zum Leben erwecken: wird zum Startbild im Unterbereich „Video erstellen“."""
-        if item:
-            self.set_source(self.gallery.path(item), name=item.get("prompt"), mode="video")
+    def _use_in(self, mode: str):
+        """Menüpunkt: ein Bild der Galerie als Vorlage in einen anderen Unterbereich übernehmen."""
+        return lambda item: item and self.set_source(self.gallery.path(item), name=item.get("prompt"), mode=mode)
 
     def extend_video(self, item: dict | None):
-        """„Verlängern“: das letzte Bild wird Startbild eines neuen Teils; das Ergebnis kommt als neues Video in die
-        Galerie."""
-        clip = self.gallery.video_path(item) if item else None
-        if not item:
-            return
+        """Das letzte Bild wird Startbild eines neuen Teils; das Ergebnis ist ein neues Video in der Galerie."""
+        clip = self._clip_file(item)
         if not clip:
-            dialogs.showerror(tr('Videos'), tr('Die Videodatei fehlt.'))
             return
         if self.busy:
             self._set_status(tr('Bitte warten, bis das Bild fertig ist – oder es mit „Stopp“ abbrechen.'))
             return
-        images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
-        target = images.TEMP_DIR / f"verlaengern-{os.getpid()}-{next(self._counter)}.png"
+        target = self._temp("verlaengern", ".png")
         self._set_status(tr('Hole das letzte Bild des Videos …'))
 
         def done(_r, err):
@@ -1191,9 +1116,26 @@ class ImageMode:
 
         self.app.background(lambda: videos.last_frame(clip, target), done)
 
+    def _temp(self, name: str, suffix: str) -> Path:
+        images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+        return images.TEMP_DIR / f"{name}-{os.getpid()}-{next(self._counter)}{suffix}"
+
+    def _clip_file(self, item: dict | None) -> Path | None:
+        """Datei eines Videos; fehlt sie, eine Meldung."""
+        clip = self.gallery.video_path(item) if item else None
+        if item and not clip:
+            dialogs.showerror(tr('Videos'), tr('Die Videodatei fehlt.'))
+        return clip
+
+    def _glb_file(self, item: dict | None) -> Path | None:
+        glb = self.gallery.model_path(item) if item else None
+        if item and not glb:
+            dialogs.showerror(tr('3D-Modell'), tr('Die Datei des 3D-Modells fehlt.'))
+        return glb
+
     def set_source(self, path: Path, name: str | None = None, mode: str | None = None, extend: dict | None = None):
-        """Vorlage übernehmen: als PNG (höchstens SOURCE_MAX) samt Vorschau in den Temp-Ordner, in den Unterbereich mode
-        wechseln (ohne Angabe wird „Bild erstellen“ zu „Bild bearbeiten“) und groß zeigen."""
+        """Vorlage als PNG (höchstens SOURCE_MAX) samt Vorschau übernehmen, in den Unterbereich mode wechseln und groß
+        zeigen."""
         if self.busy:
             self._set_status(tr('Bitte warten, bis das Bild fertig ist – oder es mit „Stopp“ abbrechen.'))
             return
@@ -1202,15 +1144,13 @@ class ImageMode:
         except ValueError as e:
             dialogs.showerror(tr('Bild bearbeiten'), str(e))
             return
-        n = next(self._counter)
-        png = images.TEMP_DIR / f"vorlage-{os.getpid()}-{n}.png"
-        thumb = images.TEMP_DIR / f"vorlage-{os.getpid()}-{n}-klein.png"
+        png, thumb = self._temp("vorlage", ".png"), self._temp("vorlage-klein", ".png")
         px = round(SOURCE_THUMB * self.s)
         self._set_status(tr('Übernehme das Bild …'))
 
         def work():
-            w, h = images.fit(path, png, SOURCE_MAX, SOURCE_MAX)
-            images.fit(png, thumb, 3 * px, px)
+            w, h = images.convert(path, png, SOURCE_MAX, SOURCE_MAX)
+            images.convert(png, thumb, 3 * px, px)
             return w, h
 
         def done(size, err):
@@ -1227,7 +1167,7 @@ class ImageMode:
                 self._source_img = None
             self._set_status("")
             target = mode or (self.mode if self.mode in ("3d", "upscale", "video") else "edit")
-            if target == "3d" and self.from_var.get() != "image":  # ein Bild gewählt: 3D-Modell aus diesem Bild
+            if target == "3d" and self.from_var.get() != "image":
                 self.from_var.set("image")
                 self.app.cfg["model3d_from"] = "image"
                 if self.mode == "3d":
@@ -1235,7 +1175,7 @@ class ImageMode:
             if self.mode != target:
                 self.set_mode(target)
             elif target == "video":
-                self._apply_mode()  # mit Startbild kein eigenes Format
+                self._apply_mode()  # das Format richtet sich jetzt nach dem Startbild
             self._update_source_row()
             self.show_source()
             self.focus()
@@ -1245,13 +1185,12 @@ class ImageMode:
     def clear_source(self):
         self.source, self._source_img, self.extend = None, None, None
         if self.mode == "video":
-            self._apply_mode()  # ohne Startbild wieder mit Format
+            self._apply_mode()
         self._update_source_row()
         if self.shown is None:
             self.show_image(None)
 
     def _update_source_row(self):
-        """Zeile über der Beschreibung: Vorschaubild der Vorlage, Name und Größe des Ergebnisses."""
         src = self.source
         if src:
             w, h = sdcpp.edit_size(src["w"], src["h"], self.model_key())
@@ -1288,36 +1227,15 @@ class ImageMode:
         return sdcpp.model_key(self.app.cfg.get("image_model"))
 
     def _on_pick(self, _e=None):
-        if self.mode == "upscale":
-            self.app.cfg["upscale_model"] = next((k for k, u in hochskalieren.UPSCALERS.items()
-                                                  if u["name"] == self.pick_var.get()), hochskalieren.DEFAULT)
-            self.app.save_config()
-            self.update_engine()
-            return
-        if self.mode == "3d":
-            self.app.cfg["model3d_variant"] = next((k for k, v in trellis.VARIANTS.items()
-                                                    if v["name"] == self.pick_var.get()), trellis.DEFAULT_VARIANT)
-            self.app.save_config()
-            self.update_engine()
-            self._redraw()
-            return
-        if self.mode == "video":
-            self.app.cfg["video_model"] = next((k for k, m in sdcpp.VIDEO_MODELS.items()
-                                                if m["name"] == self.pick_var.get()), sdcpp.DEFAULT_VIDEO_MODEL)
-            self.app.save_config()
-            self.update_engine()
-            self._update_source_row()
-            self._redraw()
-            return
-        key = next((k for k, m in sdcpp.MODELS.items() if m["name"] == self.pick_var.get()), sdcpp.DEFAULT_MODEL)
-        self.app.cfg["image_model"] = key
+        models, setting, default = CHOICES[self.mode]
+        self.app.cfg[setting] = next((k for k, m in models.items() if m["name"] == self.pick_var.get()), default)
         self.app.save_config()
         self.update_engine()
         self._update_source_row()
         self._redraw()
 
     def update_engine(self):
-        """Stand des Bildmodells unter der Auswahl – beim 3D-Modell der von TRELLIS.2."""
+        """Stand des Modells unter der Auswahl."""
         if hasattr(self, "engine3d_status"):
             self.engine3d_status.set(trellis.describe(self.variant_key()))
         if self.mode == "upscale":
@@ -1384,11 +1302,10 @@ class ImageMode:
             self.video_status.set(sdcpp.describe(self.video_key()))
 
     def load(self):
-        """„Modell laden“: fehlende Dateien herunterladen (mit Rückfrage), dann laden."""
         self._run(self.current_key(), None)
 
     def _run(self, key: str, job: dict | None, since: float | None = None):
-        """Bildmodell bereitmachen und – mit job – Bilder erzeugen bzw. bearbeiten. since: Beginn eines vorigen
+        """Bildmodell bereitmachen und – mit job – Bilder bzw. ein Video erzeugen. since: Beginn eines vorigen
         Downloads."""
         if self.busy or self._checking:
             return
@@ -1404,52 +1321,55 @@ class ImageMode:
         stop = self.stop_event = threading.Event()
         self._set_busy(True)
         self._vjob = sdcpp.is_video(key)
-        chat = self.app.server
         started = since or time.monotonic()
 
         def work():
-            deadline = time.time() + 30  # entladenes Sprachmodell: warten, bis sein Speicher frei ist
-            while chat.proc is not None and chat.proc.poll() is None and time.time() < deadline:
-                time.sleep(0.2)
-            if not self.server.ready_for(key):
-                self.app.ui(self._set_phase, "load")
-                self.server.start(key, stop)
+            self._wait_unloaded()
+            self._load_model(key, stop)
             if job is None:
                 return None
             self.app.ui(self._set_phase, "run")
-            t0 = time.time()
-            if job.get("video"):
-                return [self._make_video(key, job, stop, t0)]
-            refs = [job["source"]["png"].read_bytes()] if job.get("source") else None
-            count = job["count"]
-            pngs = self.server.generate(job["prompt"], job["width"], job["height"], count, job["seed"], stop,
-                                        lambda d, t, img: self.app.ui(self._on_progress, d, t, img, count),
-                                        refs=refs)
-            seconds = round((time.time() - t0) / len(pngs), 1)
-            info = {"prompt": job["prompt"], "width": job["width"], "height": job["height"], "model": key,
-                    "seconds": seconds}
-            if job.get("source"):
-                info["source"] = job["source"]["path"].name
-            # von hinten einreihen: die Galerie zeigt die neuesten oben
-            items = [self.gallery.add(pngs[i], {**info, "seed": job["seed"] + i}) for i in reversed(range(len(pngs)))]
-            return items[::-1]
+            return [self._make_video(key, job, stop)] if job.get("video") else self._make_images(key, job, stop)
 
         self.app.background(work, lambda items, err: self._finished(key, job, items, err, stop, started))
 
-    def _make_video(self, key: str, job: dict, stop: threading.Event, t0: float) -> dict:
-        """Video rechnen (im Thread), sein erstes Bild mit ffmpeg holen und beides in die Galerie legen."""
-        start = job["source"]["png"].read_bytes() if job.get("source") else None
+    def _wait_unloaded(self):
+        """Warten, bis das entladene Sprachmodell seinen Speicher freigegeben hat."""
+        chat, deadline = self.app.server, time.time() + 30
+        while chat.proc is not None and chat.proc.poll() is None and time.time() < deadline:
+            time.sleep(0.2)
+
+    def _load_model(self, key: str, stop: threading.Event):
+        if not self.server.ready_for(key):
+            self.app.ui(self._set_phase, "load")
+            self.server.start(key, stop)
+
+    def _make_images(self, key: str, job: dict, stop: threading.Event) -> list[dict]:
+        """Im Thread rechnen und in die Galerie legen."""
+        count, seed, source, t0 = job["count"], job["seed"], job.get("source"), time.time()
+        pngs = self.server.generate(job["prompt"] + job.get("hint", ""), job["width"], job["height"], count, seed, stop,
+                                    lambda d, t, img: self.app.ui(self._on_progress, d, t, img, count),
+                                    refs=[source["png"].read_bytes()] if source else None)
+        info = {"prompt": job["prompt"], "width": job["width"], "height": job["height"], "model": key,
+                "seconds": round((time.time() - t0) / len(pngs), 1)}
+        if source:
+            info["source"] = source["path"].name
+        # die Galerie zeigt die neuesten oben
+        return [self.gallery.add(pngs[i], {**info, "seed": seed + i}) for i in reversed(range(len(pngs)))][::-1]
+
+    def _make_video(self, key: str, job: dict, stop: threading.Event) -> dict:
+        """Im Thread rechnen und mit dem ersten Bild als Vorschau in die Galerie legen."""
+        t0, source, base = time.time(), job.get("source"), job.get("extend")
         clip, meta = self.server.generate_video(
             job["prompt"], job["width"], job["height"], job["frames"], job["seed"], stop,
-            lambda d, t, img, stage: self.app.ui(self._on_video_progress, d, t, img, stage), start_image=start)
-        images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = images.TEMP_DIR / f"video-{os.getpid()}-{next(self._counter)}.webm"
-        fps, frames, seconds = int(meta["fps"]), int(meta["frames"]), round(time.time() - t0, 1)
+            lambda d, t, img, stage: self.app.ui(self._on_video_progress, d, t, img, stage),
+            start_image=source["png"].read_bytes() if source else None)
+        tmp = self._temp("video", ".webm")
+        fps, frames, seconds = int(meta["fps"]), int(meta["frames"]), time.time() - t0
         info = {"prompt": job["prompt"], "width": job["width"], "height": job["height"], "model": key, "seed": job["seed"]}
         try:
             tmp.write_bytes(clip)
-            base = job.get("extend")
-            if base:  # Verlängern: das Video davor plus den neuen Teil
+            if base:  # Verlängern
                 before = self.gallery.video_path(base)
                 if not before:
                     raise RuntimeError(tr('Die Videodatei fehlt.'))
@@ -1470,97 +1390,85 @@ class ImageMode:
         finally:
             tmp.unlink(missing_ok=True)
         info.update(seconds=round(seconds, 1), fps=fps, frames=frames, duration=round(frames / max(1, fps), 1))
-        if job.get("source") and not job.get("extend"):
-            info["source"] = job["source"]["path"].name
+        if source and not base:
+            info["source"] = source["path"].name
         return self.gallery.add_video(poster, clip, info)
 
     def _offer_download(self, key: str, then):
-        """Fehlende Dateien des Bildmodells (ggf. samt Engine) suchen, nachfragen, herunterladen; danach then()."""
-        name = sdcpp.spec(key)["name"]
-        self._checking, self._dl_kind = True, "video" if sdcpp.is_video(key) else "image"
-        self.load_btn.configure(state=tk.DISABLED)
-        self.gen_btn.configure(state=tk.DISABLED)
+        video, spec = sdcpp.is_video(key), sdcpp.spec(key)
+        self._offer(spec["name"], tr('Videos') if video else tr('Bilder'), lambda: sdcpp.plan(key, update=False),
+                    sdcpp.install, "stable-diffusion.cpp", tr('Lizenz: {0}', spec["license"]), lambda: sdcpp.ready(key), then)
+
+    def _offer(self, name: str, area: str, plan, install, engine: str, note: str, ready, then):
+        """Fehlendes suchen (plan), nachfragen, herunterladen (install); danach then()."""
+        buttons = (self.load_btn, self.gen_btn)
+        self._checking, self._dl_name = True, name
+        for b in buttons:
+            b.configure(state=tk.DISABLED)
         self._set_status(tr('Prüfe, was für {0} noch fehlt …', name))
 
-        def planned(plan, err):
+        def planned(p, err):
             self._checking = False
-            self.load_btn.configure(state=tk.NORMAL)
-            self.gen_btn.configure(state=tk.NORMAL)
+            for b in buttons:
+                b.configure(state=tk.NORMAL)
             if err:
                 self._set_status(tr('Suche fehlgeschlagen: {0}', err))
-                dialogs.showerror(tr('Bilder'), tr('Suche fehlgeschlagen: {0}', err))
-                return
-            parts = []
-            if plan["program"]:
-                parts.append(f"stable-diffusion.cpp {plan['tag']} ({plan['kind']}): "
-                             f"{sum(x[2] for x in plan['program']) / 1024 ** 2:.0f} MB")
-            if plan.get("runtime"):
-                parts.append(tr('AMD-ROCm-Laufzeit {0} für deine Grafikkarte: {1:.1f} GB',
-                                plan["runtime"]["version"], plan["runtime"]["size"] / 1e9))
-            if plan.get("ffmpeg"):
-                parts.append(tr('ffmpeg (Videos zeigen und abspielen): {0:.0f} MB', plan["ffmpeg"][2] / 1024 ** 2))
-            for fname, _url, size, _dest in plan["weights"]:
-                parts.append(tr('Modelldatei {0}: {1:.2f} GB', fname, size / 1e9))
-            if not parts:
-                if sdcpp.ready(key):
-                    then()
+                dialogs.showerror(area, tr('Suche fehlgeschlagen: {0}', err))
+            elif lines := downloads.plan_lines(p, engine):
+                if dialogs.askyesno(tr('{0} herunterladen', name), downloads.question(p, lines, note, name)):
+                    fetch(p)
                 else:
-                    dialogs.showerror(tr('Bilder'), tr('Auf GitHub wurde keine passende Version von '
-                                                       'stable-diffusion.cpp gefunden.'))
-                return
-            text = (tr('Für {0} fehlt noch:\n\n', name) + "\n".join(parts)
-                    + tr('\n\nZusammen {0:.1f} GB – jetzt herunterladen und danach laden?', plan['size'] / 1e9))
-            license_ = sdcpp.spec(key)["license"]
-            title = tr('Videomodell herunterladen') if sdcpp.is_video(key) else tr('Bildmodell herunterladen')
-            if not dialogs.askyesno(title, text + "\n\n" + tr('Lizenz: {0}', license_)):
-                self._set_status(tr('Download abgebrochen.'))
-                return
-            stop = self.stop_event = threading.Event()
+                    self._set_status(tr('Download abgebrochen.'))
+            elif ready():
+                then()
+            else:
+                dialogs.showerror(area, tr('Auf GitHub wurde keine passende Version von {0} gefunden.', engine))
+
+        def fetch(p):
+            stop, begun = threading.Event(), time.monotonic()
+            self.stop_event = stop
             self._set_busy(True)
             self._set_phase("download")
-            begun = time.monotonic()
-            self.app.background(
-                lambda: sdcpp.install(plan, lambda d, n: self.app.ui(self._on_download, d, n), stop),
-                lambda _r, error: downloaded(error, stop, begun))
+            self.app.background(lambda: install(p, lambda d, n: self.app.ui(self._on_download, d, n), stop),
+                                lambda _r, error: fetched(error, stop, begun))
 
-        def downloaded(error, stop, begun):
+        def fetched(error, stop, begun):
             self._set_busy(False)
             self.update_engine()
             self._update_source_row()
             self._redraw()
-            if error:
-                self._set_status(tr('Download abgebrochen.') if stop.is_set() else
-                                 tr('Download fehlgeschlagen: {0}', error))
-                if not stop.is_set():
-                    self.app.notify_done(tr('Download fehlgeschlagen'), name, begun)
-                    dialogs.showerror(tr('Bilder'), tr('Download fehlgeschlagen: {0}', error))
-                return
-            then()  # laden und ggf. das Bild erzeugen – gemeldet wird, wenn das fertig ist
+            if not error:
+                then()  # gemeldet wird, wenn auch das fertig ist
+            elif stop.is_set():
+                self._set_status(tr('Download abgebrochen.'))
+            else:
+                self._set_status(tr('Download fehlgeschlagen: {0}', error))
+                self.app.notify_done(tr('Download fehlgeschlagen'), name, begun)
+                dialogs.showerror(area, tr('Download fehlgeschlagen: {0}', error))
 
-        self.app.background(lambda: sdcpp.plan(key, update=False), planned)
+        self.app.background(plan, planned)
 
     def _make_room(self, key: str) -> bool:
-        """Sprachmodell geladen und zu wenig Grafikspeicher frei: fragen und entladen. False = abbrechen."""
-        app = self.app
-        if not app.server.uses_gpu() or self.server.ready_for(key):  # Rechenstation: Modell liegt woanders
+        """Reicht der Grafikspeicher nicht, das Sprachmodell entladen. False = abbrechen."""
+        if self.server.ready_for(key):
             return True
         free = sdcpp.free_vram_mib()
-        if free is not None and free >= sdcpp.need_vram_mib(key):
-            return True  # passt auch so (z. B. kleines Sprachmodell auf großer Karte)
+        return free is not None and free >= sdcpp.need_vram_mib(key) or self._unload_chat()
+
+    def _unload_chat(self) -> bool:
+        """Sprachmodell nach Rückfrage entladen, wenn es hier auf der Grafikkarte liegt. False = abbrechen."""
+        app, area = self.app, self.title_var.get()
+        if not (app.server.uses_gpu() and app.server.model):  # Rechenstation: Modell liegt woanders
+            return True
         if app.busy or app.room.ai_busy:
-            dialogs.showinfo(tr('Bilder'), tr(
-                'Das Sprachmodell antwortet gerade. Für das Bild muss es entladen werden – bitte warten, bis die '
-                'Antwort fertig ist, oder sie stoppen.'))
+            dialogs.showinfo(area, tr('Das Sprachmodell antwortet gerade und belegt den Grafikspeicher. Bitte warten, bis die '
+                                      'Antwort fertig ist, oder sie stoppen.'))
             return False
-        name = model_name(app.server.model) if app.server.model else tr('Sprachmodell')
         if app.cfg.get("image_unload") != "auto":
             ok, remember = dialogs.ask_with_option(
                 tr('Grafikspeicher freimachen'),
-                tr('Das Sprachmodell „{0}“ belegt den Grafikspeicher, den das Videomodell braucht. Es wird für das '
-                   'Video entladen – im Chat lässt es sich danach mit „Modell laden“ wieder laden.', name)
-                if sdcpp.is_video(key) else
-                tr('Das Sprachmodell „{0}“ belegt den Grafikspeicher, den das Bildmodell braucht. Es wird für das Bild '
-                   'entladen – im Chat lässt es sich danach mit „Modell laden“ wieder laden.', name),
+                tr('Das Sprachmodell „{0}“ belegt den Grafikspeicher, der hierfür gebraucht wird. Es wird entladen – im Chat '
+                   'lässt es sich danach mit „Modell laden“ wieder laden.', model_name(app.server.model)),
                 tr('Nicht mehr fragen – künftig automatisch entladen'),
                 yes=tr('Entladen und fortfahren'), no=tr('Abbrechen'))
             if not ok:
@@ -1573,7 +1481,6 @@ class ImageMode:
         if app.expert_job:
             app.expert_job.stop_event.set()
         app.unload_model()
-        self._set_status(tr('Sprachmodell „{0}“ entladen, um Grafikspeicher für das Bild freizumachen.', name))
         return True
 
     # ================================================================ Erzeugen und Bearbeiten
@@ -1583,7 +1490,7 @@ class ImageMode:
         return next((k for k, v in format_labels().items() if v == label), "square")
 
     def _on_enter(self, e):
-        if e.state & 0x0001:  # Umschalt+Enter: neue Zeile
+        if e.state & 0x0001:  # Umschalt+Enter
             return None
         self.generate()
         return "break"
@@ -1626,11 +1533,10 @@ class ImageMode:
             width, height = FORMATS[fmt]
             self.app.cfg.update({"image_format": fmt, "image_count": count})
         job = {"prompt": prompt, "width": width, "height": height, "count": count,
-               "seed": random.randint(0, 2 ** 31 - 1), "source": dict(self.source) if edit else None}
+               "seed": new_seed(), "source": dict(self.source) if edit else None}
         self._run(key, job)
 
     def _generate_video(self):
-        """„Generieren“ im Unterbereich „Video erstellen“: aus der Beschreibung, mit Startbild auch aus diesem."""
         prompt = self.prompt.get("1.0", tk.END).strip()
         if not prompt:
             self._set_status(tr('Bitte zuerst beschreiben, was im Video zu sehen sein und passieren soll.'))
@@ -1642,7 +1548,7 @@ class ImageMode:
         if not self.source:
             self.app.cfg["video_format"] = self._video_format()
         job = {"video": True, "prompt": prompt, "width": width, "height": height,
-               "frames": sdcpp.video_frames(seconds, key), "seed": random.randint(0, 2 ** 31 - 1),
+               "frames": sdcpp.video_frames(seconds, key), "seed": new_seed(),
                "source": dict(self.source) if self.source else None, "extend": self.extend}
         self._run(key, job)
 
@@ -1663,7 +1569,7 @@ class ImageMode:
             self._tick_after = None
         self.glide.stop()
         if busy:
-            self._end_clip()  # die Vorschau zeigt jetzt den Fortschritt
+            self._end_clip()
             self._phase, self._steps = "", (0, 1, 1)
             self.progress_row.pack(side=tk.BOTTOM, fill=tk.X, before=self.status)
             self.progress.configure(mode="indeterminate")
@@ -1676,14 +1582,14 @@ class ImageMode:
             self.progress_row.pack_forget()
             self._live = self._live_src = None
             if self.shown and self.shown.get("video") and self._clip is None:
-                self._start_clip()  # z. B. nach „Modell laden“: das gezeigte Video läuft weiter
+                self._start_clip()  # das gezeigte Video läuft weiter
         self.model_changed()
 
     def _set_phase(self, phase: str):
         self._phase = phase
-        if self._chain:  # 3D-Modell aus einer Beschreibung: zwei Teile
-            self._prefix = (tr('Teil 1 von 2 (Bild)') if phase in ("load", "run") else tr('Teil 2 von 2 (3D-Modell)')
-                            if phase == "run3d" else "") + "  ·  "
+        if self._chain:
+            self._prefix = {"load": tr('Teil 1 von 2 (Bild)'), "run": tr('Teil 1 von 2 (Bild)'),
+                            "run3d": tr('Teil 2 von 2 (3D-Modell)')}.get(phase, "")
         if phase in ("run", "download", "run3d", "upscale"):
             self.progress.stop()
             self.progress.configure(mode="determinate")
@@ -1692,22 +1598,22 @@ class ImageMode:
             self.glide.stop()
             self.progress.configure(mode="indeterminate")
             self.progress.start(15)
-        self._t0 = time.time() if phase in ("load", "run3d", "upscale") else self._t0
+        if phase in ("load", "run3d", "upscale"):
+            self._t0 = time.time()
         self.update_engine()
         self._tick(once=True)
 
     def _tick(self, once: bool = False):
-        """Statuszeile während Laden und Erzeugen (jede Sekunde; beim Download zählt _on_download)."""
         if not self.busy:
             return
         text = self._tick_text()
         if text:
-            self._set_status(self._prefix + text if self._prefix.strip(" ·") else text)
+            self._set_status(f"{self._prefix}  ·  {text}" if self._prefix else text)
         if not once:
             self._tick_after = self.canvas.after(1000, self._tick)
 
     def _tick_text(self) -> str:
-        """Stand für die Statuszeile ("" beim Download: den zeigt _on_download)."""
+        """Text für die Statuszeile; beim Download schreibt _on_download."""
         secs = int(time.time() - self._t0)
         if self._phase == "run3d":
             st = self._stage
@@ -1734,7 +1640,7 @@ class ImageMode:
             if not done:
                 return tr('Bereite vor …  ·  {0}', clock(secs))
             return tr('Schritt {0} von {1}  ·  {2}', done, total, clock(secs))
-        if self._phase == "run" and self._steps[0] == 0:  # vor dem ersten Schritt: Beschreibung/Vorlage einlesen
+        if self._phase == "run" and self._steps[0] == 0:
             return tr('Bereite vor … {0} s', secs)
         if self._phase == "run":
             done, total, count = self._steps
@@ -1750,19 +1656,8 @@ class ImageMode:
         if not self.busy or self._phase != "download":
             return
         self.glide.set(done, maximum=max(1, total))
-        pct = done * 100 / total if total else 0
-        if self._dl_kind == "3d":
-            self._set_status(tr('Lade die 3D-Engine und das Modell herunter … {0:.0f} % ({1:.1f} von {2:.1f} GB)  ·  '
-                                '„Stopp“ bricht ab', pct, done / 1e9, total / 1e9))
-        elif self._dl_kind == "upscale":
-            self._set_status(tr('Lade das Hochskalier-Modell herunter … {0:.0f} % ({1:.0f} von {2:.0f} MB)  ·  '
-                                '„Stopp“ bricht ab', pct, done / 2 ** 20, total / 2 ** 20))
-        elif self._dl_kind == "video":
-            self._set_status(tr('Lade das Videomodell herunter … {0:.0f} % ({1:.1f} von {2:.1f} GB)  ·  „Stopp“ '
-                                'bricht ab', pct, done / 1e9, total / 1e9))
-        else:
-            self._set_status(tr('Lade das Bildmodell herunter … {0:.0f} % ({1:.1f} von {2:.1f} GB)  ·  „Stopp“ bricht '
-                                'ab', pct, done / 1e9, total / 1e9))
+        self._set_status(tr('Lade {0} herunter … {1:.0f} % ({2} von {3})  ·  „Stopp“ bricht ab', self._dl_name,
+                            done * 100 / total if total else 0, size_text(done), size_text(total)))
 
     def _on_progress(self, done: int, total: int, preview: bytes | None, count: int):
         if not self.busy:
@@ -1774,7 +1669,7 @@ class ImageMode:
         self._tick(once=True)
 
     def _show_live(self, png: bytes):
-        """Zwischenbild groß zeigen (so groß wie die Fläche), damit das fertige Bild nicht springt."""
+        """Zwischenbild so groß zeigen wie später das fertige."""
         try:
             src = tk.PhotoImage(master=self.canvas, data=base64.b64encode(png).decode("ascii"), format="png")
         except tk.TclError:
@@ -1789,47 +1684,46 @@ class ImageMode:
         self.update_engine()
         name, video = sdcpp.spec(key)["name"], sdcpp.is_video(key)
         if err:
-            if stop.is_set():
-                self._set_status(tr('Abgebrochen.'))
-            else:
-                self._set_status(tr('Fehler: {0}', err))
-                failed = ((tr('Video fehlgeschlagen') if video else tr('Bild fehlgeschlagen')) if job else
-                          tr('Videomodell konnte nicht geladen werden') if video else
-                          tr('Bildmodell konnte nicht geladen werden'))
-                self.app.notify_done(failed, str(err), started)
-                dialogs.showerror(tr('Videos') if video else tr('Bilder'), err)
-            self._redraw()
+            self._failed(err, stop, tr('Videos') if video else tr('Bilder'),
+                         (tr('Video fehlgeschlagen') if video else tr('Bild fehlgeschlagen')) if job else
+                         tr('Videomodell konnte nicht geladen werden') if video else
+                         tr('Bildmodell konnte nicht geladen werden'), started)
             return
         if job is None:
             self._set_status(tr('{0} ist geladen.', name))
             self.app.notify_done(tr('Videomodell geladen') if video else tr('Bildmodell geladen'), name, started)
             self._redraw()
             return
-        if video:
-            self.app.notify_done(tr('Video fertig'), job["prompt"], started)
-            if job.get("extend"):  # das Startbild war das letzte Bild – für den nächsten Teil wieder „Verlängern“
-                self.clear_source()
-            self.refresh_list(select=items[0]["file"])
-            self.show_image(items[0])
-            if job.get("extend"):
-                self._set_status(tr('Verlängert auf {0} s – steht als neues Video in der Galerie (das kürzere bleibt). '
-                                    '„Verlängern“ hängt noch einen Teil an.', length_text(items[0].get("duration"))))
-            else:
-                self._set_status(tr('Fertig nach {0} – das Video steht in der Galerie. Ein Klick ins Video hält es '
-                                    'an.', clock(items[0].get("seconds") or 0)))
-            return
-        self.app.notify_done(tr('Bild fertig') if len(items) == 1 else tr('{0} Bilder fertig', len(items)),
-                             job["prompt"], started)
-        self.refresh_list(select=items[0]["file"])
-        self.show_image(items[0])
-        secs = items[0].get("seconds")
-        self._set_status(tr('Fertig – {0} s je Bild. Gespeichert in der Galerie.', secs) if len(items) == 1 else
-                         tr('Fertig – {0} Bilder, je {1} s. Gespeichert in der Galerie.', len(items), secs))
+        if job.get("extend"):  # das Startbild war das letzte Bild: weiter mit „Verlängern“
+            self.clear_source()
+        item, secs = items[0], items[0].get("seconds") or 0
+        self.refresh_list(select=item["file"])
+        self.show_image(item)
+        if job.get("extend"):
+            text = tr('Verlängert auf {0} s – steht als neues Video in der Galerie (das kürzere bleibt). „Verlängern“ hängt '
+                      'noch einen Teil an.', length_text(item.get("duration")))
+        elif video:
+            text = tr('Fertig nach {0} – das Video steht in der Galerie. Ein Klick ins Video hält es an.', clock(secs))
+        elif len(items) == 1:
+            text = tr('Fertig – {0} s je Bild. Gespeichert in der Galerie.', secs)
+        else:
+            text = tr('Fertig – {0} Bilder, je {1} s. Gespeichert in der Galerie.', len(items), secs)
+        self._set_status(text)
+        self.app.notify_done(tr('Video fertig') if video else tr('Bild fertig') if len(items) == 1 else
+                             tr('{0} Bilder fertig', len(items)), job["prompt"], started)
+
+    def _failed(self, err, stop: threading.Event, area: str, headline: str, started: float | None):
+        if stop.is_set():
+            self._set_status(tr('Abgebrochen.'))
+        else:
+            self._set_status(tr('Fehler: {0}', err))
+            self.app.notify_done(headline, str(err), started)
+            dialogs.showerror(area, err)
+        self._redraw()
 
     # ================================================================ Bilder hochskalieren (hochskalieren.py)
 
     def _generate_upscale(self):
-        """„Hochskalieren“: fehlt die Bild-Engine oder das Modell, erst nachfragen und herunterladen."""
         if not self.source:
             self._set_status(tr('Bitte zuerst das Bild auswählen, das hochskaliert werden soll.'))
             self.choose_source()
@@ -1842,97 +1736,17 @@ class ImageMode:
             self._offer_download_upscale(up, lambda: self._run_upscale(up, begun))
 
     def _offer_download_upscale(self, up: str, then):
-        """Fehlendes fürs Hochskalieren suchen, nachfragen, herunterladen; danach then()."""
-        name = hochskalieren.UPSCALERS[up]["name"]
-        self._checking, self._dl_kind = True, "upscale"
-        self.gen_btn.configure(state=tk.DISABLED)
-        self._set_status(tr('Prüfe, was für {0} noch fehlt …', name))
-
-        def planned(plan, err):
-            self._checking = False
-            self.gen_btn.configure(state=tk.NORMAL)
-            if err:
-                self._set_status(tr('Suche fehlgeschlagen: {0}', err))
-                dialogs.showerror(tr('Bilder hochskalieren'), tr('Suche fehlgeschlagen: {0}', err))
-                return
-            parts = []
-            if plan.get("program"):
-                parts.append(f"stable-diffusion.cpp {plan['tag']} ({plan['kind']}): "
-                             f"{sum(x[2] for x in plan['program']) / 1024 ** 2:.0f} MB")
-            if plan.get("runtime"):
-                parts.append(tr('AMD-ROCm-Laufzeit {0} für deine Grafikkarte: {1:.1f} GB',
-                                plan["runtime"]["version"], plan["runtime"]["size"] / 1e9))
-            for fname, _url, size, _dest, _sha in plan["weights"]:
-                parts.append(tr('Modelldatei {0}: {1:.0f} MB', fname, size / 2 ** 20))
-            if not parts:
-                if hochskalieren.ready(up):
-                    then()
-                return
-            text = (tr('Zum Hochskalieren mit {0} fehlt noch:\n\n', name) + "\n".join(parts)
-                    + tr('\n\nZusammen {0:.0f} MB – jetzt herunterladen?', plan["size"] / 2 ** 20)
-                    + "\n\n" + hochskalieren.LICENSE)
-            if not dialogs.askyesno(tr('Hochskalier-Modell herunterladen'), text):
-                self._set_status(tr('Download abgebrochen.'))
-                return
-            stop = self.stop_event = threading.Event()
-            self._set_busy(True)
-            self._set_phase("download")
-            begun = time.monotonic()
-            self.app.background(
-                lambda: hochskalieren.install(plan, lambda d, n: self.app.ui(self._on_download, d, n), stop),
-                lambda _r, error: downloaded(error, stop, begun))
-
-        def downloaded(error, stop, begun):
-            self._set_busy(False)
-            self.update_engine()
-            self._redraw()
-            if error:
-                self._set_status(tr('Download abgebrochen.') if stop.is_set() else
-                                 tr('Download fehlgeschlagen: {0}', error))
-                if not stop.is_set():
-                    self.app.notify_done(tr('Download fehlgeschlagen'), name, begun)
-                    dialogs.showerror(tr('Bilder hochskalieren'), tr('Download fehlgeschlagen: {0}', error))
-                return
-            then()
-
-        self.app.background(lambda: hochskalieren.plan(up), planned)
+        self._offer(hochskalieren.UPSCALERS[up]["name"], tr('Bilder hochskalieren'), lambda: hochskalieren.plan(up),
+                    hochskalieren.install, "stable-diffusion.cpp", hochskalieren.LICENSE, lambda: hochskalieren.ready(up),
+                    then)
 
     def _free_vram_upscale(self) -> bool | None:
-        """Grafikspeicher fürs Hochskalieren (~1 GB): erst das eigene Bildmodell beenden, nur wenn nötig das
-        Sprachmodell entladen. True = Bildmodell beenden, False = trotzdem so, None = abbrechen."""
-        app, need = self.app, hochskalieren.NEED_MIB
-        free = sdcpp.free_vram_mib()
+        """True = Bildmodell beenden (lieber das als das Sprachmodell), False = so lassen, None = abbrechen."""
+        free, need, server = sdcpp.free_vram_mib(), hochskalieren.NEED_MIB, self.server
         if free is None or free >= need:
             return False
-        image_mib = sdcpp.need_vram_mib(self.server.model) - sdcpp.COMPUTE_MIB if self.server.model else 0
-        if self.server.is_running() and free + image_mib >= need:
-            return True
-        if not (app.server.uses_gpu() and app.server.model):
-            return self.server.is_running()
-        if app.busy or app.room.ai_busy:
-            dialogs.showinfo(tr('Bilder hochskalieren'), tr(
-                'Das Sprachmodell antwortet gerade und belegt den Grafikspeicher. Bitte warten, bis die Antwort fertig '
-                'ist, oder sie stoppen.'))
-            return None
-        name = model_name(app.server.model)
-        if app.cfg.get("image_unload") != "auto":
-            ok, remember = dialogs.ask_with_option(
-                tr('Grafikspeicher freimachen'),
-                tr('Das Sprachmodell „{0}“ belegt den Grafikspeicher, den das Hochskalieren braucht. Es wird dafür '
-                   'entladen – im Chat lässt es sich danach mit „Modell laden“ wieder laden.', name),
-                tr('Nicht mehr fragen – künftig automatisch entladen'),
-                yes=tr('Entladen und fortfahren'), no=tr('Abbrechen'))
-            if not ok:
-                return None
-            if remember:
-                app.cfg["image_unload"] = "auto"
-                if hasattr(self, "ask_var"):
-                    self.ask_var.set(False)
-                app.save_config()
-        if app.expert_job:
-            app.expert_job.stop_event.set()
-        app.unload_model()
-        return self.server.is_running()
+        held = sdcpp.need_vram_mib(server.model) - sdcpp.COMPUTE_MIB if server.is_running() and server.model else 0
+        return server.is_running() if free + held >= need or self._unload_chat() else None
 
     def _run_upscale(self, up: str, begun: float):
         if self.busy or not self.source:
@@ -1944,20 +1758,18 @@ class ImageMode:
         stop = self.stop_event = threading.Event()
         self._set_busy(True)
         self._set_phase("upscale")
-        chat, log = self.app.server, (lambda t: self.app.events.put(("log", t)))
 
         def work():
             if stop_image:
-                self.server.stop()  # Bildmodell aus dem Grafikspeicher
+                self.server.stop()
                 self.app.ui(self.update_engine)
-            deadline = time.time() + 30  # entladenes Sprachmodell: warten, bis sein Speicher frei ist
-            while chat.proc is not None and chat.proc.poll() is None and time.time() < deadline:
-                time.sleep(0.2)
+            self._wait_unloaded()
             images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="hochskalieren-", dir=images.TEMP_DIR) as folder:
                 out, t0 = Path(folder) / "ergebnis.png", time.time()
                 w, h = hochskalieren.upscale(
-                    up, src["png"], out, factor, stop, lambda d, n: self.app.ui(self._on_upscale_progress, d, n), log,
+                    up, src["png"], out, factor, stop, lambda d, n: self.app.ui(self._on_upscale_progress, d, n),
+                    lambda t: self.app.events.put(("log", t)),
                     on_cpu=lambda: self.app.ui(self._set_status, tr(
                         'Auf der Grafikkarte ging es nicht – rechne über den Prozessor (dauert deutlich länger) …')))
                 info = {"prompt": src["name"] or src["path"].name, "width": w, "height": h,
@@ -1978,13 +1790,7 @@ class ImageMode:
         self._set_busy(False)
         self.update_engine()
         if err:
-            if stop.is_set():
-                self._set_status(tr('Abgebrochen.'))
-            else:
-                self._set_status(tr('Fehler: {0}', err))
-                self.app.notify_done(tr('Hochskalieren fehlgeschlagen'), str(err), begun)
-                dialogs.showerror(tr('Bilder hochskalieren'), err)
-            self._redraw()
+            self._failed(err, stop, tr('Bilder hochskalieren'), tr('Hochskalieren fehlgeschlagen'), begun)
             return
         self.refresh_list(select=item["file"])
         self.show_image(item)
@@ -1995,214 +1801,79 @@ class ImageMode:
     # ================================================================ 3D-Modell (trellis.py)
 
     def _generate_3d(self):
-        """„3D-Modell erzeugen“: fehlende 3D-Engine oder Modelle erst nachfragen und laden (aus einer Beschreibung auch
-        das Bildmodell)."""
-        if self.from_var.get() == "text":
-            prompt = self.prompt.get("1.0", tk.END).strip()
-            if not prompt:
-                self._set_status(tr('Bitte zuerst beschreiben, welcher Gegenstand als 3D-Modell entstehen soll.'))
-                self.focus()
-                return
-            key, variant, begun = self.model_key(), self.variant_key(), time.monotonic()
-            self.app.cfg["model3d_res"] = self._res()
-
-            def run():
-                self._run_text_3d(prompt, key, variant, begun)
-
-            def need_3d():
-                if trellis.ready(variant):
-                    run()
-                else:
-                    self._offer_download_3d(variant, run)
-
-            if sdcpp.ready(key):
-                need_3d()
-            else:
-                self._offer_download(key, need_3d)
+        text = self.from_var.get() == "text"
+        prompt = self.prompt.get("1.0", tk.END).strip() if text else ""
+        if text and not prompt:
+            self._set_status(tr('Bitte zuerst beschreiben, welcher Gegenstand als 3D-Modell entstehen soll.'))
+            self.focus()
             return
-        if not self.source:
+        if not text and not self.source:
             self._set_status(tr('Bitte zuerst das Bild auswählen, aus dem das 3D-Modell entstehen soll.'))
             self.choose_source()
             return
-        variant, begun = self.variant_key(), time.monotonic()  # für die Benachrichtigung zählt auch der Download
+        key, variant, begun = self.model_key(), self.variant_key(), time.monotonic()
         self.app.cfg["model3d_res"] = self._res()
-        if trellis.ready(variant):
-            self._run_3d(variant, begun)
-        else:
-            self._offer_download_3d(variant, lambda: self._run_3d(variant, begun))
 
-    def _offer_download_3d(self, variant: str, then=None):
-        """Fehlendes für 3D-Modelle suchen, nachfragen, herunterladen; danach then()."""
-        name = trellis.VARIANTS[variant]["name"]
-        self._checking, self._dl_kind = True, "3d"
-        self.gen_btn.configure(state=tk.DISABLED)
-        self._set_status(tr('Prüfe, was für {0} noch fehlt …', name))
+        def run():
+            self._run_3d(prompt, key, variant, begun)
 
-        def planned(plan, err):
-            self._checking = False
-            self.gen_btn.configure(state=tk.NORMAL)
-            if err:
-                self._set_status(tr('Suche fehlgeschlagen: {0}', err))
-                dialogs.showerror(tr('3D-Modell'), tr('Suche fehlgeschlagen: {0}', err))
-                return
-            parts = []
-            if plan["program"]:
-                parts.append(f"trellis.cpp {plan['tag']} ({plan['kind']}): "
-                             f"{sum(x[2] for x in plan['program']) / 1024 ** 2:.0f} MB")
-            if plan["weights"]:
-                parts.append(tr('{0}: {1} Modelldateien, {2:.1f} GB', name, len(plan["weights"]),
-                                sum(x[2] for x in plan["weights"]) / 1e9))
-            if not parts:
-                if trellis.ready(variant) and then:
-                    then()
-                elif not trellis.ready(variant):
-                    dialogs.showerror(tr('3D-Modell'), tr('Auf GitHub wurde keine passende Version von trellis.cpp '
-                                                          'gefunden.'))
-                return
-            text = ((tr('Grafikkarte: {0}\n', plan["gpu"]) if plan["gpu"] else "")
-                    + tr('Für 3D-Modelle fehlt noch:\n\n') + "\n".join(parts)
-                    + tr('\n\nZusammen {0:.1f} GB – jetzt herunterladen?', plan["size"] / 1e9)
-                    + "\n\n" + trellis.LICENSE)
-            if not dialogs.askyesno(tr('3D-Engine herunterladen'), text):
-                self._set_status(tr('Download abgebrochen.'))
-                return
-            stop = self.stop_event = threading.Event()
-            self._set_busy(True)
-            self._set_phase("download")
-            begun = time.monotonic()
-            self.app.background(
-                lambda: trellis.install(plan, lambda d, n: self.app.ui(self._on_download, d, n), stop),
-                lambda _r, error: downloaded(error, stop, begun))
-
-        def downloaded(error, stop, begun):
-            self._set_busy(False)
-            self.update_engine()
-            self._redraw()
-            if error:
-                self._set_status(tr('Download abgebrochen.') if stop.is_set() else
-                                 tr('Download fehlgeschlagen: {0}', error))
-                if not stop.is_set():
-                    self.app.notify_done(tr('Download fehlgeschlagen'), name, begun)
-                    dialogs.showerror(tr('3D-Modell'), tr('Download fehlgeschlagen: {0}', error))
-                return
-            if then:
-                then()  # gleich das 3D-Modell erzeugen – gemeldet wird, wenn das fertig ist
+        def need_3d():
+            if trellis.ready(variant):
+                run()
             else:
-                self._set_status(tr('Installiert: {0}', trellis.describe(variant)))
+                self._offer_download_3d(variant, run)
 
-        self.app.background(lambda: trellis.plan(variant), planned)
+        if text and not sdcpp.ready(key):
+            self._offer_download(key, need_3d)
+        else:
+            need_3d()
 
-    def _free_vram_3d(self) -> bool:
-        """TRELLIS.2 braucht fast den ganzen Grafikspeicher: Sprachmodell entladen (nach Rückfrage), Bildmodell beenden.
-        False = abbrechen."""
-        app = self.app
-        if app.busy or app.room.ai_busy:
-            dialogs.showinfo(tr('3D-Modell'), tr(
-                'Das Sprachmodell antwortet gerade. Für das 3D-Modell muss es entladen werden – bitte warten, bis die '
-                'Antwort fertig ist, oder sie stoppen.'))
-            return False
-        if app.server.uses_gpu() and app.server.model:
-            name = model_name(app.server.model)
-            if app.cfg.get("image_unload") != "auto":
-                ok, remember = dialogs.ask_with_option(
-                    tr('Grafikspeicher freimachen'),
-                    tr('Das Sprachmodell „{0}“ belegt den Grafikspeicher, den das 3D-Modell braucht. Es wird dafür '
-                       'entladen – im Chat lässt es sich danach mit „Modell laden“ wieder laden.', name),
-                    tr('Nicht mehr fragen – künftig automatisch entladen'),
-                    yes=tr('Entladen und fortfahren'), no=tr('Abbrechen'))
-                if not ok:
-                    return False
-                if remember:
-                    app.cfg["image_unload"] = "auto"
-                    if hasattr(self, "ask_var"):
-                        self.ask_var.set(False)
-                    app.save_config()
-            if app.expert_job:
-                app.expert_job.stop_event.set()
-            app.unload_model()
-        return True
+    def _offer_download_3d(self, variant: str, then):
+        self._offer(trellis.VARIANTS[variant]["name"], tr('3D-Modell'), lambda: trellis.plan(variant), trellis.install,
+                    "trellis.cpp", trellis.LICENSE, lambda: trellis.ready(variant), then)
 
-    def _run_3d(self, variant: str, begun: float):
-        if self.busy or not self.source:
+    def _run_3d(self, prompt: str, key: str, variant: str, begun: float):
+        """Aus der Vorlage; mit prompt entsteht erst ein Bild dafür. TRELLIS.2 braucht fast den ganzen Grafikspeicher,
+        daher sind Sprach- und Bildmodell dann entladen."""
+        if self.busy or not (prompt or self.source) or not self._unload_chat():
             return
-        if not self._free_vram_3d():
-            return
-        src, res, seed = dict(self.source), self._res(), random.randint(0, 2 ** 31 - 1)
+        src, res, seed = None if prompt else dict(self.source), self._res(), new_seed()
         stop = self.stop_event = threading.Event()
-        self._stage = {}
+        self._stage, self._chain = {}, bool(prompt)
         self._set_busy(True)
-        self._set_phase("run3d")
-        chat, log = self.app.server, (lambda t: self.app.events.put(("log", t)))
 
         def work():
-            self.server.stop()  # Bildmodell aus dem Grafikspeicher
-            deadline = time.time() + 30  # entladenes Sprachmodell: warten, bis sein Speicher frei ist
-            while chat.proc is not None and chat.proc.poll() is None and time.time() < deadline:
-                time.sleep(0.2)
-            images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="3d-", dir=images.TEMP_DIR) as folder:
-                out, t0 = Path(folder) / "modell.glb", time.time()
-                trellis.generate(variant, src["png"], out, res, seed, stop,
-                                 lambda st: self.app.ui(self._on_3d_progress, st), log)
-                info = {"prompt": src["name"] or src["path"].name, "width": src["w"], "height": src["h"],
-                        "model": trellis.VARIANTS[variant]["name"], "resolution": res, "seed": seed,
-                        "seconds": round(time.time() - t0)}
-                try:
-                    info["triangles"] = modell3d.stats(out)["triangles"]
-                except (OSError, ValueError, KeyError, IndexError):
-                    pass
-                return self.gallery.add_model(src["png"].read_bytes(), out, info)
-
-        self.app.background(work, lambda item, err: self._finished_3d(item, err, stop, begun))
-
-    def _run_text_3d(self, prompt: str, key: str, variant: str, begun: float):
-        """3D-Modell aus einer Beschreibung: Bild als Vorlage erzeugen (kommt in die Galerie), Bildmodell beenden, dann
-        das 3D-Modell."""
-        if self.busy:
-            return
-        if not self._free_vram_3d():
-            return
-        res, seed = self._res(), random.randint(0, 2 ** 31 - 1)
-        stop = self.stop_event = threading.Event()
-        self._stage, self._chain = {}, True
-        self._set_busy(True)
-        chat, log = self.app.server, (lambda t: self.app.events.put(("log", t)))
-        width, height = FORMATS["square"]
-
-        def work():
-            deadline = time.time() + 30  # entladenes Sprachmodell: warten, bis sein Speicher frei ist
-            while chat.proc is not None and chat.proc.poll() is None and time.time() < deadline:
-                time.sleep(0.2)
-            if not self.server.ready_for(key):
-                self.app.ui(self._set_phase, "load")
-                self.server.start(key, stop)
-            self.app.ui(self._set_phase, "run")
-            t0 = time.time()
-            png = self.server.generate(prompt + OBJECT_HINT, width, height, 1, seed, stop,
-                                       lambda d, t, img: self.app.ui(self._on_progress, d, t, img, 1))[0]
-            image = self.gallery.add(png, {"prompt": prompt, "width": width, "height": height, "model": key,
-                                           "seed": seed, "seconds": round(time.time() - t0)})
-            self.app.ui(self._image_for_3d, image)
-            self.server.stop()  # Grafikspeicher fürs 3D-Modell
+            self._wait_unloaded()
+            if src:
+                image, info = src["png"], {"prompt": src["name"] or src["path"].name, "width": src["w"], "height": src["h"]}
+            else:
+                self._load_model(key, stop)
+                self.app.ui(self._set_phase, "run")
+                width, height = FORMATS["square"]
+                item = self._make_images(key, {"prompt": prompt, "hint": OBJECT_HINT, "width": width, "height": height,
+                                               "count": 1, "seed": seed}, stop)[0]
+                self.app.ui(self._image_for_3d, item)
+                image, info = self.gallery.path(item), {"prompt": prompt, "width": width, "height": height,
+                                                        "image": item["file"]}
+            self.server.stop()
             self.app.ui(self._set_phase, "run3d")
             images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="3d-", dir=images.TEMP_DIR) as folder:
-                out, t3 = Path(folder) / "modell.glb", time.time()
-                trellis.generate(variant, self.gallery.path(image), out, res, seed, stop,
-                                 lambda st: self.app.ui(self._on_3d_progress, st), log)
-                info = {"prompt": prompt, "width": width, "height": height, "model": trellis.VARIANTS[variant]["name"],
-                        "resolution": res, "seed": seed, "seconds": round(time.time() - t3),
-                        "image": image["file"]}
+                out, t0 = Path(folder) / "modell.glb", time.time()
+                trellis.generate(variant, image, out, res, seed, stop, lambda st: self.app.ui(self._on_3d_progress, st),
+                                 lambda t: self.app.events.put(("log", t)))
+                info.update(model=trellis.VARIANTS[variant]["name"], resolution=res, seed=seed,
+                            seconds=round(time.time() - t0))
                 try:
                     info["triangles"] = modell3d.stats(out)["triangles"]
                 except (OSError, ValueError, KeyError, IndexError):
                     pass
-                return self.gallery.add_model(png, out, info)
+                return self.gallery.add_model(image.read_bytes(), out, info)
 
         self.app.background(work, lambda item, err: self._finished_3d(item, err, stop, begun))
 
     def _image_for_3d(self, item: dict):
-        """Bild für das 3D-Modell fertig: in die Galerie und groß zeigen, solange das 3D-Modell entsteht."""
+        """Vorlage fertig: zeigen, solange das 3D-Modell entsteht."""
         self._live = self._live_src = None
         self.refresh_list(select=item["file"])
         self.show_image(item)
@@ -2218,13 +1889,7 @@ class ImageMode:
         self._set_busy(False)
         self.update_engine()
         if err:
-            if stop.is_set():
-                self._set_status(tr('Abgebrochen.'))
-            else:
-                self._set_status(tr('Fehler: {0}', err))
-                self.app.notify_done(tr('3D-Modell fehlgeschlagen'), str(err), begun)
-                dialogs.showerror(tr('3D-Modell'), err)
-            self._redraw()
+            self._failed(err, stop, tr('3D-Modell'), tr('3D-Modell fehlgeschlagen'), begun)
             return
         self.refresh_list(select=item["file"])
         self.show_image(item)
@@ -2233,11 +1898,9 @@ class ImageMode:
         self.app.notify_done(tr('3D-Modell fertig'), item.get("prompt") or "", begun)
 
     def view_3d(self, item: dict | None):
-        """3D-Modell im Browser zeigen: eine eigenständige Seite (modell3d.write_viewer) im Temp-Ordner öffnen."""
-        glb = self.gallery.model_path(item) if item else None
+        """Eigenständige Seite im Browser."""
+        glb = self._glb_file(item)
         if not glb:
-            if item:
-                dialogs.showerror(tr('3D-Modell'), tr('Die Datei des 3D-Modells fehlt.'))
             return
         page = images.TEMP_DIR / f"3d-ansicht-{glb.stem}.html"
         self._set_status(tr('Öffne das 3D-Modell im Browser …'))
@@ -2250,16 +1913,13 @@ class ImageMode:
             tr('Das 3D-Modell ließ sich nicht öffnen: {0}', err) if err else ""))
 
     def _file_words(self, item: dict) -> str:
-        """Dateiname aus den ersten Wörtern der Beschreibung (sonst der Name in der Galerie)."""
+        """Dateiname aus den ersten Wörtern der Beschreibung."""
         words = "-".join(("".join(ch for ch in (item.get("prompt") or "") if ch.isalnum() or ch == " ")).split()[:6])
         return words or Path(item["file"]).stem
 
     def save_stl(self, item: dict | None):
-        """Für den 3D-Druck: nach der gewünschten Höhe fragen, dann als STL speichern (modell3d.to_stl)."""
-        glb = self.gallery.model_path(item) if item else None
+        glb = self._glb_file(item)
         if not glb:
-            if item:
-                dialogs.showerror(tr('3D-Modell'), tr('Die Datei des 3D-Modells fehlt.'))
             return
         cfg = self.app.cfg
         answer = dialogs.askstring(tr('Als STL speichern'), tr(
@@ -2293,21 +1953,22 @@ class ImageMode:
         self.app.background(lambda: modell3d.to_stl(glb, Path(target), height), done)
 
     def save_glb(self, item: dict | None):
-        glb = self.gallery.model_path(item) if item else None
-        if not glb:
-            if item:
-                dialogs.showerror(tr('3D-Modell'), tr('Die Datei des 3D-Modells fehlt.'))
+        self._save_copy(item, self._glb_file(item), tr('GLB speichern unter…'), tr('3D-Modell (GLB)'))
+
+    def _save_copy(self, item: dict | None, src: Path | None, title: str, kind: str):
+        """Datei der Galerie unter einem gewählten Namen speichern."""
+        if not src:
             return
         target = filedialog.asksaveasfilename(
-            title=tr('GLB speichern unter…'), parent=self.app.root, defaultextension=".glb",
-            initialfile=self._file_words(item) + ".glb", filetypes=[(tr('3D-Modell (GLB)'), "*.glb")])
+            title=title, parent=self.app.root, defaultextension=src.suffix, initialfile=self._file_words(item) + src.suffix,
+            filetypes=[(kind, "*" + src.suffix)])
         if not target:
             return
         try:
-            Path(target).write_bytes(glb.read_bytes())
+            Path(target).write_bytes(src.read_bytes())
             self._set_status(tr('Gespeichert: {0}', target))
         except OSError as e:
-            dialogs.showerror(tr('3D-Modell'), error_text(e))
+            dialogs.showerror(title, error_text(e))
 
     def _set_status(self, text: str):
         self.status_var.set(text)
@@ -2315,7 +1976,7 @@ class ImageMode:
     # ================================================================ Beschreibung verbessern
 
     def model_changed(self):
-        """Sprachmodell geladen/entladen: „Beschreibung verbessern“ geht nur mit einem geladenen Modell."""
+        """„Beschreibung verbessern“ geht nur mit geladenem Sprachmodell."""
         on = self.app.server.is_running() and self.app.server.model is not None and not self.busy
         self.improve_btn.configure(state=tk.NORMAL if on else tk.DISABLED)
 
@@ -2329,7 +1990,7 @@ class ImageMode:
             self._set_status(tr('Dafür muss im Chat ein Sprachmodell geladen sein, das gerade nicht antwortet.'))
             return
         self.improve_btn.configure(state=tk.DISABLED)
-        self.gen_btn.configure(state=tk.DISABLED)  # Generieren entlüde das Sprachmodell mitten in der Anfrage
+        self.gen_btn.configure(state=tk.DISABLED)  # Generieren entlüde das Sprachmodell
         self._set_status(tr('Das Sprachmodell verbessert die Beschreibung …'))
         url = self.app.server.base_url
         system = {"edit": IMPROVE_EDIT_PROMPT, "3d": IMPROVE_3D_PROMPT,
@@ -2348,21 +2009,20 @@ class ImageMode:
             self._set_status(tr('Beschreibung verbessert (auf Englisch – das versteht das Modell am besten). '
                                 'Strg+Z stellt die alte wieder her.'))
 
-        self.app.background(lambda: improve_prompt(url, text, system=system), done)
+        self.app.background(lambda: improve_prompt(url, text, system), done)
 
     # ================================================================ Aktionen
 
     def open_file(self, item: dict | None):
-        """Öffnen: Bild im Bildbetrachter, Video im Player des Systems (mit Ton), 3D-Modell im Browser."""
+        """Bild im Bildbetrachter, Video im Player des Systems (mit Ton), 3D-Modell im Browser."""
         if item and item.get("model3d"):
             self.view_3d(item)
         elif item:
-            path = self.gallery.video_path(item) if item.get("video") else self.gallery.path(item)
+            path = self._clip_file(item) if item.get("video") else self.gallery.path(item)
             if not path:
-                dialogs.showerror(tr('Videos'), tr('Die Videodatei fehlt.'))
                 return
             if item.get("video") and self._clip and not self._clip_paused:
-                self.toggle_clip()  # nicht in Monhip und im Player gleichzeitig
+                self.toggle_clip()  # nicht doppelt abspielen
             try:
                 plattform.open_path(path)
             except OSError as e:
@@ -2382,39 +2042,15 @@ class ImageMode:
                                                              tr('Bild liegt in der Zwischenablage.')))
 
     def save_as(self, item: dict | None):
-        if not item:
-            return
-        if item.get("video"):
-            clip = self.gallery.video_path(item)
-            if not clip:
-                dialogs.showerror(tr('Videos'), tr('Die Videodatei fehlt.'))
-                return
-            target = filedialog.asksaveasfilename(
-                title=tr('Video speichern'), parent=self.app.root, defaultextension=".webm",
-                initialfile=self._file_words(item) + ".webm", filetypes=[(tr('WebM-Video'), "*.webm")])
-            if not target:
-                return
-            try:
-                Path(target).write_bytes(clip.read_bytes())
-                self._set_status(tr('Gespeichert: {0}', target))
-            except OSError as e:
-                dialogs.showerror(tr('Videos'), error_text(e))
-            return
-        target = filedialog.asksaveasfilename(
-            title=tr('Bild speichern'), parent=self.app.root, defaultextension=".png",
-            initialfile=self._file_words(item) + ".png", filetypes=[(tr('PNG-Bild'), "*.png")])
-        if not target:
-            return
-        try:
-            Path(target).write_bytes(self.gallery.path(item).read_bytes())
-            self._set_status(tr('Gespeichert: {0}', target))
-        except OSError as e:
-            dialogs.showerror(tr('Bilder'), error_text(e))
+        if item and item.get("video"):
+            self._save_copy(item, self._clip_file(item), tr('Video speichern'), tr('WebM-Video'))
+        elif item:
+            self._save_copy(item, self.gallery.path(item), tr('Bild speichern'), tr('PNG-Bild'))
 
     def reuse_prompt(self, item: dict | None):
         if item and item.get("prompt"):
             if item.get("video") and self.mode != "video" and not self.busy:
-                self.set_mode("video")  # Beschreibung eines Videos: für ein neues Video
+                self.set_mode("video")
                 self.show_image(item)
             self.prompt.delete("1.0", tk.END)
             self.prompt.insert("1.0", item["prompt"])
@@ -2433,9 +2069,9 @@ class ImageMode:
         elif not dialogs.askyesno(tr('Bild löschen'), tr('Dieses Bild in den Papierkorb verschieben?')):
             return
         if self.shown is item:
-            self._end_clip()  # unter Windows lässt sich eine Datei, die ffmpeg liest, nicht verschieben
+            self._end_clip()  # Windows verschiebt keine Datei, die ffmpeg liest
         if self.extend and self.extend.get("file") == item["file"]:
-            self.clear_source()  # das Video, das verlängert werden sollte, ist weg
+            self.clear_source()
         try:
             self.gallery.remove(item)
         except OSError as e:
@@ -2450,8 +2086,7 @@ class ImageMode:
     # ================================================================ Für die KI (Teamwork: bild_erzeugen / bearbeiten)
 
     def needs_swap(self, key: str) -> bool:
-        """Muss das Sprachmodell für das Bildmodell entladen werden? Ja, wenn der freie Grafikspeicher nicht reicht
-        (unbekannt: ja)."""
+        """Muss das Sprachmodell fürs Bildmodell weichen (freier Speicher unbekannt: ja)?"""
         chat = self.app.server
         if not (chat.is_running() and chat.model) or self.server.ready_for(key):
             return False
@@ -2460,87 +2095,64 @@ class ImageMode:
 
     def ai_image(self, prompt: str, size: tuple[int, int] | None, count: int, stop: threading.Event,
                  ref: Path | None = None, source: str | None = None, compress=None, phase=None) -> dict:
-        """Bild für die KI erzeugen bzw. (mit ref) bearbeiten – blockiert (_ai_run). → {"items", "swapped",
-        "compressed", "reload_error"}; Fehler als RuntimeError, Abbruch als sdcpp.Cancelled."""
+        """Bild für die KI erzeugen bzw. (mit ref) bearbeiten, blockiert (_ai_run). Abbruch als sdcpp.Cancelled."""
         key = self.model_key()
 
         def work(phase):
-            refs, width_height = None, size
-            if ref:  # Vorlage als PNG (höchstens SOURCE_MAX)
-                images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
-                png = images.TEMP_DIR / f"vorlage-ki-{os.getpid()}-{next(self._counter)}.png"
-                w, h = images.fit(ref, png, SOURCE_MAX, SOURCE_MAX)
-                refs = [png.read_bytes()]
-                png.unlink(missing_ok=True)
-                width_height = width_height or sdcpp.edit_size(w, h, key)
-            width, height = width_height or FORMATS["square"]
-            self._ai_load(key, stop, phase)
-            seed, t0 = random.randint(0, 2 ** 31 - 1), time.time()
-            pngs = self.server.generate(prompt, width, height, count, seed, stop,
-                                        lambda d, t, img: self.app.ui(self._on_progress, d, t, img, count), refs=refs)
-            info = {"prompt": prompt, "width": width, "height": height, "model": key,
-                    "seconds": round((time.time() - t0) / len(pngs), 1)}
-            if source:
-                info["source"] = source
-            items = [self.gallery.add(pngs[i], {**info, "seed": seed + i}) for i in reversed(range(len(pngs)))]
-            return items[::-1]
+            with self._as_png(ref, source) as (start, w, h):
+                width, height = size or (sdcpp.edit_size(w, h, key) if start else FORMATS["square"])
+                self._ai_load(key, stop, phase)
+                return self._make_images(key, {"prompt": prompt, "width": width, "height": height, "count": count,
+                                               "seed": new_seed(), "source": start}, stop)
 
         return self._ai_run(key, stop, compress, phase, work)
 
+    @contextlib.contextmanager
+    def _as_png(self, path: Path | None, name: str | None):
+        """Vorlage der KI als PNG → (Vorlage für _make_images, Breite, Höhe)."""
+        if not path:
+            yield None, 0, 0
+            return
+        png = self._temp("vorlage-ki", ".png")
+        try:
+            yield {"png": png, "path": Path(name or path.name)}, *images.convert(path, png, SOURCE_MAX, SOURCE_MAX)
+        finally:
+            png.unlink(missing_ok=True)
+
     def ai_video(self, prompt: str, seconds: int, fmt: str | None, stop: threading.Event, start: Path | None = None,
                  source: str | None = None, compress=None, phase=None) -> dict:
-        """Video für die KI (video_erzeugen) – wie ai_image. fmt "landscape"/"portrait" (None: nach dem Startbild);
-        start =
-        Startbild, source = sein Name im Raum."""
+        """Wie ai_image. fmt "landscape"/"portrait" (None: nach dem Startbild start), source = dessen Name."""
         key = self.video_key()
+        sizes = sdcpp.VIDEO_MODELS[key]["sizes"]
 
         def work(phase):
-            m = sdcpp.VIDEO_MODELS[key]
-            png, chosen = None, fmt
-            try:
-                if start:  # Startbild als PNG (höchstens SOURCE_MAX Pixel lang)
-                    images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
-                    png = images.TEMP_DIR / f"start-ki-{os.getpid()}-{next(self._counter)}.png"
-                    w, h = images.fit(start, png, SOURCE_MAX, SOURCE_MAX)
-                    chosen = chosen or ("portrait" if h > w else "landscape")
-                width, height = m["sizes"].get(chosen or "landscape") or next(iter(m["sizes"].values()))
+            with self._as_png(start, source) as (image, w, h):
+                width, height = sizes.get(fmt or ("portrait" if h > w else "landscape")) or next(iter(sizes.values()))
                 self._ai_load(key, stop, phase)
-                job = {"video": True, "prompt": prompt, "width": width, "height": height,
-                       "frames": sdcpp.video_frames(seconds, key), "seed": random.randint(0, 2 ** 31 - 1),
-                       "source": {"png": png, "path": Path(source or start.name)} if start else None}
-                return [self._make_video(key, job, stop, time.time())]
-            finally:
-                if png:
-                    png.unlink(missing_ok=True)
+                return [self._make_video(key, {"prompt": prompt, "width": width, "height": height, "source": image,
+                                               "frames": sdcpp.video_frames(seconds, key), "seed": new_seed()}, stop)]
 
         return self._ai_run(key, stop, compress, phase, work)
 
     def _ai_load(self, key: str, stop: threading.Event, phase):
-        """Modell für den KI-Auftrag laden (falls nötig), dann „run“ melden."""
         if not self.server.ready_for(key):
             phase("load")
-            self.app.ui(self._set_phase, "load")
-            self.server.start(key, stop)
+            self._load_model(key, stop)
         phase("run")
         self.app.ui(self._set_phase, "run")
 
     def _ai_run(self, key: str, stop: threading.Event, compress, phase, work) -> dict:
-        """Ablauf eines KI-Auftrags (Bild oder Video), blockiert. Reicht der Grafikspeicher nicht: Verlauf
-        zusammenfassen, Sprachmodell entladen, rechnen, Modell entladen und das Sprachmodell wieder laden (auch nach
-        Abbruch oder
-        Fehler).
-        phase meldet „unload“, „load“, „run“, „reload“."""
+        """Ablauf eines KI-Auftrags, blockiert. Reicht der Grafikspeicher nicht: Verlauf zusammenfassen, Sprachmodell
+        entladen, rechnen, Sprachmodell wieder laden (auch nach Abbruch oder Fehler)."""
         phase = phase or (lambda _p: None)
-        video = sdcpp.is_video(key)
-        m = sdcpp.spec(key)
+        video, name = sdcpp.is_video(key), sdcpp.spec(key)["name"]
         if not sdcpp.ready(key):
-            raise RuntimeError(f"Das {'Videomodell' if video else 'Bildmodell'} {m['name']} ist auf diesem Rechner "
-                               "noch nicht eingerichtet – dein Besitzer kann es im Bereich „Medien“ mit „Modell laden“ "
-                               "herunterladen.")
+            raise RuntimeError(f"Das {'Videomodell' if video else 'Bildmodell'} {name} ist auf diesem Rechner noch nicht "
+                               "eingerichtet – dein Besitzer kann es im Bereich „Medien“ mit „Modell laden“ herunterladen.")
         if self.busy or self._checking:
             raise RuntimeError("Im Bereich „Medien“ entsteht gerade schon ein Bild oder Video – bitte gleich noch einmal.")
         self.busy = True  # sofort: kein zweiter Auftrag und kein Laden eines Sprachmodells dazwischen
-        self.stop_event = stop  # „Stopp“ im Bereich Medien bricht auch diesen Auftrag ab
+        self.stop_event = stop  # „Stopp“ im Bereich Medien gilt auch hier
         llm, ui = self.app.server, self.app.ui
         swap = self.needs_swap(key)
         last = llm.last if swap else None
@@ -2558,14 +2170,14 @@ class ImageMode:
                 llm.stop()
             result["items"] = work(phase)
         finally:
-            if swap:  # Sprachmodell wie vorher wieder laden – auch nach Abbruch oder Fehler
+            if swap:
                 self.server.stop()
                 phase("reload")
                 ui(self.app._set_status, tr('Lade {0} wieder …', model_name(last["model"])))
                 try:
                     llm.restart(threading.Event(), last)
                     ui(self.app._loaded, last["model"], threading.Event(), None)
-                except Exception as e:  # die Antwort scheitert dann beim nächsten Schritt mit dieser Meldung
+                except Exception as e:  # die Antwort meldet es beim nächsten Schritt
                     result["reload_error"] = str(e)
                     ui(self.app._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → '
                                                 'Erweitert (Server-Log)'))
@@ -2593,7 +2205,6 @@ class ImageMode:
     # ================================================================ Einstellungen
 
     def build_settings(self, t: ttk.Frame):
-        """Reiter „Medien“ in den Einstellungen."""
         wrap = round(600 * self.s)
         cfg = self.app.cfg
         ttk.Label(t, text=tr('Bilder erzeugen'), style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w",
@@ -2604,7 +2215,7 @@ class ImageMode:
         self.engine_status = tk.StringVar(value=sdcpp.describe(self.model_key()))
         ttk.Label(t, textvariable=self.engine_status, style="Muted.TLabel", wraplength=wrap).grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(2, 12))
-        ttk.Label(t, text=tr('Qwen-Image: Rechenmodus')).grid(row=5, column=0, sticky="w", padx=(0, 12))
+        ttk.Label(t, text=tr('Rechenmodus für Bilder')).grid(row=5, column=0, sticky="w", padx=(0, 12))
         labels = compatibility_labels()
         self.compatibility_var = tk.StringVar(value=labels[sdcpp.compatibility_mode(
             cfg.get("image_qwen_compatibility", "auto"))])
@@ -2612,7 +2223,9 @@ class ImageMode:
                                                 values=list(labels.values()), state="readonly", width=25)
         self.compatibility_combo.grid(row=5, column=1, sticky="w")
         self.app.theme.register_combo(self.compatibility_combo)
-        ttk.Label(t, text=tr('Bei Farbrauschen „Kompatibel“ wählen. Änderungen gelten ab dem nächsten Bildauftrag.'),
+        ttk.Label(t, text=tr(
+            'Bei Farbrauschen, Mosaik oder falschen Farben „Kompatibel“ wählen. „Automatisch“ beugt dem auf AMD-Karten '
+            'schon vor. Änderungen gelten ab dem nächsten Bildauftrag.'),
                   style="Muted.TLabel", wraplength=wrap).grid(row=6, column=0, columnspan=2, sticky="w", pady=(2, 0))
         ttk.Separator(t).grid(row=7, column=0, columnspan=2, sticky="ew", pady=14)
         self.ask_var = tk.BooleanVar(value=cfg.get("image_unload") != "auto")
@@ -2650,7 +2263,7 @@ class ImageMode:
         t.columnconfigure(1, weight=1)
 
     def settings(self) -> dict:
-        """Für save_config: was im Reiter eingestellt ist."""
+        """Für save_config."""
         out = {"image_format": self._format(), "image_count": int(self.count_choice.get() or 1),
                "model3d_res": self._res(), "model3d_from": self.from_var.get(), "upscale_factor": self._factor(),
                "video_format": self._video_format(), "video_seconds": self._video_seconds()}
@@ -2669,102 +2282,34 @@ class ImageMode:
             dialogs.showerror(tr('Bilder'), error_text(e))
 
     def download(self, confirm: bool = True):
-        """Einstellungen: Bild-Engine (neueste Version) und Dateien des gewählten Modells herunterladen."""
         key = self.model_key()
+        self._download(self.dl_btn, self.engine_status, tr('Bild-Engine'), lambda: sdcpp.plan(key), sdcpp.install,
+                       "stable-diffusion.cpp", lambda: sdcpp.describe(key), "", confirm)
 
-        def offer(plan):
-            parts = []
-            if plan["program"]:
-                parts.append(f"stable-diffusion.cpp {plan['tag']} ({plan['kind']}): "
-                             f"{sum(x[2] for x in plan['program']) / 1024 ** 2:.0f} MB")
-            if plan.get("runtime"):
-                parts.append(tr('AMD-ROCm-Laufzeit {0} für deine Grafikkarte: {1:.1f} GB',
-                                plan["runtime"]["version"], plan["runtime"]["size"] / 1e9))
-            for name, _url, size, _dest in plan["weights"]:
-                parts.append(tr('Modelldatei {0}: {1:.0f} MB', name, size / 1024 ** 2))
-            if not parts:
-                self.engine_status.set(tr('Alles aktuell: {0}', sdcpp.describe(key)))
-                return None
-            return (tr('Bild-Engine herunterladen'),
-                    (tr('Grafikkarte: {0}\n', plan['gpu']) if plan['gpu'] else "") + "\n".join(parts)
-                    + tr('\n\nZusammen {0:.1f} GB – jetzt herunterladen?', plan['size'] / 1024 ** 3), tr('Bilder'))
-
-        def finished(_plan, _result):
-            if _plan["program"] or _plan.get("runtime"):
+    def _download(self, btn, status, name: str, plan, install, engine: str, describe, note: str, confirm: bool):
+        """Einstellungen: neueste Engine und Dateien des gewählten Modells."""
+        def finished(p, _result) -> str:
+            if p["program"] or p.get("runtime"):
                 self.server.require_reload()
-            self.engine_status.set(tr('Installiert: {0}', sdcpp.describe(key)))
             self.update_engine()
             self._redraw()
+            return tr('Installiert: {0}', describe())
 
-        self.app._download_flow(self.dl_btn, self.engine_status, lambda: sdcpp.plan(key), offer, sdcpp.install,
-                                finished, confirm)
+        self.app._download_flow(btn, status, name, plan, lambda p: downloads.plan_lines(p, engine), install, finished,
+                                lambda _p: describe(), note, confirm)
 
     def download_video(self, confirm: bool = True):
-        """Einstellungen: Engine (neueste Version), ffmpeg und die Dateien des Videomodells herunterladen."""
         key = self.video_key()
-
-        def offer(plan):
-            parts = []
-            if plan["program"]:
-                parts.append(f"stable-diffusion.cpp {plan['tag']} ({plan['kind']}): "
-                             f"{sum(x[2] for x in plan['program']) / 1024 ** 2:.0f} MB")
-            if plan.get("runtime"):
-                parts.append(tr('AMD-ROCm-Laufzeit {0} für deine Grafikkarte: {1:.1f} GB',
-                                plan["runtime"]["version"], plan["runtime"]["size"] / 1e9))
-            if plan.get("ffmpeg"):
-                parts.append(tr('ffmpeg (Videos zeigen und abspielen): {0:.0f} MB', plan["ffmpeg"][2] / 1024 ** 2))
-            for name, _url, size, _dest in plan["weights"]:
-                parts.append(tr('Modelldatei {0}: {1:.0f} MB', name, size / 1024 ** 2))
-            if not parts:
-                self.video_status.set(tr('Alles aktuell: {0}', sdcpp.describe(key)))
-                return None
-            return (tr('Videomodell herunterladen'),
-                    (tr('Grafikkarte: {0}\n', plan['gpu']) if plan['gpu'] else "") + "\n".join(parts)
-                    + tr('\n\nZusammen {0:.1f} GB – jetzt herunterladen?', plan['size'] / 1024 ** 3)
-                    + "\n\n" + tr('Lizenz: {0}', sdcpp.spec(key)["license"]), tr('Videos'))
-
-        def finished(_plan, _result):
-            if _plan["program"] or _plan.get("runtime"):
-                self.server.require_reload()
-            self.video_status.set(tr('Installiert: {0}', sdcpp.describe(key)))
-            self.update_engine()
-            self._redraw()
-
-        self.app._download_flow(self.dlv_btn, self.video_status, lambda: sdcpp.plan(key), offer, sdcpp.install,
-                                finished, confirm)
+        self._download(self.dlv_btn, self.video_status, tr('Videomodell'), lambda: sdcpp.plan(key), sdcpp.install,
+                       "stable-diffusion.cpp", lambda: sdcpp.describe(key), tr('Lizenz: {0}', sdcpp.spec(key)["license"]),
+                       confirm)
 
     def download_3d(self, confirm: bool = True):
-        """Einstellungen: 3D-Engine (neueste Version) und Dateien der gewählten Variante herunterladen."""
         variant = self.variant_key()
-
-        def offer(plan):
-            parts = []
-            if plan["program"]:
-                parts.append(f"trellis.cpp {plan['tag']} ({plan['kind']}): "
-                             f"{sum(x[2] for x in plan['program']) / 1024 ** 2:.0f} MB")
-            for name, _url, size, _dest in plan["weights"]:
-                parts.append(tr('Modelldatei {0}: {1:.0f} MB', name, size / 1024 ** 2))
-            if not parts:
-                self.engine3d_status.set(tr('Alles aktuell: {0}', trellis.describe(variant)))
-                return None
-            return (tr('3D-Engine herunterladen'),
-                    (tr('Grafikkarte: {0}\n', plan['gpu']) if plan['gpu'] else "") + "\n".join(parts)
-                    + tr('\n\nZusammen {0:.1f} GB – jetzt herunterladen?', plan['size'] / 1024 ** 3)
-                    + "\n\n" + trellis.LICENSE, tr('3D-Modelle'))
-
-        def finished(_plan, _result):
-            self.engine3d_status.set(tr('Installiert: {0}', trellis.describe(variant)))
-            self.update_engine()
-            self._redraw()
-
-        self.app._download_flow(self.dl3d_btn, self.engine3d_status, lambda: trellis.plan(variant), offer,
-                                trellis.install, finished, confirm)
+        self._download(self.dl3d_btn, self.engine3d_status, tr('3D-Engine'), lambda: trellis.plan(variant), trellis.install,
+                       "trellis.cpp", lambda: trellis.describe(variant), trellis.LICENSE, confirm)
 
     # ================================================================ Grafikspeicher / Ende
-
-    def release(self) -> bool:
-        """Vor dem Laden eines Sprachmodells: False, solange ein Bild entsteht; sonst wird das Bildmodell beendet."""
-        return not self.busy
 
     def stop_server(self):
         if self.server.is_running():

@@ -10,7 +10,6 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import plattform
-from images import powershell
 
 FILE = plattform.DATA_DIR / "erinnerungen.json"
 _lock = threading.Lock()
@@ -30,9 +29,7 @@ def load() -> list[dict]:
 
 
 def _save(items: list[dict]):
-    tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=1, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(FILE)
+    plattform.write_file(FILE, json.dumps(items, indent=1, ensure_ascii=False))
 
 
 def parse_time(at: str | None, in_minutes, now: datetime | None = None) -> datetime:
@@ -100,7 +97,7 @@ def due(now: datetime | None = None) -> list[dict]:
 
 def describe(item: dict) -> str:
     t = datetime.strptime(item["due"], "%Y-%m-%d %H:%M")
-    day = {0: "Mo", 1: "Di", 2: "Mi", 3: "Do", 4: "Fr", 5: "Sa", 6: "So"}[t.weekday()]
+    day = "Mo Di Mi Do Fr Sa So".split()[t.weekday()]
     return f"{day}, {t:%d.%m.%Y %H:%M} – {item['text']}"
 
 
@@ -123,7 +120,7 @@ def notify(title: str, text: str, reminder: bool = True) -> bool:
     xml = ((f"<toast scenario='reminder'>{visual}"
             "<actions><action content='OK' arguments='ok' activationType='system'/></actions>"
             "<audio src='ms-winsoundevent:Notification.Reminder'/></toast>") if reminder else f"<toast>{visual}</toast>")
-    out = powershell(f"""
+    out = plattform.powershell(f"""
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument

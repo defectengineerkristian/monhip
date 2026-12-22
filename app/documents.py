@@ -2,19 +2,22 @@
 (.docx/.xlsx/.pptx), OpenDocument, RTF sowie Text-, Code- und Datendateien (erkannt am Inhalt). Neue Formate:
 Endung in KINDS, Zweig in read()."""
 
+import codecs
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from i18n import tr
+from i18n import count, tr
 
 import office
 import pdftext
 import web
+from speicher import size_text
 
 MAX_BYTES = 100 * 1024 * 1024
+UTF16_BOMS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)  # so schreibt PowerShell 5.1 mit „>“
 KINDS = {
     ".pdf": "PDF", ".docx": "Word", ".docm": "Word", ".dotx": "Word", ".xlsx": "Excel", ".xlsm": "Excel",
     ".xltx": "Excel", ".pptx": "PowerPoint", ".pptm": "PowerPoint", ".potx": "PowerPoint",
@@ -44,6 +47,7 @@ class Document:
     unit: str = "Seite"   # bzw. "Folie" (PowerPoint) oder "Blatt" (Excel)
     image: tuple[int, int] | None = None  # Bilder (images.read): Breite, Höhe – dann ohne Text
     thumb: Path | None = None             # Bilder: Vorschaubild (PNG) für die Anzeige
+    shown: Path | None = None             # Bilder: Fassung fürs Modell (images.for_model)
     share_only: bool = False  # Teamwork: nicht lesbar – wird nur zum Herunterladen geteilt
 
     @property
@@ -55,7 +59,7 @@ class Document:
         kind = tr("{0}-Datei", self.kind[:-6]) if self.kind.endswith("-Datei") else tr(self.kind)
         if self.share_only:
             try:
-                return f"{kind} · {human_size(self.path.stat().st_size)}"
+                return f"{kind} · {size_text(self.path.stat().st_size)}"
             except OSError:
                 return kind
         if self.image:
@@ -64,37 +68,36 @@ class Document:
         parts = [kind]
         if self.pages:
             parts.append(f"{self.pages} {tr(self.unit if self.pages == 1 else plural[self.unit])}")
-        parts.append(tr("{0:,} Zeichen", len(self.text)).replace(",", "."))
+        parts.append(tr("{0} Zeichen", count(len(self.text))))
         return " · ".join(parts)
 
 
-def human_size(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}".replace(".", ",")
-        n /= 1024
-    return ""
+def decode(data: bytes) -> tuple[str, str]:
+    """(Text, Kodierung zum Zurückschreiben): „utf-8“, „utf-8-sig“ (mit BOM), „utf-16“ oder „cp1252“ – „“, wenn der Text nur
+    mit Ersatzzeichen lesbar war."""
+    if data.startswith(UTF16_BOMS):
+        try:
+            return data.decode("utf-16"), "utf-16"
+        except UnicodeDecodeError:
+            return data.decode("utf-16", "replace"), ""
+    try:
+        return data.decode("utf-8-sig"), "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("cp1252"), "cp1252"
+    except UnicodeDecodeError:
+        return data.decode("utf-8", "replace"), ""
 
 
 def decode_text(data: bytes) -> str:
-    """Bytes → Text (UTF-8, UTF-16 mit BOM oder Windows-1252), Zeilenenden einheitlich \\n."""
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = data.decode("utf-16", "replace")
-    else:
-        for enc in ("utf-8-sig", "cp1252"):
-            try:
-                text = data.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            text = data.decode("utf-8", "replace")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    """Nur der Text, Zeilenenden einheitlich."""
+    return decode(data)[0].replace("\r\n", "\n").replace("\r", "\n")
 
 
 def is_binary(data: bytes) -> bool:
     head = data[:8192]
-    return b"\x00" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff"))
+    return b"\x00" in head and not head.startswith(UTF16_BOMS)
 
 
 def read(path) -> Document:

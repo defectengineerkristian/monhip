@@ -3,15 +3,13 @@ behält auch ein kleines Modell den Faden. Der Plan steht nur im Verlauf."""
 
 import json
 
+from fehler import ToolError
+
 MAX_STEPS, MAX_CHARS = 20, 200
 MARKS = {"offen": "☐", "in_arbeit": "▶", "erledigt": "☑"}
 ALIASES = {"open": "offen", "pending": "offen", "todo": "offen", "in_progress": "in_arbeit", "in arbeit": "in_arbeit",
            "in-arbeit": "in_arbeit", "aktiv": "in_arbeit", "läuft": "in_arbeit", "done": "erledigt",
            "completed": "erledigt", "fertig": "erledigt", "erledigt": "erledigt"}
-
-
-class PlanError(Exception):
-    """Fehler, den das Modell als verständlichen Satz bekommt (wie agent.ToolError)."""
 
 
 def normalize(schritte) -> list[dict]:
@@ -22,23 +20,23 @@ def normalize(schritte) -> list[dict]:
         except ValueError:
             schritte = [ln.strip(" -*\t") for ln in schritte.splitlines() if ln.strip(" -*\t")]
     if not isinstance(schritte, list) or not schritte:
-        raise PlanError("schritte muss eine Liste mit mindestens einem Schritt sein.")
+        raise ToolError("schritte muss eine Liste mit mindestens einem Schritt sein.")
     if len(schritte) > MAX_STEPS:
-        raise PlanError(f"Höchstens {MAX_STEPS} Schritte – fasse kleinere Schritte zusammen.")
+        raise ToolError(f"Höchstens {MAX_STEPS} Schritte – fasse kleinere Schritte zusammen.")
     steps = []
     for s in schritte:
         text, status = (s.get("text"), s.get("status")) if isinstance(s, dict) else (s, "offen")
         text = " ".join(str(text or "").split())[:MAX_CHARS]
         status = str(status or "offen").strip().lower()
         if not text:
-            raise PlanError("Jeder Schritt braucht einen Text.")
+            raise ToolError("Jeder Schritt braucht einen Text.")
         if status not in MARKS:
             status = ALIASES.get(status)
             if not status:
-                raise PlanError(f"Unbekannter Status bei „{text}“ – erlaubt: offen, in_arbeit, erledigt.")
+                raise ToolError(f"Unbekannter Status bei „{text}“ – erlaubt: offen, in_arbeit, erledigt.")
         steps.append({"text": text, "status": status})
     if sum(s["status"] == "in_arbeit" for s in steps) > 1:
-        raise PlanError("Nur ein Schritt darf in_arbeit sein – die anderen auf offen oder erledigt setzen.")
+        raise ToolError("Nur ein Schritt darf in_arbeit sein – die anderen auf offen oder erledigt setzen.")
     return steps
 
 
@@ -56,6 +54,6 @@ def current(steps) -> str:
     """Der Schritt in Arbeit (für die Kopfzeile im Chat)."""
     try:
         steps = normalize(steps)
-    except PlanError:
+    except ToolError:
         return ""
     return next((s["text"] for s in steps if s["status"] == "in_arbeit"), "")

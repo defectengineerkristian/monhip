@@ -1,7 +1,6 @@
-"""Einheitliche Icons aus der Icon-Schrift: Windows Segoe Fluent Icons bzw. MDL2 Assets, Linux app/fonts/
-MonhipIcons.ttf (Fluent UI System Icons, MIT; gebaut mit progress/tools/icon_font.py). Textfelder und Canvas
-nutzen glyph(name) in FAMILY; ttk-Widgets Bilder aus opts()/only()/image(), die retint() beim Designwechsel neu
-färbt. Ohne Icon-Schrift gibt es Ersatzzeichen."""
+"""Icons aus der Icon-Schrift: Windows Segoe Fluent Icons bzw. MDL2 Assets, Linux app/fonts/MonhipIcons.ttf (Fluent UI
+System Icons, MIT; gebaut mit progress/tools/icon_font.py), ohne sie Ersatzzeichen. Textfelder und Canvas nutzen
+glyph(name) in FAMILY, ttk-Widgets Bilder aus opts()/only()/image(), die retint() beim Designwechsel neu färbt."""
 
 import base64
 import ctypes
@@ -87,12 +86,12 @@ def _pillow_ok() -> bool:
 if WINDOWS:
     FAMILY = ("Segoe Fluent Icons" if (_FONTS / "SegoeIcons.ttf").exists() else
               "Segoe MDL2 Assets" if (_FONTS / "segmdl2.ttf").exists() else None)
-    RENDER = FAMILY is not None             # Bilder per GDI aus der Icon-Schrift
+    RENDER = FAMILY is not None
 else:
-    FAMILY = LINUX_FAMILY if _register_font(FONT_FILE) else None  # setup() prüft, ob Tk sie wirklich findet
-    RENDER = _pillow_ok()                   # Bilder per Pillow aus MonhipIcons.ttf
+    FAMILY = LINUX_FAMILY if _register_font(FONT_FILE) else None
+    RENDER = _pillow_ok()
 
-# Bildzeichen der Werkzeuge (agent.ICONS, im Teamwork auch von anderen Rechnern) und Blöcke → Icon-Name
+# Bildzeichen der Werkzeuge (werkzeugtexte.ICONS, im Teamwork auch von anderen Rechnern) und Blöcke → Icon-Name
 SYMBOLS = {"🌐": "globe", "⌕": "search", "✎": "edit", "❯": "terminal", "▣": "photo", "✦": "pin", "⏰": "clock",
            "📁": "folder", "⬆": "upload", "⬇": "download", "📎": "attach", "⎇": "branch", "☰": "list", "↶": "undo",
            "=": "calc", "⚙": "settings", "📋": "paste", "▤": "page", "✻": "think", "≡": "history",
@@ -110,10 +109,10 @@ _images: dict[tuple, tk.PhotoImage] = {}  # (Name, Farbrolle, Pixel, Einzug, Ran
 
 
 def setup(root: tk.Misc, scale: float):
-    """Einmal beim Start (ThemeManager): Wurzelfenster und Skalierung. Linux: ohne Icon-Schrift die Ersatzzeichen."""
+    """Einmal beim Start (ThemeManager)."""
     global _root, _scale, FAMILY
     _root, _scale = root, scale
-    if not WINDOWS and FAMILY:
+    if not WINDOWS and FAMILY:  # Schrift angemeldet, aber für Tk unsichtbar?
         from tkinter import font as tkfont
         try:
             if FAMILY not in tkfont.families(root):
@@ -169,13 +168,13 @@ def spec(name: str, role: str = "fg", size: int = 16, disabled: str | None = "mu
 
 
 def opts(name: str, role: str = "fg", size: int = 16, **kw) -> dict:
-    """Optionen für einen ttk-Knopf/-Label mit Icon links vom Text (ohne Icon-Schrift: nur Text)."""
+    """Für ttk: Icon links vom Text (ohne Icon-Schrift nur Text)."""
     s = spec(name, role, size, **kw)
     return {"image": s, "compound": "left"} if s else {}
 
 
 def only(name: str, role: str = "fg", size: int = 16, label: str = "", **kw) -> dict:
-    """Optionen für einen ttk-Knopf nur mit Icon (ohne Icon-Schrift: das Ersatzzeichen als Text)."""
+    """Für ttk: nur Icon (ohne Icon-Schrift das Ersatzzeichen)."""
     s = spec(name, role, size, **kw)
     return {"image": s, "compound": "image", "text": label} if s else {"text": GLYPHS[name][1], "image": ""}
 
@@ -188,19 +187,23 @@ def retint(colors: dict):
 
 
 def _png(name: str, px: int, color: str, pad: int = 0, top: int = 0) -> str:
-    """PNG (RGBA, base64): Farbe überall, Deckung als Alpha; pad/top durchsichtiger Rand links/oben."""
+    """Farbe überall, Deckung als Alpha; pad/top durchsichtiger Rand links/oben."""
     cover = _cover.get((name, px))
     if cover is None:
         cover = _cover[(name, px)] = (_render if WINDOWS else _render_pillow)(_char(name), px)
     r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
-    rows = (b"\0" + bytes(4 * (pad + px))) * top + b"".join(
-        b"\0" + bytes(4 * pad) + b"".join(bytes((r, g, b, a)) for a in cover[y * px:(y + 1) * px]) for y in range(px))
+    rows = [bytes(4 * (pad + px))] * top + [bytes(4 * pad) + b"".join(
+        bytes((r, g, b, a)) for a in cover[y * px:(y + 1) * px]) for y in range(px)]
+    return png(pad + px, top + px, rows, alpha=True)
 
+
+def png(w: int, h: int, rows: list[bytes], alpha: bool = False) -> str:
+    """PNG (RGB bzw. RGBA, base64) aus fertigen Bildzeilen."""
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", pad + px, top + px, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if alpha else 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + row for row in rows))) + chunk(b"IEND", b""))
     return base64.b64encode(data).decode("ascii")
 
 
@@ -263,7 +266,7 @@ _pil_fonts: dict = {}
 
 
 def _render_pillow(char: str, px: int) -> bytes:
-    """Linux: wie _render, mit Pillow (FreeType) aus MonhipIcons.ttf."""
+    """Wie _render, mit Pillow (FreeType) aus MonhipIcons.ttf."""
     from PIL import Image, ImageDraw, ImageFont
     font = _pil_fonts.get(px)
     if font is None:

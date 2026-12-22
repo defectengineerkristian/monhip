@@ -1,7 +1,5 @@
 """Gemeinsame Download-Hilfen (llama.cpp, Spracherkennung, Modelle)."""
 
-from i18n import tr
-
 import hashlib
 import http.client
 import json
@@ -14,6 +12,9 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+
+from i18n import tr
+from speicher import size_text
 
 UA = {"User-Agent": "Monhip"}
 
@@ -43,6 +44,37 @@ def asset_sha256(asset: dict) -> str | None:
     if isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
         return digest[7:].lower()
     return None
+
+
+def asset_file(asset: dict) -> tuple[str, str, int, str | None]:
+    """Datei eines GitHub-Release für install_zips: (Name, Adresse, Größe, SHA-256)."""
+    return asset["name"], asset["browser_download_url"], asset.get("size", 0), asset_sha256(asset)
+
+
+def file_lines(*groups) -> list[str]:
+    """Je Gruppe (Bezeichnung, Dateien) „Bezeichnung: 1,2 GB“, leere fallen weg."""
+    return [f"{title}: {size_text(sum(f[2] for f in files))}" for title, files in groups if files]
+
+
+def plan_lines(plan: dict, engine: str) -> list[str]:
+    """Was ein Plan (sdcpp, hochskalieren, trellis) herunterlädt – leer, wenn nichts fehlt."""
+    runtime, ffmpeg, weights = plan.get("runtime"), plan.get("ffmpeg"), plan["weights"]
+    return file_lines(
+        (f"{engine} {plan['tag']} ({plan['kind']})", plan["program"]),
+        (tr('AMD-ROCm-Laufzeit {0}', runtime["version"]), [("", "", runtime["size"])]) if runtime else ("", []),
+        (tr('ffmpeg (Videos zeigen und abspielen)'), [ffmpeg] if ffmpeg else []),
+        *([(tr('{0} Modelldateien', len(weights)), weights)] if len(weights) > 5 else
+          [(tr('Modelldatei {0}', w[0]), [w]) for w in weights]))
+
+
+def question(plan: dict, lines: list[str], note: str = "", name: str = "") -> str:
+    """Rückfrage vor einem Download: Grafikkarte, was (für name) fehlt, Summe und Hinweis (Lizenz)."""
+    return "\n\n".join(part for part in (
+        tr('Grafikkarte: {0}', plan["gpu"]) if plan.get("gpu") else "",
+        tr('Für {0} fehlt noch:', name) if name else "",
+        "\n".join(lines),
+        tr('Zusammen {0} – jetzt herunterladen?', size_text(plan["size"])),
+        note) if part)
 
 
 def _range_start(value: str | None) -> int | None:
@@ -120,7 +152,7 @@ def fetch_one(url: str, dest: Path, progress, cancel, done: int = 0, total: int 
 
 
 def partial_size(dest: Path) -> int:
-    """So viel einer Datei liegt schon als <dest>.part da (zum Weitermachen)."""
+    """So viel einer Datei liegt schon als <dest>.part da."""
     try:
         return dest.with_name(dest.name + ".part").stat().st_size
     except OSError:
@@ -128,8 +160,8 @@ def partial_size(dest: Path) -> int:
 
 
 def fetch_files(files: list[tuple[str, Path]], progress, cancel) -> int:
-    """Lädt die fehlenden Dateien [(URL, Ziel)] nacheinander über .part-Dateien (siehe fetch_one); vorhandene bleiben.
-    Prüft vorher den freien Platz (+ 1 GB Reserve). progress zählt über alle Dateien. → geladene Bytes."""
+    """Fehlende Dateien [(URL, Ziel)] nacheinander laden, vorher den freien Platz prüfen (+ 1 GB Reserve). progress
+    zählt über alle Dateien. → geladene Bytes"""
     missing = [(url, dest) for url, dest in files if not dest.is_file()]
     if not missing:
         return 0
@@ -139,8 +171,7 @@ def fetch_files(files: list[tuple[str, Path]], progress, cancel) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(folder).free
     if need > free:
-        raise RuntimeError(tr('Zu wenig Speicherplatz: {0:.1f} GB nötig, {1:.1f} GB frei.',
-                              need / 1024 ** 3, free / 1024 ** 3))
+        raise RuntimeError(tr('Zu wenig Speicherplatz: {0} nötig, {1} frei.', size_text(need), size_text(free)))
     done = 0
     for url, dest in missing:
         done = fetch_one(url, dest, progress, cancel, done, total)

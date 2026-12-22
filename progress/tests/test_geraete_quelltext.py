@@ -17,6 +17,9 @@ import geraete  # noqa: E402
 import plattform  # noqa: E402
 import quelltext  # noqa: E402
 import seriell  # noqa: E402
+import dateien  # noqa: E402
+import werkzeugtexte  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 class Folder(unittest.TestCase):
@@ -123,7 +126,7 @@ class Outline(Folder):
         self.write("node_modules/paket/index.js", "function fremd() {}\n")
         self.write(".cache/x.py", "def versteckt(): pass\n")
         self.write("notizen.txt", "nichts\n")
-        out = quelltext.outline(self.root, agent.SKIP_DIRS)
+        out = quelltext.outline(self.root, dateien.SKIP_DIRS)
         self.assertIn("src/spiel.py (5 Zeilen)", out)
         self.assertIn("1-3  class Spiel  (2 Methoden)", out)
         self.assertNotIn("def a", out)  # nur die oberste Ebene
@@ -150,11 +153,11 @@ class Outline(Folder):
         self.write("a.py", "def f(): pass\n")
         a = self.agent()
         self.assertIn("code_gliederung", a._allowed)
-        self.assertIn("code_gliederung", agent.PARALLEL_TOOLS)
+        self.assertIn("code_gliederung", werkzeugtexte.PARALLEL_TOOLS)
         self.assertIn("1-1  def f()", a.execute("code_gliederung", '{"path": "a.py"}'))
         outside = Path(tempfile.gettempdir()).resolve()
         self.assertIn("Kein Zugriff", a.execute("code_gliederung", json.dumps({"path": str(outside)})))
-        self.assertIn(agent.OUTLINE_PROMPT, a.system_prompt())
+        self.assertIn(werkzeugtexte.OUTLINE_PROMPT, a.system_prompt())
         self.assertNotIn("code_gliederung", agent.Agent(lambda t, x: "yes", commands=True,
                                                          workspace=str(self.root))._allowed)
 
@@ -208,8 +211,9 @@ class Devices(Folder):
         self.assertEqual(out["laufwerke"], ["USB-Speicher: SanDisk Ultra USB Device"])
 
     def test_windows_single_entries_from_powershell(self):
-        data = {"d": geraete._list(WINDOWS_DATA["d"][5]), "b": geraete._list(None), "n": {}}
-        self.assertEqual(geraete.windows_sections(data)["seriell"], ["COM1 – Kommunikationsanschluss"])
+        with mock.patch.object(geraete.plattform, "ps_json", return_value={"d": WINDOWS_DATA["d"][5], "b": None}):
+            self.assertEqual(geraete.windows_sections(geraete.windows_data())["seriell"],
+                             ["COM1 – Kommunikationsanschluss"])
 
     @unittest.skipIf(os.name == "nt", "Ordnernamen mit Doppelpunkt wie in /sys gibt es unter Windows nicht")
     def test_linux_usb_from_sysfs(self):
@@ -293,18 +297,18 @@ class Devices(Folder):
         on = agent.Agent(lambda t, x: "yes", devices=True)
         self.assertIn("geraete_ansehen", on._allowed)
         self.assertNotIn("seriell", on._allowed)  # senden nur mit Befehlen
-        self.assertIn(agent.DEVICES_PROMPT, on.system_prompt())
+        self.assertIn(werkzeugtexte.DEVICES_PROMPT, on.system_prompt())
         both = agent.Agent(lambda t, x: "yes", commands=True, workspace=str(self.root), devices=True)
         self.assertIn("seriell", both._allowed)
-        self.assertIn(agent.SERIAL_PROMPT, both.system_prompt())
+        self.assertIn(werkzeugtexte.SERIAL_PROMPT, both.system_prompt())
         off = agent.Agent(lambda t, x: "yes", commands=True, workspace=str(self.root), devices=True,
                           groups={"devices": False})
         self.assertFalse({"geraete_ansehen", "seriell"} & off._allowed)
         self.assertFalse({"geraete_ansehen", "seriell"} & agent.Agent(lambda t, x: "yes", commands=True,
                                                                      workspace=str(self.root))._allowed)
-        self.assertIn("devices", agent.TOOL_GROUPS)
+        self.assertIn("devices", werkzeugtexte.TOOL_GROUPS)
         for name in ("code_gliederung", "geraete_ansehen", "seriell"):
-            self.assertIn(name, agent.LABELS)
+            self.assertIn(name, werkzeugtexte.LABELS)
         with mock.patch.object(geraete, "collect", return_value={s: [] for s in geraete.SECTIONS}):
             self.assertIn("Angeschlossene Geräte", on.execute("geraete_ansehen", "{}"))
 
@@ -353,13 +357,13 @@ class Serial(unittest.TestCase):
             self.assertEqual(NORMALIZE("com3"), ("COM3", "\\\\.\\COM3"))
             self.assertEqual(NORMALIZE("\\\\.\\COM12"), ("COM12", "\\\\.\\COM12"))
             for bad in ("LPT1", "C:\\Windows\\win.ini", "COM", "NUL"):
-                with self.assertRaises(seriell.SerialError):
+                with self.assertRaises(ToolError):
                     NORMALIZE(bad)
         with mock.patch.object(seriell.plattform, "WINDOWS", False):
             for bad in ("/dev/sda", "/etc/passwd", "/dev/ttyUSB0/../sda", "COM3"):
-                with self.assertRaises(seriell.SerialError):
+                with self.assertRaises(ToolError):
                     NORMALIZE(bad)
-            with self.assertRaisesRegex(seriell.SerialError, "gibt es nicht"):
+            with self.assertRaisesRegex(ToolError, "gibt es nicht"):
                 NORMALIZE("/dev/ttyUSB97")
 
     def test_wait_send_read(self):
@@ -387,7 +391,7 @@ class Serial(unittest.TestCase):
         self.assertIn("Nichts empfangen", out)
         out = seriell.talk("x", read_ms=20, opener=lambda p, b: FakePort(p, b, boot=bytes(range(200))))
         self.assertIn("(Binärdaten, hexadezimal)\n00 01 02", out)
-        with self.assertRaisesRegex(seriell.SerialError, "keine gültige Baudrate"):
+        with self.assertRaisesRegex(ToolError, "keine gültige Baudrate"):
             seriell.talk("x", baud=10, opener=FakePort)
 
     def test_stop_ends_reading_at_once(self):
@@ -414,7 +418,7 @@ class Serial(unittest.TestCase):
 
     def test_errors_reach_the_model(self):
         a = agent.Agent(lambda t, x: "yes", commands=True, workspace=".", devices=True)
-        with mock.patch.object(seriell, "talk", side_effect=seriell.SerialError("COM3 ist belegt")):
+        with mock.patch.object(seriell, "talk", side_effect=ToolError("COM3 ist belegt")):
             self.assertEqual(a.execute("seriell", '{"port": "COM3"}'), "Fehler: COM3 ist belegt")
 
 
@@ -426,7 +430,7 @@ class SerialWindows(unittest.TestCase):
         self.assertEqual(ctypes.sizeof(seriell.COMMTIMEOUTS), 20)
 
     def test_missing_port(self):
-        with self.assertRaisesRegex(seriell.SerialError, "gibt es nicht"):
+        with self.assertRaisesRegex(ToolError, "gibt es nicht"):
             seriell.Port("\\\\.\\COM199", 9600)
 
 

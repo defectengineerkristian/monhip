@@ -12,7 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from markdown_lite import ListLevels, alignment, classify, closes_fence, inline, is_separator_row, split_row
+import plattform
+from markdown_lite import ListLevels, classify, closes_fence, inline, split_table
 
 _BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -69,19 +70,11 @@ def _package_rels(main: str) -> str:
 
 
 def _write_zip(path: Path, parts: dict):
-    """Schreibt erst in eine Hilfsdatei und ersetzt dann – so entsteht nie eine halbe Datei."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, data in parts.items():
-            z.writestr(name, data)
-    try:
-        tmp.replace(path)
-    except PermissionError:
-        tmp.unlink(missing_ok=True)
-        raise PermissionError(f"{path.name} ist vermutlich gerade in einem anderen Programm geöffnet – "
-                              "bitte dort schließen und erneut versuchen.") from None
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, part in parts.items():
+            z.writestr(name, part)
+    plattform.write_file(Path(path), data.getvalue())
 
 
 # ====================================================================== Word
@@ -217,12 +210,7 @@ class _DocxBuilder:
     # ---------------------------------------------------------------- Blöcke
 
     def table(self, rows: list[str]):
-        cells = [split_row(r) for r in rows]
-        header, aligns, body = None, [], cells
-        if len(cells) >= 2 and is_separator_row(cells[1]):
-            header, aligns, body = cells[0], [alignment(c) for c in cells[1]], cells[2:]
-        else:
-            body = [c for c in cells if not is_separator_row(c)]
+        header, aligns, body = split_table(rows)
         all_rows = ([header] if header else []) + body
         if not all_rows:
             return

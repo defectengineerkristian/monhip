@@ -1,6 +1,5 @@
-"""Tests für app/pdfwerk.py (mit selbst gebauten PDFs) und app/bildwerk.py (ohne PowerShell):
+"""Tests für app/pdfwerk.py (mit selbst gebauten PDFs) und app/bildwerk.py (das Umwandeln prüft test_images.py):
 python -m unittest discover -s progress/tests -p test_pdfwerk_bildwerk.py"""
-import importlib.util
 import shutil
 import sys
 import tempfile
@@ -8,18 +7,10 @@ import unittest
 import zlib
 from pathlib import Path
 
-APP = Path(__file__).resolve().parents[2] / "app"
-sys.path.insert(0, str(APP))  # bildwerk importiert speicher (nur Standardbibliothek)
-
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, APP / f"{name}.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-pw, bw = load("pdfwerk"), load("bildwerk")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+import bildwerk as bw  # noqa: E402
+import pdfwerk as pw  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 def stream(data: bytes, extra: bytes = b"", flate=False) -> bytes:
@@ -143,7 +134,7 @@ class Pdf(unittest.TestCase):
         for bad, hint in (("7", "gibt es nicht"), ("a-b", "verstehe ich nicht"), ("0", "gibt es nicht"), (",", "Keine")):
             try:
                 pw.auswahl(bad, 5); raise AssertionError(bad)
-            except pw.PdfError as e:
+            except ToolError as e:
                 assert hint in str(e), (bad, str(e))
 
     def test_encrypted_not_pdf_empty(self):
@@ -156,7 +147,7 @@ class Pdf(unittest.TestCase):
         for name, hint in (("enc.pdf", "verschlüsselt"), ("nichtpdf.pdf", "keine PDF"), ("leer.pdf", "keine Seiten")):
             try:
                 pw.Document(tmp / name); raise AssertionError(name)
-            except pw.PdfError as e:
+            except ToolError as e:
                 assert hint in str(e), (name, str(e))
 
 
@@ -175,7 +166,7 @@ class Bildwerk(unittest.TestCase):
                           ([], "leer")):
             try:
                 bw.collect(bad, lambda p: Path(p).resolve()); raise AssertionError(bad)
-            except bw.BildError as e:
+            except ToolError as e:
                 assert hint in str(e), (bad, str(e))
         opts = bw.options(max_kante=1920, format="JPG")
         assert opts == {"max": 1920, "fmt": ".jpg", "q": 85, "turn": 0}
@@ -184,19 +175,14 @@ class Bildwerk(unittest.TestCase):
                          ({"max_kante": 5}, "zwischen 16"), ({"qualitaet": 0}, "zwischen 1 und 100"), ({"max_kante": "x"}, "Zahlen")):
             try:
                 bw.options(**kw); raise AssertionError(kw)
-            except bw.BildError as e:
+            except ToolError as e:
                 assert hint in str(e), (kw, str(e))
         target = fotos / "bearbeitet"
         target.mkdir()
         (target / "a.jpg").write_bytes(b"schon da")
         jobs = bw.plan(files, target, bw.options(format="jpg"))
         assert [d.name for _, d in jobs] == ["a (2).jpg", "B.jpg", "c.jpg", "o'neil.jpg"], [d.name for _, d in jobs]
-        script = bw.script(jobs, bw.options(max_kante=800, drehen=90))
-        assert "o''neil.jpeg" in script and "Edit-Image" in script and " 800 85 90 }" in script
-        stdout = f"OK\t{files[0]}\t800\t600\r\nERR\t{files[1]}\tOut of memory.\n"
-        done, errors = bw.parse(stdout, "", jobs)
-        assert done == [(files[0], jobs[0][1], "800×600")] and errors == ["B.JPG: Out of memory."], (done, errors)
-        assert "PowerShell lieferte kein Ergebnis: kaputt" in bw.parse("", "kaputt", jobs)[1][0]
+        done, errors = [(files[0], jobs[0][1], "800×600")], ["B.JPG: beschädigt"]
         jobs[0][1].write_bytes(b"y")
         text = bw.summary(done, errors, target)
         assert text.startswith("1 Bilder bearbeitet") and "1 Fehler" in text and "800×600" in text, text

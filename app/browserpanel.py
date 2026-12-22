@@ -1,8 +1,6 @@
 """Seitenleiste „Browser“ rechts im Chat: Kopfzeile mit Zurück/Vor/Neu laden/Adresse, darunter der Browser. Wartet
 das Modell auf den Nutzer (Anmeldung, Captcha), steht oben „Fertig – weiter“. BrowserTools: die Seite des Modells."""
 
-from i18n import tr
-
 import threading
 import tkinter as tk
 import webbrowser
@@ -12,7 +10,8 @@ import browser
 import dialogs
 import icons
 import plattform
-from themes import FAMILY
+from fehler import ToolError
+from i18n import tr
 
 WIDTH_SHARE = 0.5  # höchstens dieser Anteil am Fenster; der Chat behält seine Kopfzeile ganz (main_need)
 MIN_WIDTH, MAX_WIDTH = 420, 980  # Breite höchstens bzw. mindestens (Pixel bei 100 %)
@@ -173,7 +172,7 @@ class BrowserPanel:
     def navigate(self, url: str):
         try:
             url = browser.normalize_url(url)
-        except browser.BrowserError as e:
+        except ToolError as e:
             dialogs.showerror(tr('Browser'), str(e))
             return
         self.url_var.set(url)
@@ -189,7 +188,7 @@ class BrowserPanel:
     def _quiet(self, op: str, **args):
         try:
             self.host.request(op, **args)
-        except browser.BrowserError:
+        except ToolError:
             pass
 
     def _external(self):
@@ -231,7 +230,7 @@ class BrowserTools:
     def _ensure(self):
         if not browser.available():
             self.app.ui(self.panel.show)
-            raise browser.BrowserError(
+            raise ToolError(
                 "Der Browser ist noch nicht eingerichtet. Bitte den Nutzer, ihn in der Seitenleiste „Browser“ "
                 "einzurichten (Knopf „Browser einrichten“), oder lies die Seite mit fetch_url.")
         if not self.panel.host.running() or not self.panel.visible:
@@ -267,16 +266,16 @@ class BrowserTools:
         self._ensure()
         out = self.panel.host.request("click", nr=int(nr))
         if out.get("result") == "missing":
-            raise browser.BrowserError(f"Element [{nr}] gibt es nicht (mehr) – erst browser_lesen.")
+            raise ToolError(f"Element [{nr}] gibt es nicht (mehr) – erst browser_lesen.")
         return ("Geklickt." if not out.get("navigated") else "Geklickt, neue Seite geladen.") + "\n\n" + self.read()
 
     def type(self, nr, text: str, enter: bool = False) -> str:
         self._ensure()
         out = self.panel.host.request("type", nr=int(nr), text=str(text), enter=bool(enter))
         if out.get("result") == "password":
-            raise browser.BrowserError("Passwörter gibt der Nutzer selbst ein – bitte ihn mit browser_nutzer_fragen.")
+            raise ToolError("Passwörter gibt der Nutzer selbst ein – bitte ihn mit browser_nutzer_fragen.")
         if out.get("result") == "missing":
-            raise browser.BrowserError(f"Element [{nr}] gibt es nicht (mehr) – erst browser_lesen.")
+            raise ToolError(f"Element [{nr}] gibt es nicht (mehr) – erst browser_lesen.")
         return "Eingegeben." + ("\n\n" + self.read() if enter else "")
 
     def ask_user(self, message: str, stop: threading.Event | None = None) -> str:

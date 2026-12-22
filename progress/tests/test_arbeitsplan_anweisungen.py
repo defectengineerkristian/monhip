@@ -1,22 +1,15 @@
 """Tests für app/arbeitsplan.py und app/anweisungen.py:
 python -m unittest discover -s progress/tests -p test_arbeitsplan_anweisungen.py"""
-import importlib.util
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-APP = Path(__file__).resolve().parents[2] / "app"
-
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, APP / f"{name}.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-plan, anw = load("arbeitsplan"), load("anweisungen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+import anweisungen as anw  # noqa: E402
+import arbeitsplan as plan  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 class Arbeitsplan(unittest.TestCase):
@@ -40,7 +33,7 @@ class Arbeitsplan(unittest.TestCase):
                           ([{"text": "a", "status": "in_arbeit"}, {"text": "b", "status": "in_arbeit"}], "Nur ein"),
                           ([{"text": "", "status": "offen"}], "Text"), ([{"text": "a", "status": "vielleicht"}], "erlaubt"),
                           (["s"] * 21, "Höchstens")):
-            with self.subTest(hint=hint), self.assertRaises(plan.PlanError) as cm:
+            with self.subTest(hint=hint), self.assertRaises(ToolError) as cm:
                 plan.normalize(bad)
             self.assertIn(hint, str(cm.exception))
 

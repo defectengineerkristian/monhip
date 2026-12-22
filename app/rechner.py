@@ -9,16 +9,14 @@ import re
 from datetime import date, timedelta
 from fractions import Fraction
 
+from fehler import ToolError
+
 MAX_LEN = 4000
 MAX_NODES = 1000
 MAX_BITS = 200_000          # Zahlen bis etwa 60 000 Stellen
 MAX_DIGITS = 60             # längere Ergebnisse als gerundete Zahl mit Stellenzahl
 TODAY = None                # für Tests: festes „heute“
 WEEKDAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
-
-
-class RechenError(Exception):
-    """Fehler, den das Modell als verständlichen Satz bekommt (wie agent.ToolError)."""
 
 
 # ---------------------------------------------------------------- Zahlen
@@ -28,25 +26,25 @@ def _exact(v) -> Fraction:
     if isinstance(v, Fraction):
         return v
     if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise RechenError("Hier wird eine Zahl erwartet.")
+        raise ToolError("Hier wird eine Zahl erwartet.")
     if isinstance(v, float) and not math.isfinite(v):
-        raise RechenError("Das Ergebnis ist unendlich groß bzw. keine Zahl.")
+        raise ToolError("Das Ergebnis ist unendlich groß bzw. keine Zahl.")
     return Fraction(repr(v)) if isinstance(v, float) else Fraction(v)
 
 
 def _num(v):
     if isinstance(v, bool) or not isinstance(v, (Fraction, float)):
-        raise RechenError(f"Hier wird eine Zahl erwartet, nicht {_show(v)[0]!r}.")
+        raise ToolError(f"Hier wird eine Zahl erwartet, nicht {_show(v)[0]!r}.")
     return v
 
 
 def _int(v, what="Wert", lo=None, hi=None) -> int:
     v = _num(v)
     if isinstance(v, float) or v.denominator != 1:
-        raise RechenError(f"{what} muss eine ganze Zahl sein.")
+        raise ToolError(f"{what} muss eine ganze Zahl sein.")
     n = int(v)
     if (lo is not None and n < lo) or (hi is not None and n > hi):
-        raise RechenError(f"{what} muss zwischen {lo} und {hi} liegen.")
+        raise ToolError(f"{what} muss zwischen {lo} und {hi} liegen.")
     return n
 
 
@@ -54,21 +52,21 @@ def _float(v) -> float:
     try:
         return float(_num(v))
     except OverflowError:
-        raise RechenError("Die Zahl ist zu groß für diese Funktion.") from None
+        raise ToolError("Die Zahl ist zu groß für diese Funktion.") from None
 
 
 def _check(v):
     """Riesenzahlen ablehnen – nach jeder Rechenoperation und jedem Funktionsaufruf (z. B. produkt)."""
     if isinstance(v, Fraction) and max(v.numerator.bit_length(), v.denominator.bit_length()) > MAX_BITS:
-        raise RechenError("Das Ergebnis wäre zu groß (mehr als etwa 60 000 Stellen).")
+        raise ToolError("Das Ergebnis wäre zu groß (mehr als etwa 60 000 Stellen).")
     return v
 
 
 def _approx(x: float):
     if isinstance(x, complex):
-        raise RechenError("Das Ergebnis ist keine reelle Zahl (z. B. Wurzel aus einer negativen Zahl).")
+        raise ToolError("Das Ergebnis ist keine reelle Zahl (z. B. Wurzel aus einer negativen Zahl).")
     if not math.isfinite(x):
-        raise RechenError("Das Ergebnis ist unendlich groß bzw. keine Zahl.")
+        raise ToolError("Das Ergebnis ist unendlich groß bzw. keine Zahl.")
     return 0.0 if abs(x) < 1e-13 else x  # sin(pi) ist 0, nicht 1.2e-16
 
 
@@ -77,9 +75,9 @@ def _power(a, b):
     if isinstance(b, Fraction) and b.denominator == 1 and isinstance(a, Fraction):
         bits = max(a.numerator.bit_length(), a.denominator.bit_length()) * abs(b.numerator)
         if bits > MAX_BITS:
-            raise RechenError("Das Ergebnis wäre zu groß (mehr als etwa 60 000 Stellen).")
+            raise ToolError("Das Ergebnis wäre zu groß (mehr als etwa 60 000 Stellen).")
         if a == 0 and b < 0:
-            raise RechenError("Division durch 0.")
+            raise ToolError("Division durch 0.")
         return a ** int(b)
     # 8 ** (2/3) = 4 exakt – nur bei kleinen Wurzelexponenten (sonst prüft c ** n Riesenzahlen)
     if isinstance(b, Fraction) and isinstance(a, Fraction) and a >= 0 and b.denominator <= 1000:
@@ -87,11 +85,11 @@ def _power(a, b):
         if root is not None:
             return _power(root, Fraction(b.numerator))
     if a < 0 and (isinstance(b, float) or b.denominator != 1):
-        raise RechenError("Negative Zahl hoch Bruch ist keine reelle Zahl – für ungerade Wurzeln wurzel(x, 3).")
+        raise ToolError("Negative Zahl hoch Bruch ist keine reelle Zahl – für ungerade Wurzeln wurzel(x, 3).")
     try:
         return _approx(_float(a) ** _float(b))
     except OverflowError:
-        raise RechenError("Das Ergebnis wäre zu groß.") from None
+        raise ToolError("Das Ergebnis wäre zu groß.") from None
 
 
 def _exact_root(x: Fraction, n: int):
@@ -204,7 +202,7 @@ def _values(args) -> list:
     for a in args:
         out += [_num(x) for x in a] if isinstance(a, list) else [_num(a)]
     if not out:
-        raise RechenError("Keine Werte angegeben.")
+        raise ToolError("Keine Werte angegeben.")
     return out
 
 
@@ -231,7 +229,7 @@ def _wurzel(x, n=Fraction(2)):
     x, n = _num(x), _int(n, "Wurzelexponent", 2, 1000)
     if x < 0:
         if n % 2 == 0:
-            raise RechenError("Gerade Wurzel aus einer negativen Zahl ist keine reelle Zahl.")
+            raise ToolError("Gerade Wurzel aus einer negativen Zahl ist keine reelle Zahl.")
         return -_wurzel(-x, Fraction(n))
     if isinstance(x, Fraction):
         exact = _exact_root(x, n)
@@ -242,11 +240,11 @@ def _wurzel(x, n=Fraction(2)):
 
 def _log(x, basis=None):
     if basis is None:
-        raise RechenError("log braucht eine Basis: ln(x) natürlich, log10(x) bzw. lg(x) zur Basis 10, log(x, 2) "
-                          "zur Basis 2.")
+        raise ToolError("log braucht eine Basis: ln(x) natürlich, log10(x) bzw. lg(x) zur Basis 10, log(x, 2) "
+                        "zur Basis 2.")
     x, b = _num(x), _num(basis)
     if x <= 0 or b <= 0 or b == 1:
-        raise RechenError("Logarithmus nur für positive Zahlen und eine Basis > 0 und ≠ 1.")
+        raise ToolError("Logarithmus nur für positive Zahlen und eine Basis > 0 und ≠ 1.")
     r = math.log(_float(x)) / math.log(_float(b))
     k = round(r)
     if isinstance(x, Fraction) and isinstance(b, Fraction) and abs(k) < 10_000 and _power(b, Fraction(k)) == x:
@@ -256,7 +254,7 @@ def _log(x, basis=None):
 
 def _ln(x):
     if _num(x) <= 0:
-        raise RechenError("ln nur für positive Zahlen.")
+        raise ToolError("ln nur für positive Zahlen.")
     return Fraction(0) if x == 1 else _approx(math.log(_float(x)))
 
 
@@ -286,7 +284,7 @@ def _stdabw(*args):
     """Stichproben-Standardabweichung (n − 1), wie STABW.S in Excel."""
     v = _values(args)
     if len(v) < 2:
-        raise RechenError("stdabw braucht mindestens zwei Werte.")
+        raise ToolError("stdabw braucht mindestens zwei Werte.")
     m = _mean(v)
     return _wurzel(sum(((x - m) ** 2 for x in v[1:]), (v[0] - m) ** 2) / (len(v) - 1))
 
@@ -317,13 +315,13 @@ def _prozent_von(p, wert):
 
 def _prozentsatz(teil, ganzes):
     if _num(ganzes) == 0:
-        raise RechenError("Division durch 0.")
+        raise ToolError("Division durch 0.")
     return _num(teil) / ganzes * 100
 
 
 def _aenderung(alt, neu):
     if _num(alt) == 0:
-        raise RechenError("Von 0 aus gibt es keine prozentuale Änderung.")
+        raise ToolError("Von 0 aus gibt es keine prozentuale Änderung.")
     return (_num(neu) - alt) / abs(alt) * 100
 
 
@@ -391,12 +389,12 @@ TEMPS = {"c": "°C", "°c": "°C", "celsius": "°C", "f": "°F", "°f": "°F", "
 
 def _einheit(wert, von, nach):
     if not isinstance(von, str) or not isinstance(nach, str):
-        raise RechenError("Einheiten als Text in Anführungszeichen: einheit(5, 'km', 'mi').")
+        raise ToolError("Einheiten als Text in Anführungszeichen: einheit(5, 'km', 'mi').")
     x = _num(wert)
     a, b = von.strip().lower().replace(" ", ""), nach.strip().lower().replace(" ", "")
     if a in TEMPS or b in TEMPS:
         if a not in TEMPS or b not in TEMPS:
-            raise RechenError("Temperatur nur in °C, °F oder K umrechnen.")
+            raise ToolError("Temperatur nur in °C, °F oder K umrechnen.")
         a, b = TEMPS[a], TEMPS[b]
         k = {"°C": lambda v: v + Fraction("273.15"), "°F": lambda v: (v - 32) * Fraction(5, 9) + Fraction("273.15"),
              "K": lambda v: v}[a](x)
@@ -404,11 +402,11 @@ def _einheit(wert, von, nach):
                 "K": lambda v: v}[b](k)
     for u in (a, b):
         if u not in UNITS:
-            raise RechenError(f"Einheit '{u}' kenne ich nicht. Bekannt: "
-                              + ", ".join(sorted({n for n in UNITS if not n.isascii() or len(n) <= 4})) + ".")
+            raise ToolError(f"Einheit '{u}' kenne ich nicht. Bekannt: "
+                            + ", ".join(sorted({n for n in UNITS if not n.isascii() or len(n) <= 4})) + ".")
     (da, fa), (db, fb) = UNITS[a], UNITS[b]
     if da != db:
-        raise RechenError(f"{von} ({da}) lässt sich nicht in {nach} ({db}) umrechnen.")
+        raise ToolError(f"{von} ({da}) lässt sich nicht in {nach} ({db}) umrechnen.")
     return x * fa / fb
 
 
@@ -420,7 +418,7 @@ def _today() -> date:
 
 def _date(s) -> date:
     if not isinstance(s, str):
-        raise RechenError("Daten als Text in Anführungszeichen: '24.12.2026' oder '2026-12-24'.")
+        raise ToolError("Daten als Text in Anführungszeichen: '24.12.2026' oder '2026-12-24'.")
     t = s.strip().lower()
     special = {"heute": 0, "morgen": 1, "übermorgen": 2, "gestern": -1}
     if t in special:
@@ -437,8 +435,8 @@ def _date(s) -> date:
         if m:
             return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
     except ValueError:
-        raise RechenError(f"Das Datum '{s}' gibt es nicht.") from None
-    raise RechenError(f"Datum '{s}' verstehe ich nicht – z. B. '24.12.2026', '2026-12-24' oder 'heute'.")
+        raise ToolError(f"Das Datum '{s}' gibt es nicht.") from None
+    raise ToolError(f"Datum '{s}' verstehe ich nicht – z. B. '24.12.2026', '2026-12-24' oder 'heute'.")
 
 
 def _show_date(d: date) -> str:
@@ -455,7 +453,7 @@ def _datum_plus(d, tage):
     try:
         return _show_date(_date(d) + timedelta(days=_int(tage, "tage", -1_000_000, 1_000_000)))
     except OverflowError:
-        raise RechenError("Das Datum liegt außerhalb des Kalenders.") from None
+        raise ToolError("Das Datum liegt außerhalb des Kalenders.") from None
 
 
 def _monate_plus(d, monate):
@@ -533,7 +531,7 @@ class _Eval:
     def run(self, node, top=False):
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool) or not isinstance(node.value, (int, float, str)):
-                raise RechenError(f"{node.value!r} ist hier nicht erlaubt.")
+                raise ToolError(f"{node.value!r} ist hier nicht erlaubt.")
             return node.value if isinstance(node.value, str) else _exact(node.value)
         if isinstance(node, ast.Name):
             if node.id in self.vars:
@@ -541,15 +539,15 @@ class _Eval:
             if node.id in CONSTS:
                 return CONSTS[node.id]
             if node.id in FUNCS:
-                raise RechenError(f"{node.id} ist eine Funktion – mit Klammern aufrufen: {node.id}(…).")
-            raise RechenError(f"'{node.id}' ist unbekannt – Variablen erst zuweisen (z. B. {node.id} = 5).")
+                raise ToolError(f"{node.id} ist eine Funktion – mit Klammern aufrufen: {node.id}(…).")
+            raise ToolError(f"'{node.id}' ist unbekannt – Variablen erst zuweisen (z. B. {node.id} = 5).")
         if isinstance(node, ast.BinOp) and type(node.op) in self.OPS:
             try:
                 return _check(self.OPS[type(node.op)](self.run(node.left), self.run(node.right)))
             except ZeroDivisionError:
-                raise RechenError("Division durch 0.") from None
+                raise ToolError("Division durch 0.") from None
             except OverflowError:
-                raise RechenError("Das Ergebnis wäre zu groß.") from None
+                raise ToolError("Das Ergebnis wäre zu groß.") from None
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
             v = _num(self.run(node.operand))
             return -v if isinstance(node.op, ast.USub) else v
@@ -557,7 +555,7 @@ class _Eval:
             left, result = self.run(node.left), True
             for op, right_node in zip(node.ops, node.comparators):
                 if type(op) not in self.CMP:
-                    raise RechenError("Nur Vergleiche mit ==, !=, <, <=, >, >= sind erlaubt.")
+                    raise ToolError("Nur Vergleiche mit ==, !=, <, <=, >, >= sind erlaubt.")
                 right = self.run(right_node)
                 result = result and self.CMP[type(op)](left, right)
                 left = right
@@ -566,54 +564,54 @@ class _Eval:
             if not isinstance(node.func, ast.Name) or node.func.id not in FUNCS:
                 name = node.func.id if isinstance(node.func, ast.Name) else "?"
                 # die Werkzeug-Beschreibung nennt nur die wichtigsten Funktionen (spart Tokens) – hier alle
-                raise RechenError(f"Die Funktion '{name}' gibt es nicht. Verfügbar: {', '.join(sorted(FUNCS))}.")
+                raise ToolError(f"Die Funktion '{name}' gibt es nicht. Verfügbar: {', '.join(sorted(FUNCS))}.")
             if node.keywords:
-                raise RechenError(f"Argumente ohne name= angeben: {node.func.id}(…).")
+                raise ToolError(f"Argumente ohne name= angeben: {node.func.id}(…).")
             args = [self.run(a) for a in node.args]
             try:
                 return _check(FUNCS[node.func.id](*args))
             except TypeError:
-                raise RechenError(f"Falsche Anzahl Argumente für {node.func.id}(…).") from None
+                raise ToolError(f"Falsche Anzahl Argumente für {node.func.id}(…).") from None
             except ValueError:
-                raise RechenError(f"{node.func.id}: Wert außerhalb des erlaubten Bereichs.") from None
+                raise ToolError(f"{node.func.id}: Wert außerhalb des erlaubten Bereichs.") from None
             except OverflowError:
-                raise RechenError(f"{node.func.id}: Das Ergebnis wäre zu groß.") from None
+                raise ToolError(f"{node.func.id}: Das Ergebnis wäre zu groß.") from None
         if isinstance(node, ast.List) or (isinstance(node, ast.Tuple) and not top):
             return [self.run(e) for e in node.elts]
         if isinstance(node, ast.Tuple):
-            raise RechenError("Komma als Dezimaltrenner? Bitte Dezimalpunkt verwenden (1.5 statt 1,5) – Kommas "
-                              "trennen nur Funktionsargumente.")
-        raise RechenError(f"Das ist im Rechner nicht erlaubt: {type(node).__name__}.")
+            raise ToolError("Komma als Dezimaltrenner? Bitte Dezimalpunkt verwenden (1.5 statt 1,5) – Kommas "
+                            "trennen nur Funktionsargumente.")
+        raise ToolError(f"Das ist im Rechner nicht erlaubt: {type(node).__name__}.")
 
 
 def rechnen(ausdruck: str) -> str:
     """Ausdruck bzw. mehrere Zeilen mit Zuweisungen auswerten. → Text fürs Modell, letzte Zeile = Ergebnis."""
     text = str(ausdruck or "").strip()
     if not text:
-        raise RechenError("ausdruck ist leer.")
+        raise ToolError("ausdruck ist leer.")
     if len(text) > MAX_LEN:
-        raise RechenError(f"Höchstens {MAX_LEN} Zeichen.")
+        raise ToolError(f"Höchstens {MAX_LEN} Zeichen.")
     prepared = _prepare(text)
     parts = [p.strip() for p in re.split(r"[;\n]", prepared) if p.strip()]
     try:
         tree = ast.parse("\n".join(parts), mode="exec")
     except SyntaxError as e:
         hint = " (Dezimalpunkt statt Komma?)" if re.search(r"\d,\d", text) else ""
-        raise RechenError(f"Kann den Ausdruck nicht lesen{hint}: {e.msg}, Zeile {e.lineno}.") from None
+        raise ToolError(f"Kann den Ausdruck nicht lesen{hint}: {e.msg}, Zeile {e.lineno}.") from None
     if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
-        raise RechenError("Der Ausdruck ist zu lang – in mehrere Schritte aufteilen.")
+        raise ToolError("Der Ausdruck ist zu lang – in mehrere Schritte aufteilen.")
     ev, lines, result = _Eval(), [], None
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
             name = stmt.targets[0].id  # eigener Namensraum: netto = 1200 und netto(119) gehen beide
             if name.startswith("_"):
-                raise RechenError(f"'{name}' ist als Variablenname nicht erlaubt.")
+                raise ToolError(f"'{name}' ist als Variablenname nicht erlaubt.")
             result = ev.vars[name] = ev.run(stmt.value, top=True)
             lines.append(_line(name, result))
         elif isinstance(stmt, ast.Expr):
             result = ev.run(stmt.value, top=True)
         else:
-            raise RechenError("Erlaubt sind nur Ausdrücke und Zuweisungen wie netto = 1200.")
+            raise ToolError("Erlaubt sind nur Ausdrücke und Zuweisungen wie netto = 1200.")
     # nur wenn umgeschrieben wurde – das Modell sieht, wie es verstanden wurde
     head = [f"Gerechnet als: {'; '.join(parts)}"] if prepared != text else []
     if isinstance(tree.body[-1], ast.Expr) or len(lines) > 1:

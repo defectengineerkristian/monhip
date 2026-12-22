@@ -144,6 +144,14 @@ def alignment(cell: str) -> str:
     return "right" if c.endswith(":") else "left"
 
 
+def split_table(rows: list[str]) -> tuple[list[str] | None, list[str], list[list[str]]]:
+    """Tabellenzeilen → (Kopfzeile oder None, Ausrichtung je Spalte, übrige Zeilen)."""
+    cells = [split_row(r) for r in rows]
+    if len(cells) >= 2 and is_separator_row(cells[1]):
+        return cells[0], [alignment(c) for c in cells[1]], cells[2:]
+    return None, [], [c for c in cells if not is_separator_row(c)]
+
+
 class ListLevels:
     """Merkt sich die Einrückungen einer Liste und macht daraus Ebenen (0, 1, 2 …)."""
 

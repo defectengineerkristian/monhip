@@ -2,23 +2,18 @@
 nach modelle/bild/Real-ESRGAN/. Immer 4×; „2×“ ist 4× und danach sauber verkleinert. Rechnet in Kacheln auf der
 Grafikkarte (~1 GB), sonst über den Prozessor."""
 
-from i18n import tr
-
-import os
 import re
-import shlex
 import shutil
-import subprocess
 import threading
-import time
 from pathlib import Path
 
 import downloads
+import engines
 import images
 import plattform
 import rocm_runtime
 import sdcpp
-from backend import _end_with_app, library_dirs
+from i18n import tr
 
 MODEL_DIR = sdcpp.MODEL_DIR / "Real-ESRGAN"
 CLI_NAMES = ("sd-cli", "sd")   # neuere Releases: sd-cli, ältere: sd
@@ -39,8 +34,7 @@ _PROGRESS = re.compile(rb"\|\s*(\d+)/(\d+)\s*-")  # „|=====>   |  3/12 - 5.52i
 _LOADED = b"loading tensors completed"            # ab hier zählt der Balken die Kacheln
 
 
-class Cancelled(RuntimeError):
-    """Abgebrochen („Stopp“)."""
+Cancelled = engines.Cancelled
 
 
 def key(name: str | None) -> str:
@@ -54,15 +48,11 @@ def model_path(name: str) -> Path:
 def find_cli() -> Path | None:
     """sd-cli neben dem sd-server der installierten Bild-Engine (unter Linux sonst aus dem PATH)."""
     server = sdcpp.find_server()
-    if server:
-        for name in CLI_NAMES:
-            exe = server.parent / plattform.exe(name)
-            if exe.is_file():
-                return exe
-    if not plattform.WINDOWS:
+    beside = [server.parent / plattform.exe(name) for name in CLI_NAMES] if server else []
+    found = next((exe for exe in beside if exe.is_file()), None)
+    if not found and not plattform.WINDOWS:
         found = plattform.which("sd-cli")
-        return Path(found) if found else None
-    return None
+    return Path(found) if found else None
 
 
 def ready(name: str) -> bool:
@@ -96,36 +86,18 @@ def plan(name: str) -> dict:
     dest = model_path(name)
     p["weights"] = [] if dest.is_file() else [(dest.name, up["url"], downloads.head_size(up["url"]) or
                                                up["mb"] * 2 ** 20, dest, up["sha256"])]
-    p["size"] = (sum(x[2] for x in p.get("program") or []) + sum(x[2] for x in p["weights"])
-                 + (p["runtime"]["size"] if p.get("runtime") else 0))
+    p["size"] = engines.total_size(p) + (p["runtime"]["size"] if p.get("runtime") else 0)
     return p
 
 
-def install(p: dict, progress, cancel):
-    sdcpp.install(p, progress, cancel)
-
-
-def _environment(exe: Path) -> dict:
-    """Umgebung wie beim sd-server: Bibliotheken neben dem Programm, unter Windows ggf. die ROCm-Laufzeit."""
-    env = os.environ.copy()
-    env["PATH"] = os.pathsep.join([str(exe.parent), env.get("PATH", "")])
-    if not plattform.WINDOWS:
-        plattform.add_library_dirs(env, library_dirs(exe.parent))
-    elif exe.parent.name.endswith("-rocm"):
-        env = rocm_runtime.environment(exe, env)
-    return env
+install = sdcpp.install
 
 
 def _run(args: list[str], exe: Path, stop: threading.Event, on_progress, log) -> tuple[int, list[str]]:
     """sd-cli ausführen; on_progress(erledigt, gesamt) je Kachel. → (Rückgabewert, letzte Zeilen der Ausgabe)."""
-    if log:
-        log("> " + (subprocess.list2cmdline(args) if plattform.WINDOWS else shlex.join(args)) + "\n")
-    proc = plattform.popen(args, bound=True, env=_environment(exe), cwd=str(exe.parent), stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    _end_with_app(proc)
     tail: list[str] = []
 
-    def pump():  # der Fortschrittsbalken kommt ohne Zeilenumbruch – in Stücken lesen
+    def pump(proc):  # der Fortschrittsbalken kommt ohne Zeilenumbruch – in Stücken lesen
         rest, loaded = b"", False
         while chunk := proc.stdout.read1(4096):
             window = rest[-40:] + chunk  # ein Satz über die Grenze zweier Stücke
@@ -140,22 +112,11 @@ def _run(args: list[str], exe: Path, stop: threading.Event, on_progress, log) ->
                 log(chunk.decode("utf-8", "replace").replace("\x1b[K", ""))
         tail.extend(line.strip() for line in re.split(r"[\r\n]+", rest.decode("utf-8", "replace")) if line.strip())
 
-    reader = threading.Thread(target=pump, daemon=True)
-    reader.start()
-    try:
-        while proc.poll() is None:
-            if stop.is_set():
-                proc.kill()
-                proc.wait()
-                raise Cancelled(tr('Abgebrochen.'))
-            time.sleep(0.1)
-        reader.join(5)
-    finally:
-        reader.join(1)
-        proc.stdout.close()
-    if stop.is_set():
-        raise Cancelled(tr('Abgebrochen.'))
-    return proc.returncode, tail[-12:]
+    env = plattform.program_env(exe)
+    if plattform.WINDOWS and exe.parent.name.endswith("-rocm"):
+        env = rocm_runtime.environment(exe, env)
+    code = engines.run(args, exe, stop, pump, log, env)
+    return code, tail[-12:]
 
 
 def upscale(name: str, source: Path, out: Path, factor: int, stop: threading.Event, on_progress=None, log=None,
@@ -177,16 +138,13 @@ def upscale(name: str, source: Path, out: Path, factor: int, stop: threading.Eve
         four.unlink(missing_ok=True)
         code, tail = _run(args + ["--backend", "cpu"], exe, stop, on_progress, log)
     if code != 0 or not four.is_file():
-        reason = next((t for t in reversed(tail) if re.search(r"error|fail|cannot|out of memory", t, re.I)),
-                      tail[-1] if tail else "")
-        raise RuntimeError(tr('Das Bild ließ sich nicht hochskalieren (Code {0}): {1}', code,
-                              reason or tr('Details unter Einstellungen → Erweitert (Server-Log)')))
+        raise RuntimeError(tr('Das Bild ließ sich nicht hochskalieren (Code {0}): {1}', code, engines.reason(tail)))
     if four != out:  # 2×: das 4×-Ergebnis sauber auf die Hälfte verkleinern
-        w, h = images.png_size(four)
+        w, h = images.size(four)
         try:
-            images.fit(four, out, w // 2, h // 2)
+            images.convert(four, out, w // 2, h // 2)
         finally:
             four.unlink(missing_ok=True)
     elif not out.is_file():
         shutil.move(str(four), str(out))
-    return images.png_size(out)
+    return images.size(out)

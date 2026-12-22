@@ -44,7 +44,7 @@ class NotifyKinds(unittest.TestCase):
     def test_windows_toast_reminder_or_plain(self):
         scripts = []
         with mock.patch.object(plattform, "WINDOWS", True), \
-                mock.patch.object(reminders, "powershell", side_effect=lambda s: scripts.append(s) or "ok"):
+                mock.patch.object(plattform, "powershell", side_effect=lambda s: scripts.append(s) or "ok"):
             self.assertTrue(reminders.notify("Erinnerung", "Ofen"))
             self.assertTrue(reminders.notify("Bild fertig", "Haus <am> See & Berge", reminder=False))
         self.assertIn("scenario=''reminder''", scripts[0])  # in PowerShell-Anführungszeichen verdoppelt
@@ -72,7 +72,7 @@ class InApp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import i18n
-        # Vorschaubilder macht PowerShell im Hintergrund (images.fit) – hält es ein Bild beim Aufräumen noch offen,
+        # Vorschaubilder entstehen im Hintergrund (images.convert) – ist ein Bild beim Aufräumen noch offen,
         # lehnt Windows das Löschen ab; dann bleibt der Testordner eben liegen
         cls.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         data = Path(cls.dir.name)

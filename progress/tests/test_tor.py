@@ -357,8 +357,7 @@ class OwnTor(unittest.TestCase):
                                b"[notice] Bootstrapped 100% (done): Done\n"])
         logs = []
         running = self.tor.TorProcess(logs.append)
-        with mock.patch.object(self.tor.plattform, "popen", return_value=proc) as popen, \
-                mock.patch.object(self.tor, "_end_with_app"):
+        with mock.patch.object(self.tor.plattform, "popen", return_value=proc) as popen:
             port = running.start(timeout=5)
         args = popen.call_args.args[0]
         self.assertEqual(args[args.index("--SocksPort") + 1], f"127.0.0.1:{port}")  # nur von diesem Rechner aus
@@ -375,8 +374,7 @@ class OwnTor(unittest.TestCase):
     def test_start_reports_when_tor_quits(self):
         self._own_exe()
         proc = self._fake_tor([b"[err] Could not bind to 127.0.0.1\n"], exit_code=1)
-        with mock.patch.object(self.tor.plattform, "popen", return_value=proc), \
-                mock.patch.object(self.tor, "_end_with_app"):
+        with mock.patch.object(self.tor.plattform, "popen", return_value=proc):
             with self.assertRaisesRegex(RuntimeError, "Could not bind"):
                 self.tor.TorProcess().start(timeout=5)
         self.assertIsNone(web._tor["own"])

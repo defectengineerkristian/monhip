@@ -1,31 +1,23 @@
-"""Eigener llama.cpp: installierte Versionen in server/ finden, Grafikkarte erkennen und die passende
-llama-server-Version von GitHub laden (Windows: Zip „bin-win-…“, Linux: tar.gz „bin-ubuntu-…“, macOS: „bin-macos-…“
-mit Metal)."""
-
-from i18n import tr
+"""Eigener llama.cpp: installierte Versionen in server/ finden, Grafikkarte erkennen und die passende Version von
+GitHub laden."""
 
 import platform
 import re
-import subprocess
 from pathlib import Path
 
 import downloads
 import engines
 import plattform
+from i18n import tr
 
 SERVER_DIR = plattform.DATA_DIR / "server"
 RELEASES_URL = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 # Ordnername = Name der Download-Datei (Linux-CPU und macOS: Art ergänzt, siehe _folder)
 _FOLDER_RE = re.compile(r"llama-b(\d+)-bin-(?:win|ubuntu|macos)-(.+)-(?:x64|arm64)$")
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SERVER_EXE = plattform.exe("llama-server")
 
 
 # ---------------------------------------------------------------- Installierte Server
-
-_kind_rank = engines.kind_rank    # Reihenfolge der Arten (CUDA vor ROCm vor Vulkan …)
-_kind_label = engines.kind_label  # „cuda-13.4“ → „CUDA 13.4“
-
 
 def find_llama_servers() -> list[dict]:
     """Alle server/*/llama-server(.exe): CUDA > ROCm > Vulkan > Sonstige > CPU, neueste zuerst; unter Linux zuletzt
@@ -37,10 +29,10 @@ def find_llama_servers() -> list[dict]:
             continue
         m = _FOLDER_RE.match(folder)
         if m:
-            build, kind, label = int(m.group(1)), m.group(2), f"b{m.group(1)} · {_kind_label(m.group(2))}"
+            build, kind, label = int(m.group(1)), m.group(2), f"b{m.group(1)} · {engines.kind_label(m.group(2))}"
         else:  # von Hand abgelegt
             build, kind, label = 0, folder.lower(), folder
-        found.append(((_kind_rank(kind), -build), {"label": label, "exe": str(exe)}))
+        found.append(((engines.kind_rank(kind), -build), {"label": label, "exe": str(exe)}))
     system = None if plattform.WINDOWS else plattform.which("llama-server")
     if system:
         found.append(((9, 0), {"label": tr('llama-server (System: {0})', system), "exe": system}))
@@ -49,17 +41,9 @@ def find_llama_servers() -> list[dict]:
 
 # ---------------------------------------------------------------- Grafikkarte
 
-def _run(args: list[str]) -> str:
-    try:
-        return subprocess.run(args, capture_output=True, encoding=plattform.CONSOLE_ENCODING, errors="replace",
-                              timeout=20, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW).stdout or ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
 def _linux_gpus() -> list[str]:
-    """Grafikkarten unter Linux: Namen aus lspci, ohne lspci wenigstens der Hersteller aus /sys/class/drm."""
-    names = [line.split(": ", 1)[-1].strip() for line in _run(["lspci"]).splitlines()
+    """Namen aus lspci, ohne lspci wenigstens der Hersteller aus /sys/class/drm."""
+    names = [line.split(": ", 1)[-1].strip() for line in plattform.output(["lspci"]).splitlines()
              if re.search(r"VGA compatible controller|3D controller|Display controller", line)]
     if not names:
         vendors = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
@@ -74,10 +58,16 @@ def _linux_gpus() -> list[str]:
 
 
 def _mac_gpu() -> str:
-    """macOS: Name der Grafik („Apple M2 Pro“, bei Intel-Macs etwa „AMD Radeon Pro 5500M“)."""
-    out = _run(["system_profiler", "SPDisplaysDataType"])
+    """Name der Grafik („Apple M2 Pro“, bei Intel-Macs etwa „AMD Radeon Pro 5500M“)."""
+    out = plattform.output(["system_profiler", "SPDisplaysDataType"])
     names = [line.split(":", 1)[1].strip() for line in out.splitlines() if line.strip().startswith("Chipset Model:")]
-    return names[0] if names else _run(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
+    return names[0] if names else plattform.output(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
+
+
+def _is_card(name: str) -> bool:
+    """Eigene Grafikkarte? Karten heißen „Radeon RX 9070 XT“ oder „Radeon Pro W7900“, die Grafik im Prozessor
+    „Radeon(TM) Graphics“, „Radeon 780M Graphics“ oder „Radeon RX Vega 11 Graphics“."""
+    return bool(re.search(r"\b(RX|Pro|VII|R9700)\b", name, re.I)) and not name.lower().endswith("graphics")
 
 
 def detect_gpu() -> tuple[str, str, tuple[int, int] | None]:
@@ -88,15 +78,15 @@ def detect_gpu() -> tuple[str, str, tuple[int, int] | None]:
                        if any(k in name.lower() for k in keys)), "")
         return vendor, name or tr("unbekannt"), None
     if plattform.WINDOWS:
-        names = [n.strip() for n in _run(["powershell", "-NoProfile", "-Command",
-                                          "(Get-CimInstance Win32_VideoController).Name"]).splitlines() if n.strip()]
+        names = [n.strip() for n in plattform.powershell(
+            "(Get-CimInstance Win32_VideoController).Name").splitlines() if n.strip()]
     else:
         names = _linux_gpus()
-    m = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", _run(["nvidia-smi"]))  # alte/neue Treiber
+    m = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", plattform.output(["nvidia-smi"]))  # alte/neue Treiber
     cuda = (int(m.group(1)), int(m.group(2))) if m else None
-    # NVIDIA vor AMD vor Intel: die eigene Grafikkarte gewinnt gegen die im Prozessor
+    # NVIDIA vor AMD vor Intel, je Hersteller die eigene Karte zuerst: sie gewinnt gegen die Grafik im Prozessor
     for vendor, keys in (("nvidia", ("nvidia",)), ("amd", ("amd", "radeon")), ("intel", ("intel",))):
-        for name in names:
+        for name in sorted(names, key=lambda n: not _is_card(n)):
             if any(k in name.lower() for k in keys):
                 return vendor, name, cuda
     return "", (names[0] if names else tr("unbekannt")), cuda
@@ -137,24 +127,21 @@ def _pick_assets(release: dict, vendor: str, cuda: tuple[int, int] | None,
 
 
 def plan() -> dict:
-    """Neuestes passendes Release (Netzwerk, im Thread aufrufen) → tag, kind, gpu, assets, size, target, installed."""
+    """Neuestes passendes Release (Netzwerk, im Thread)."""
     vendor, gpu, cuda = detect_gpu()
-    for rel in downloads.get_json(RELEASES_URL):
-        if rel.get("draft") or not re.fullmatch(r"b\d+", rel.get("tag_name", "")):
-            continue
-        kind, assets = _pick_assets(rel, vendor, cuda)
-        if assets:
-            target = SERVER_DIR / _folder(assets[0]["name"])
-            return {"tag": rel["tag_name"], "kind": kind, "gpu": gpu, "target": target,
-                    "assets": [(a["name"], a["browser_download_url"], a["size"], downloads.asset_sha256(a))
-                               for a in assets],
-                    "size": sum(a["size"] for a in assets), "installed": (target / SERVER_EXE).is_file()}
-    if plattform.WINDOWS:
-        raise RuntimeError(tr('Auf GitHub wurde keine passende llama.cpp-Version für Windows gefunden.'))
-    if plattform.MAC:
-        raise RuntimeError(tr('Auf GitHub wurde keine passende llama.cpp-Version für diesen Mac gefunden – mit '
-                              'Homebrew geht es auch: brew install llama.cpp (Monhip findet llama-server dann selbst).'))
-    raise RuntimeError(tr('Auf GitHub wurde keine passende llama.cpp-Version für Linux gefunden.'))
+
+    def pick(rel):
+        kind, assets = _pick_assets(rel, vendor, cuda) if re.fullmatch(r"b\d+", rel.get("tag_name", "")) else ("", [])
+        return (rel["tag_name"], kind, assets) if assets else None
+
+    tag, kind, assets = engines.find_release(RELEASES_URL, "llama.cpp", pick, missing=tr(
+        'Auf GitHub wurde keine passende llama.cpp-Version für diesen Mac gefunden – mit '
+        'Homebrew geht es auch: brew install llama.cpp (Monhip findet llama-server dann selbst).')
+        if plattform.MAC else "")
+    target = SERVER_DIR / _folder(assets[0]["name"])
+    p = {"tag": tag, "kind": kind, "gpu": gpu, "target": target, "weights": [],
+         "program": [] if (target / SERVER_EXE).is_file() else [downloads.asset_file(a) for a in assets]}
+    return {**p, "size": engines.total_size(p)}
 
 
 def _folder(asset_name: str) -> str:
@@ -167,9 +154,6 @@ def _folder(asset_name: str) -> str:
 
 
 def install(p: dict, progress, cancel) -> Path:
-    """Lädt und entpackt plan() nach server/<Version>/; gibt den llama-server zurück."""
-    SERVER_DIR.mkdir(exist_ok=True)
-    downloads.clean_leftovers(SERVER_DIR)
-    downloads.install_zips(p["assets"], p["target"], SERVER_EXE, progress, cancel, total=p["size"])
-    downloads.remove_older(p["target"], _FOLDER_RE)
+    """→ llama-server"""
+    engines.install(p, SERVER_DIR, SERVER_EXE, _FOLDER_RE, progress, cancel)
     return p["target"] / SERVER_EXE

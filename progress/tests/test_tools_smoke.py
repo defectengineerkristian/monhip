@@ -24,6 +24,7 @@ import images
 import memory
 import plattform
 import reminders
+import werkzeugtexte
 
 
 def png(path: Path, w: int = 40, h: int = 20):
@@ -64,7 +65,7 @@ class ToolSmoke(unittest.TestCase):
 
     def run_tool(self, worker, tool, /, **args):  # „/“: Werkzeuge haben selbst Argumente namens name
         out = worker.execute(tool, json.dumps(args))
-        self.assertTrue(agent.result_ok(out), f"{tool}: {out}")
+        self.assertTrue(werkzeugtexte.result_ok(out), f"{tool}: {out}")
         return out
 
     def test_files(self):
@@ -82,7 +83,7 @@ class ToolSmoke(unittest.TestCase):
         self.run_tool(a, "delete_path", path="kopien/c.txt")  # in den Papierkorb
         self.assertFalse((self.ws / "kopien" / "c.txt").exists())
         out = a.execute("read_file", json.dumps({"path": str(self.tmp)}))  # außerhalb der Freigabe
-        self.assertFalse(agent.result_ok(out), out)
+        self.assertFalse(werkzeugtexte.result_ok(out), out)
 
     def test_office_pdf_and_media(self):
         a = self.agent()

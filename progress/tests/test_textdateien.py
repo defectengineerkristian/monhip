@@ -15,9 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import agent
 import teamwork_projekt as projekt
+import dateien
+import werkzeugtexte
 
 CSV_1252 = "Name;Größe;Straße\r\nMüller;12;Hauptstraße\r\n".encode("cp1252")
 PS1_BOM = "\ufeffWrite-Host 'Grüße'\r\nWrite-Host 'Ende'\r\n".encode("utf-8")
+UTF16 = "\ufeffName;Größe\r\nMüller;12\r\n".encode("utf-16-le")  # „Unicode“ in Excel, Notepad und PowerShell
 
 
 class AgentFiles(unittest.TestCase):
@@ -46,6 +49,14 @@ class AgentFiles(unittest.TestCase):
         self.run_tool("edit_file", path="gruss.ps1", old_text="Ende", new_text="Fertig")
         self.assertEqual(p.read_bytes(), PS1_BOM.replace(b"Ende", b"Fertig"))
 
+    def test_utf16_is_read_found_and_edited(self):
+        p = self.file("export.csv", UTF16)
+        self.assertIn("Müller;12", self.run_tool("read_file", path="export.csv"))
+        self.assertIn("export.csv", self.run_tool("search_files", path=".", pattern="*", text="müller"))
+        out = self.run_tool("edit_file", path="export.csv", old_text="12", new_text="13")
+        self.assertTrue(werkzeugtexte.result_ok(out), out)
+        self.assertEqual(p.read_bytes(), UTF16.replace("12".encode("utf-16-le"), "13".encode("utf-16-le")))
+
     def test_inserted_lines_get_the_line_endings_of_the_file(self):
         crlf = self.file("crlf.txt", b"eins\r\nzwei\r\n")
         lf = self.file("lf.sh", b"#!/bin/sh\necho eins\n")
@@ -57,7 +68,7 @@ class AgentFiles(unittest.TestCase):
     def test_characters_unknown_to_windows_1252_make_it_utf8_with_a_note(self):
         p = self.file("emoji.txt", "Größe\r\n".encode("cp1252"))
         out = self.run_tool("edit_file", path="emoji.txt", old_text="Größe", new_text="Größe 😀")
-        self.assertTrue(agent.result_ok(out), out)
+        self.assertTrue(werkzeugtexte.result_ok(out), out)
         self.assertIn("jetzt UTF-8", out)
         self.assertEqual(p.read_bytes(), "Größe 😀\r\n".encode("utf-8"))
 
@@ -65,7 +76,7 @@ class AgentFiles(unittest.TestCase):
         data = b"\x81\x8d caf\xe9\n"  # weder UTF-8 noch Windows-1252: gelesen nur mit Ersatzzeichen
         p = self.file("raetsel.txt", data)
         out = self.run_tool("edit_file", path="raetsel.txt", old_text="caf", new_text="tee")
-        self.assertFalse(agent.result_ok(out), out)
+        self.assertFalse(werkzeugtexte.result_ok(out), out)
         self.assertIn("Zeichenkodierung", out)
         self.assertEqual(p.read_bytes(), data)
 
@@ -115,28 +126,28 @@ class DocumentSearch(unittest.TestCase):
 
     @staticmethod
     def clear_cache():
-        agent._doc_texts.clear()
-        agent._doc_chars = 0
+        dateien._doc_texts.clear()
+        dateien._doc_chars = 0
 
     def test_documents_are_converted_once(self):
-        first = agent.search_files(self.base, "*", "zahlungsziel")
+        first = dateien.search_files(self.base, "*", "zahlungsziel")
         self.assertEqual(sorted(self.calls), ["anderer.docx", "brief.docx"])
-        self.assertEqual(agent.search_files(self.base, "*", "zahlungsziel"), first)
+        self.assertEqual(dateien.search_files(self.base, "*", "zahlungsziel"), first)
         self.assertEqual(len(self.calls), 2, "beim zweiten Mal aus dem Zwischenspeicher")
         self.assertIn("brief.docx:", first)
 
     def test_changed_document_is_read_again(self):
-        agent.search_files(self.base, "*", "zahlungsziel")
+        dateien.search_files(self.base, "*", "zahlungsziel")
         self.worker.tool_create_word_document("anderer.docx", "Anderer", "Auch hier: Zahlungsziel 30 Tage.")
-        found = agent.search_files(self.base, "*", "zahlungsziel")
+        found = dateien.search_files(self.base, "*", "zahlungsziel")
         self.assertEqual(self.calls.count("anderer.docx"), 2)
         self.assertIn("anderer.docx:", found)
 
     def test_cache_stays_small(self):
-        with mock.patch.object(agent, "DOC_CACHE_CHARS", 1):
-            agent.search_files(self.base, "*", "zahlungsziel")
-        self.assertEqual(len(agent._doc_texts), 1, "ältere Dokumente fallen heraus")
-        self.assertEqual(agent._doc_chars, len(next(iter(agent._doc_texts.values()))[1]))
+        with mock.patch.object(dateien, "DOC_CACHE_CHARS", 1):
+            dateien.search_files(self.base, "*", "zahlungsziel")
+        self.assertEqual(len(dateien._doc_texts), 1, "ältere Dokumente fallen heraus")
+        self.assertEqual(dateien._doc_chars, len(next(iter(dateien._doc_texts.values()))[1]))
 
     def test_large_documents_are_searched_but_not_large_text_files(self):
         big_pdf = self.base / "scan.pdf"
@@ -145,14 +156,14 @@ class DocumentSearch(unittest.TestCase):
         fake = SimpleNamespace(text="Seite 1: Zahlungsziel sofort")
         with mock.patch.object(agent.documents, "read", lambda path: fake if Path(path).name == "scan.pdf"
                                else self.fail(f"unerwartet: {path}")):
-            found = agent.search_files(self.base, "*.pdf", "zahlungsziel") + agent.search_files(self.base, "*.log",
-                                                                                                  "zahlungsziel")
+            found = dateien.search_files(self.base, "*.pdf", "zahlungsziel") + dateien.search_files(self.base, "*.log",
+                                                                                                    "zahlungsziel")
         self.assertIn("scan.pdf:1: Seite 1: Zahlungsziel sofort", found)
         self.assertNotIn("riesig.log:", found)
 
     def test_long_search_stops_with_a_note(self):
-        with mock.patch.object(agent, "SEARCH_TIME_LIMIT", -1):
-            found = agent.search_files(self.base, "*", "zahlungsziel")
+        with mock.patch.object(dateien, "SEARCH_TIME_LIMIT", -1):
+            found = dateien.search_files(self.base, "*", "zahlungsziel")
         self.assertIn("abgebrochen", found)
 
 

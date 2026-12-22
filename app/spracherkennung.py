@@ -1,8 +1,5 @@
-"""Spracherkennung (lokal) mit whisper.cpp: Programm von GitHub nach server/whisper-<build>-<art>/, Modell nach
-modelle/whisper/, Aufnahme über MCI (Windows) bzw. pw-record/parecord/arecord (Linux), Abschreiben mit
-whisper-cli – mit Grafikkarte, sonst über den Prozessor. Unter Linux kommt whisper-cli aus Paketverwaltung oder PATH."""
-
-from i18n import tr
+"""Spracherkennung mit whisper.cpp: Programm nach server/whisper-b<build>-<art>/ (unter Linux aus Paketverwaltung oder
+PATH), Modell nach modelle/whisper/. Aufnahme über MCI (Windows) bzw. pw-record, parecord oder arecord (Linux)."""
 
 import ctypes
 import os
@@ -19,7 +16,7 @@ import downloads
 import engines
 import llamacpp
 import plattform
-from backend import _end_with_app
+from i18n import tr
 from images import TEMP_DIR
 
 WHISPER_DIR = llamacpp.SERVER_DIR
@@ -36,7 +33,6 @@ LANGUAGES = {tr('Deutsch'): "de", tr('Englisch'): "en"}  # bewusst ohne „Autom
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".ogg"}  # liest whisper-cli selbst (ohne ffmpeg)
 _FOLDER_RE = re.compile(r"whisper-b(\d+)-(.+)$")
 CLI_EXE = plattform.exe("whisper-cli")
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def is_audio(path) -> bool:
@@ -64,15 +60,10 @@ def ready(name: str = DEFAULT_MODEL) -> bool:
 
 def describe(name: str = DEFAULT_MODEL) -> str:
     exe, model = find_cli(), find_model(name)
+    text = engines.describe(exe, _FOLDER_RE, "whisper.cpp", tr('Noch nicht installiert.'))
     if not exe:
-        return tr('Noch nicht installiert.')
-    m = _FOLDER_RE.match(exe.parent.name)
-    kind = llamacpp._kind_label(m.group(2)) if m else ""
-    if not m and not plattform.WINDOWS:  # aus dem PATH (Paketverwaltung, selbst gebaut)
-        return (f"whisper-cli ({exe})"
-                + (tr(' · Modell {0}', model.stem.removeprefix('ggml-')) if model else tr(' · noch kein Modell')))
-    return (f"whisper.cpp b{m.group(1) if m else '?'} ({kind})"
-            + (tr(' · Modell {0}', model.stem.removeprefix('ggml-')) if model else tr(' · noch kein Modell')))
+        return text
+    return text + (tr(' · Modell {0}', model.stem.removeprefix("ggml-")) if model else tr(' · noch kein Modell'))
 
 
 # ---------------------------------------------------------------- Herunterladen
@@ -94,48 +85,32 @@ def _pick(release: dict, vendor: str, cuda) -> tuple[str, dict | None]:
 
 
 def plan(model: str = DEFAULT_MODEL) -> dict:
-    """Was fehlt oder neuer ist (Netzwerk – im Thread): program/model je (name, url, größe) oder None."""
-    if not plattform.WINDOWS:
-        return _plan_linux(model)
-    vendor, gpu, cuda = llamacpp.detect_gpu()
-    for rel in downloads.get_json(RELEASES_URL):
-        kind, asset = _pick(rel, vendor, cuda)
-        if asset:
-            break
-    else:
-        raise RuntimeError(tr('Auf GitHub wurde keine passende whisper.cpp-Version für Windows gefunden.'))
-    build = re.sub(r"\D", "", rel["tag_name"])
-    target = WHISPER_DIR / f"whisper-b{build}-{kind}"
-    program = None if (target / CLI_EXE).is_file() else (
-        asset["name"], asset["browser_download_url"], asset["size"], downloads.asset_sha256(asset))
-    weights = None if (MODEL_DIR / model).is_file() else (
-        model, MODEL_URL + model, downloads.head_size(MODEL_URL + model))
-    return {"tag": rel["tag_name"], "kind": llamacpp._kind_label(kind), "gpu": gpu, "target": target,
-            "program": program, "model": weights, "size": sum(x[2] for x in (program, weights) if x)}
+    """Was fehlt oder neuer ist (Netzwerk, im Thread). Fertige Programme gibt es nur für Windows."""
+    p = {"tag": "", "kind": "", "gpu": "", "target": None, "program": []}
+    if plattform.WINDOWS:
+        vendor, p["gpu"], cuda = llamacpp.detect_gpu()
 
+        def pick(rel):
+            kind, asset = _pick(rel, vendor, cuda)
+            return (rel["tag_name"], kind, asset) if asset else None
 
-def _plan_linux(model: str) -> dict:
-    """Linux: nur das Modell laden – whisper-cli muss schon da sein."""
-    exe = find_cli()
-    if not exe and plattform.MAC:
+        p["tag"], kind, asset = engines.find_release(RELEASES_URL, "whisper.cpp", pick)
+        build = re.sub(r"\D", "", p["tag"])
+        p.update(kind=engines.kind_label(kind), target=WHISPER_DIR / f"whisper-b{build}-{kind}")
+        if not (p["target"] / CLI_EXE).is_file():
+            p["program"] = [downloads.asset_file(asset)]
+    elif not find_cli():
         raise RuntimeError(tr('whisper.cpp unter macOS bitte mit Homebrew installieren: brew install whisper-cpp – '
-                              'Monhip findet whisper-cli dann selbst.'))
-    if not exe:
-        raise RuntimeError(tr(
+                              'Monhip findet whisper-cli dann selbst.') if plattform.MAC else tr(
             'whisper.cpp gibt es für Linux nicht als fertiges Programm. Installiere whisper-cli über die '
             'Paketverwaltung oder baue es selbst (github.com/ggml-org/whisper.cpp) – Monhip findet es im PATH.'))
-    weights = None if (MODEL_DIR / model).is_file() else (
-        model, MODEL_URL + model, downloads.head_size(MODEL_URL + model))
-    return {"tag": "", "kind": "", "gpu": "", "target": exe.parent, "program": None, "model": weights,
-            "size": weights[2] if weights else 0}
+    p["weights"] = engines.weights([(MODEL_DIR / model, MODEL_URL + model)])
+    p["size"] = engines.total_size(p)
+    return p
 
 
 def install(p: dict, progress, cancel):
-    """Lädt, was plan() aufzählt: Programm nach server/whisper-b<build>-<art>/, dann das Modell (über .part)."""
-    model = p.get("model")
-    engines.install({**p, "program": [p["program"]] if p.get("program") else [],
-                     "weights": [(*model, MODEL_DIR / model[0])] if model else []},
-                    WHISPER_DIR, CLI_EXE, _FOLDER_RE, progress, cancel)
+    engines.install(p, WHISPER_DIR, CLI_EXE, _FOLDER_RE, progress, cancel)
 
 
 # ---------------------------------------------------------------- Abschreiben
@@ -154,7 +129,6 @@ def transcribe(audio: Path, model: str = DEFAULT_MODEL, language: str = "de", gp
             args.append("-ng")
         proc = plattform.popen(args, bound=True, cwd=str(exe.parent), stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        _end_with_app(proc)
         log = proc.communicate(timeout=3600)[0].decode("utf-8", "replace")
         out = work / "text.txt"
         if proc.returncode != 0 or not out.is_file():
@@ -226,7 +200,6 @@ class Recorder:
         return time.time() - self.started if self.active else 0.0
 
     def stop(self) -> Path:
-        """Beenden und als WAV im Temp-Ordner speichern."""
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         path = TEMP_DIR / datetime.now().strftime("Diktat %Y-%m-%d %H-%M-%S.wav")
         try:
@@ -243,8 +216,7 @@ class Recorder:
 
 
 class LinuxRecorder(Recorder):
-    """Aufnahme mit pw-record, parecord oder arecord – stop() beendet sie mit SIGINT, die WAV wird sauber
-    abgeschlossen."""
+    """stop() beendet das Aufnahmeprogramm mit SIGINT – die WAV wird sauber abgeschlossen."""
 
     def __init__(self):
         super().__init__()
@@ -265,7 +237,7 @@ class LinuxRecorder(Recorder):
                                   'pulseaudio-utils bzw. alsa-utils).'))
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix="aufnahme-", suffix=".wav", dir=TEMP_DIR)
-        os.close(fd)  # nur den Namen reservieren (das Programm schreibt selbst)
+        os.close(fd)  # nur den Namen reservieren
         self._file = Path(name)
         try:
             self._proc = plattform.popen([exe, *args, str(self._file)], bound=True, stdin=subprocess.DEVNULL,

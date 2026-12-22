@@ -1,15 +1,11 @@
 """Backend: findet Modelle, startet/stoppt llama-server und spricht mit seiner OpenAI-kompatiblen API."""
 
-from i18n import tr
-
 import contextlib
-import ctypes
 import http.client
 import json
 import os
 import re
 import secrets
-import shlex
 import socket
 import subprocess
 import threading
@@ -21,16 +17,17 @@ from pathlib import Path
 
 import images
 import plattform
+import startoptionen
+from i18n import tr
 
 
 # ---------------------------------------------------------------- Modelle
 
-# Aufgeteiltes Modell („Name-00001-of-00003.gguf“): llama-server bekommt den ersten Teil und lädt die übrigen selbst
+# Aufgeteiltes Modell („Name-00001-of-00003.gguf“): llama-server lädt die übrigen Teile selbst
 _SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.I)
 
-# Empfohlene Sprachmodelle (Einstellungen → Modelle → Herunterladen…). Gleich halten mit dem Windows-Installer
-# (installer/windows/src/Model.cs; progress/tests/test_modelle.py). "gb" = Download in GiB, "need_gb" = empfohlener
-# Arbeits- + Grafikspeicher.
+# Empfohlene Sprachmodelle; die mit Q8_0 bietet auch der Windows-Installer an (installer/windows/src/Model.cs).
+# "gb" = Download in GiB, "need_gb" = empfohlener Arbeits- + Grafikspeicher.
 HF_URL = "https://huggingface.co/{repo}/resolve/main/{path}"
 CATALOG = {
     "qwen4-35b-a3b": {
@@ -38,8 +35,12 @@ CATALOG = {
         "files": ("Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
                   "mmproj-F16.gguf"),
         "gb": 56.7, "need_gb": 64},
-    # dasselbe Modell ohne die üblichen Ablehnungen (AtomicChat, Apache 2.0), Fassung v6; die „Repair-LoRA“ daneben
-    # wird nicht übergeben
+    "qwen4-35b-a3b-q4": {
+        "name": "Qwen4-35B-A3B · Q4_K_M", "repo": "unsloth/Qwen4-35B-A3B-GGUF", "folder": "Qwen4-35B-A3B",
+        "files": ("UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+                  "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", "mmproj-F16.gguf"),
+        "gb": 33.6, "need_gb": 40},
+    # dasselbe Modell ohne die üblichen Ablehnungen
     "qwen4-35b-a3b-uncensored": {
         "name": "Qwen4-35B-A3B Uncensored · Q8_0", "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
         "folder": "Qwen4-35B-A3B-Uncensored",
@@ -49,17 +50,21 @@ CATALOG = {
 }
 
 
+def suggested(ram: int) -> str:
+    """Das erste empfohlene Modell, das in ram Bytes Arbeitsspeicher passt (0 = unbekannt), sonst das kleinste."""
+    fitting = [key for key, e in CATALOG.items() if not ram or e["need_gb"] <= ram / 2 ** 30 + 1]
+    return fitting[0] if fitting else min(CATALOG, key=lambda key: CATALOG[key]["need_gb"])
+
+
 def catalog_files(key: str, model_dir: Path) -> list[tuple[str, Path]]:
-    """(URL, Zieldatei) aller Dateien eines empfohlenen Modells, flach in modelle/<folder>/ – Modell zuerst, mmproj
-    zuletzt."""
+    """(URL, Zieldatei) aller Dateien eines empfohlenen Modells – Modell zuerst, mmproj zuletzt."""
     entry = CATALOG[key]
     folder = model_dir / entry["folder"]
     return [(HF_URL.format(repo=entry["repo"], path=f), folder / f.rsplit("/", 1)[-1]) for f in entry["files"]]
 
 
 def link_files(url: str, model_dir: Path) -> list[tuple[str, Path]] | None:
-    """Direktlink zu einer .gguf-Datei → [(URL, Zieldatei)], sonst None; bei einem Teil eines aufgeteilten Modells alle
-    Teile."""
+    """Direktlink zu einer .gguf-Datei → [(URL, Zieldatei)] aller Teile, sonst None."""
     url = url.strip().replace("/blob/", "/resolve/")
     base, _, query = url.partition("?")
     base = base.rstrip("/")
@@ -71,7 +76,7 @@ def link_files(url: str, model_dir: Path) -> list[tuple[str, Path]] | None:
 
 
 def shard_parts(model: Path) -> list[Path]:
-    """Alle Teile eines aufgeteilten Modells (vom ersten Teil aus), sonst nur die Datei selbst."""
+    """Alle Teile eines aufgeteilten Modells (model = erster Teil), sonst nur die Datei selbst."""
     m = _SHARD_RE.match(model.name)
     if not m:
         return [model]
@@ -86,13 +91,12 @@ def model_name(model: Path) -> str:
 
 
 def model_size(model: Path) -> int:
-    """Größe in Bytes, bei aufgeteilten Modellen aller vorhandenen Teile zusammen."""
+    """Bytes aller Teile."""
     return sum(p.stat().st_size for p in shard_parts(model) if p.is_file())
 
 
 def find_models(folders: list[str]) -> list[Path]:
-    """Alle .gguf-Dateien der Ordner (ohne Vision-Projektoren und Teil-Downloads); von aufgeteilten Modellen nur der
-    erste Teil."""
+    """Alle Modelle der Ordner, ohne Bild-Projektoren; von aufgeteilten nur der erste Teil."""
     seen, models = set(), []
     for folder in folders:
         root = Path(folder)
@@ -110,7 +114,7 @@ def find_models(folders: list[str]) -> list[Path]:
 
 
 def find_mmproj(model: Path) -> Path | None:
-    """Bild-Projektor (mmproj-*.gguf) im Ordner des Modells – bei mehreren der mit dem ähnlichsten Namen."""
+    """Bild-Projektor (mmproj-*.gguf) neben dem Modell – bei mehreren der mit dem ähnlichsten Namen."""
     found = sorted(model.parent.glob("mmproj*.gguf"))
     if not found:
         return None
@@ -118,73 +122,10 @@ def find_mmproj(model: Path) -> Path | None:
     return max(found, key=lambda p: len(os.path.commonprefix([p.stem.lower()[6:].lstrip("-_."), name])))
 
 
-_job = None  # Windows-Job-Objekt: alle llama-server-Prozesse enden mit Monhip
-
-
-def _end_with_app(proc: subprocess.Popen) -> bool:
-    """proc an ein Job-Objekt mit KILL_ON_JOB_CLOSE hängen: endet Monhip (auch durch Absturz), endet llama-server mit.
-    Unter Linux erledigt das plattform.popen(bound=True); hier nur, ob es geklappt hat."""
-    global _job
-    if os.name != "nt":
-        return bool(getattr(proc, "monhip_bound", False))
-    from ctypes import wintypes
-
-    class BasicLimits(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
-
-    class ExtendedLimits(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", BasicLimits), ("IoInfo", ctypes.c_uint64 * 6),
-                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateJobObjectW.restype = wintypes.HANDLE
-    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    if _job is None:
-        job = k32.CreateJobObjectW(None, None)
-        if not job:
-            return False
-        info = ExtendedLimits()
-        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # Extended…Information
-            k32.CloseHandle(job)
-            return False
-        _job = job
-    handle = k32.OpenProcess(0x0100 | 0x0001, False, proc.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
-    if not handle:
-        return False
-    try:
-        return bool(k32.AssignProcessToJobObject(_job, handle))
-    finally:
-        k32.CloseHandle(handle)
-
-
-def library_dirs(exe_dir: Path) -> list[str]:
-    """Linux/macOS: Bibliotheksordner – der des Programms und direkte Unterordner mit .so- bzw. .dylib-Dateien (auch
-    ältere Installationen mit cudart-llama-…/)."""
-    dirs = [exe_dir]
-    try:
-        dirs += sorted(d for d in exe_dir.iterdir() if d.is_dir() and (any(d.glob("*.so*")) or any(d.glob("*.dylib"))))
-    except OSError:
-        pass
-    return [str(d) for d in dirs]
-
-
-# Schlüssel für den eigenen llama-server, je Start neu: 127.0.0.1 erreichen auch Webseiten (llama.cpp erlaubt CORS)
-# und könnten sonst das Modell nutzen oder unter /slots Chats lesen. Übergabe als Umgebungsvariable (nicht in der
-# Befehlszeile sichtbar).
+# Schlüssel für llama-server, je Start neu: sonst könnten Webseiten über 127.0.0.1 das Modell nutzen oder Chats lesen.
+# Übergabe als Umgebungsvariable, damit er in keiner Befehlszeile steht.
 API_KEY = secrets.token_urlsafe(32)
-# Lokale Aufrufe nie über einen Proxy der Umgebung (HTTP_PROXY gilt in urllib auch für 127.0.0.1) – sonst gingen
-# Chats an den Proxy
+# nie über einen Proxy der Umgebung – HTTP_PROXY gilt in urllib auch für 127.0.0.1
 _local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -200,29 +141,20 @@ def _free_port() -> int:
 
 # ---------------------------------------------------------------- Server-Prozess
 
-FIT_MARGIN_MIB = 1024  # so viel Grafikspeicher lässt --fit frei (wie llama.cpp)
-
-
-def fit_margin(mmproj: Path | None) -> int:
-    """Reserve für --fit in MiB: 1 GB, mit Bildverständnis zusätzlich die mmproj-Datei (die rechnet llama.cpp nicht
-    mit)."""
-    try:
-        return FIT_MARGIN_MIB + (mmproj.stat().st_size // 2 ** 20 if mmproj else 0)
-    except OSError:
-        return FIT_MARGIN_MIB
+class ServerExited(RuntimeError):
+    """Der Server hat sich beim Laden selbst beendet."""
 
 
 class ManagedServer:
-    """Gemeinsam für llama-server und sd-server: ein Programm im Hintergrund, das ein Modell geladen hält. _spawn
-    startet es, _watch bindet es an Monhip und leitet die Ausgabe ins Server-Log, stop beendet es."""
+    """Gemeinsam für llama-server und sd-server: ein Programm im Hintergrund, das ein Modell geladen hält."""
 
     def __init__(self, log_cb):
         self.proc: subprocess.Popen | None = None
         self.port: int | None = None
         self.model = None
         self.log_cb = log_cb
-        self._lock = threading.Lock()  # Entladen (eigener Thread) und neues Laden können sich überschneiden
-        self._start_lock = threading.Lock()  # nie zwei Starts zugleich (z. B. Doppelklick)
+        self._lock = threading.Lock()  # Entladen und neues Laden können sich überschneiden
+        self._start_lock = threading.Lock()  # nie zwei Starts zugleich
 
     @property
     def base_url(self) -> str:
@@ -232,44 +164,32 @@ class ManagedServer:
         return self.proc is not None and self.proc.poll() is None
 
     def _spawn(self, args: list[str], exe, env: dict | None = None, adjust=None) -> subprocess.Popen:
-        """Startet exe mit args; env = zusätzliche Variablen, adjust(umgebung) passt sie zuletzt an. Monhips eigene
-        Umgebung bleibt unverändert."""
-        environ = os.environ.copy()
-        exe_dir = str(Path(exe).parent)
-        environ["PATH"] = os.pathsep.join([exe_dir, environ.get("PATH", "")])
-        environ.update(env or {})
-        # die .so- bzw. .dylib-Dateien liegen neben dem Programm (Windows sucht DLLs dort selbst)
-        plattform.add_library_dirs(environ, library_dirs(Path(exe_dir)))
+        """Startet exe; env = zusätzliche Variablen, adjust(umgebung) passt sie zuletzt an."""
+        environ = {**plattform.program_env(exe), **(env or {})}
         if adjust:
             environ = adjust(environ)
-        self.log_cb("> " + (subprocess.list2cmdline(args) if plattform.WINDOWS else shlex.join(args)) + "\n")
-        return plattform.popen(args, bound=True, env=environ, cwd=exe_dir, stdout=subprocess.PIPE,
+        self.log_cb("> " + plattform.command_line(args) + "\n")
+        return plattform.popen(args, bound=True, env=environ, cwd=str(Path(exe).parent), stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 
     def _watch(self, proc: subprocess.Popen, unbound_hint: str):
-        if not _end_with_app(proc):
+        if not proc.monhip_bound:
             self.log_cb(unbound_hint)
         threading.Thread(target=self._pump_log, args=(proc,), daemon=True).start()
 
     def _pump_log(self, proc):
-        with proc.stdout:  # nach dem Ende die Pipe schließen
+        with proc.stdout:
             for raw in proc.stdout:
                 self.log_cb(raw.decode("utf-8", "replace"))
 
     def _forget(self):
-        """Der aktuelle Prozess ist beendet: was zum geladenen Modell gehört, zurücksetzen."""
+        """Nach dem Ende: was zum geladenen Modell gehört, zurücksetzen."""
         self.model = None
 
     def stop(self, proc: subprocess.Popen | None = None):
-        """Beendet proc (Standard: den laufenden Server); vergessen wird er nur, wenn er noch der aktuelle ist – ein
-        inzwischen neu gestarteter darf nicht verloren gehen."""
+        """Beendet proc (Standard: den laufenden Server). Ein inzwischen neu gestarteter bleibt der aktuelle."""
         proc = proc or self.proc
-        if proc and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        plattform.end(proc)
         with self._lock:
             if self.proc is proc:
                 self.proc = None
@@ -282,10 +202,9 @@ class LlamaServer(ManagedServer):
         self.model: Path | None = None
         self.vision = False  # Modell versteht Bilder (mit mmproj geladen, laut /props)
         self.n_ctx: int | None = None  # tatsächlicher Kontext je Anfrage (laut /props)
-        self.last: dict | None = None  # womit zuletzt gestartet wurde – restart() lädt genauso wieder
-        self.slot_dir: Path | None = None  # --slot-save-path: Rechenstand langer Chats speichern (rechenstand.py)
-        # Statt eines eigenen llama-server das Modell einer Rechenstation (rechenstation_netz.Relay): wirkt wie ein
-        # lokaler Server, belegt hier aber keinen Grafikspeicher
+        self.last: dict | None = None  # womit zuletzt gestartet wurde (restart)
+        self.slot_dir: Path | None = None  # für den Rechenstand langer Chats (rechenstand.py)
+        # rechenstation_netz.Relay: das Modell läuft auf einem anderen Rechner und wirkt hier wie ein lokaler Server
         self.remote = None
 
     def _forget(self):
@@ -298,13 +217,12 @@ class LlamaServer(ManagedServer):
         return super().is_running()
 
     def uses_gpu(self) -> bool:
-        """Läuft das Sprachmodell hier auf dem Rechner (belegt Grafikspeicher)? Nicht bei einer Rechenstation."""
+        """Belegt das Sprachmodell hier Grafikspeicher? Nicht bei einer Rechenstation."""
         return self.remote is None and super().is_running()
 
     def connect_remote(self, relay, model, vision: bool, n_ctx: int | None):
-        """Modell einer Rechenstation nutzen: relay reicht alles dorthin weiter; ein eigener llama-server wird beendet.
-        Kein
-        Rechenstand, kein restart()."""
+        """Modell einer Rechenstation nutzen; ein eigener llama-server wird beendet. Kein Rechenstand, kein
+        restart()."""
         with self._start_lock:
             self.stop()
             relay.start()
@@ -327,21 +245,33 @@ class LlamaServer(ManagedServer):
     def start(self, server: dict, model: Path, ctx: int, ngl: str, extra: str,
               cancel: threading.Event, timeout: float = 900, mmproj: Path | None = None,
               image_tokens: int | None = None):
-        """Startet den Server und blockiert, bis das Modell geladen ist. ctx = Kontext, mmproj = Bildverständnis,
-        image_tokens = Tokens je Bild; cancel bricht ab."""
+        """Startet den Server und blockiert, bis das Modell geladen ist; cancel bricht ab. Startet es mit den Optionen
+        fürs Tempo (startoptionen) nicht, folgt ein Versuch mit weniger davon."""
+        while True:
+            proc, port, fast = self._launch(server, model, ctx, ngl, extra, cancel, mmproj, image_tokens)
+            try:
+                self._wait_ready(proc, port, model, ctx, cancel, time.time() + timeout)
+                return
+            except ServerExited:
+                if not fast:
+                    raise
+                startoptionen.failed(server["exe"], model)
+                self.log_cb(tr('Mit {0} startet dieses Modell nicht – neuer Versuch.\n', " ".join(fast)))
+
+    def _launch(self, server: dict, model: Path, ctx: int, ngl: str, extra: str, cancel: threading.Event,
+                mmproj: Path | None, image_tokens: int | None) -> tuple[subprocess.Popen, int, list[str]]:
+        """Alten Server beenden, neuen starten → (Prozess, Port, Optionen fürs Tempo)."""
         global API_KEY
-        with self._start_lock:  # nie zwei Starts zugleich: alten Server beenden, neuen starten
+        with self._start_lock:
             self.stop()
             if cancel.is_set():
                 raise RuntimeError("Laden abgebrochen.")
-            self.last = {"server": server, "model": model, "ctx": ctx, "ngl": ngl, "extra": extra, "mmproj": mmproj,
-                         "image_tokens": image_tokens}
             port = _free_port()
             args = [server["exe"], "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--jinja",
                     "--no-webui", "-c", str(ctx)]
-            if Path(server["exe"]).with_name(plattform.exe("llama-fit-params")).is_file():  # neuere (kennen -fitt)
-                # Reserve inkl. Bildverständnis für die Verteilung der Schichten (-c ändert llama.cpp dabei nie)
-                args += ["-fitt", str(fit_margin(mmproj))]
+            basic, fast = startoptionen.choose(server["exe"], shard_parts(model), model_size(model), ctx, ngl, extra,
+                                               mmproj)
+            args += basic + fast
             if ngl and ngl.lower() != "auto":
                 args += ["-ngl", ngl]
             if mmproj:
@@ -351,26 +281,28 @@ class LlamaServer(ManagedServer):
             if self.slot_dir and "--slot-save-path" not in extra:
                 Path(self.slot_dir).mkdir(parents=True, exist_ok=True)
                 args += ["--slot-save-path", str(self.slot_dir)]
-            if extra.strip():
-                args += shlex.split(extra, posix=not plattform.WINDOWS)
-            if "--api-key" in args[:-1]:  # eigener Schlüssel in den Einstellungen (auch „a,b“): dann den ersten
+            args += startoptionen.split(extra)
+            if "--api-key" in args[:-1]:  # eigener Schlüssel in den Extra-Argumenten (auch „a,b“)
                 API_KEY = args[args.index("--api-key") + 1].split(",")[0]
-
+            self.last = {"server": server, "model": model, "ctx": ctx, "ngl": ngl, "extra": extra, "mmproj": mmproj,
+                         "image_tokens": image_tokens, "fast": fast}
             proc = self._spawn(args, server["exe"], {"LLAMA_API_KEY": API_KEY})
             with self._lock:
                 self.proc, self.port = proc, port
         self._watch(proc, tr('Hinweis: llama-server konnte nicht an das Programm gebunden werden – nach einem Absturz '
                              'läuft er evtl. weiter (Task-Manager: llama-server.exe).\n'))
+        return proc, port, fast
 
-        # Nur den eigenen Prozess (und Port) beobachten: self.proc kann inzwischen ein anderer sein
+    def _wait_ready(self, proc: subprocess.Popen, port: int, model: Path, ctx: int, cancel: threading.Event,
+                    deadline: float):
+        """Warten, bis das Modell geladen ist. Beobachtet wird nur proc – self.proc kann inzwischen ein anderer sein."""
         url = f"http://127.0.0.1:{port}"
-        deadline = time.time() + timeout
         while time.time() < deadline:
             if cancel.is_set() or self.proc is not proc:
                 self.stop(proc)
                 raise RuntimeError("Laden abgebrochen.")
             if proc.poll() is not None:
-                raise RuntimeError(f"Server beendet (Code {proc.returncode}). Details unter Einstellungen → "
+                raise ServerExited(f"Server beendet (Code {proc.returncode}). Details unter Einstellungen → "
                                    "Erweitert (Server-Log).")
             try:
                 with _local.open(url + "/health", timeout=2) as r:
@@ -384,13 +316,12 @@ class LlamaServer(ManagedServer):
                         self.model, self.vision, self.n_ctx = model, vision, n_ctx
                         return
                 continue  # gerade entladen bzw. ersetzt – oben wird abgebrochen
-            time.sleep(0.5)
+            time.sleep(0.2)
         self.stop(proc)
         raise RuntimeError("Zeitüberschreitung beim Laden des Modells.")
 
     def restart(self, cancel: threading.Event, last: dict | None = None):
-        """Modell mit denselben Einstellungen wie zuletzt wieder laden (blockiert), z. B. nach einem Bild. last: früher
-        gemerktes self.last."""
+        """Modell wie zuletzt (oder wie in last gemerkt) wieder laden, z. B. nach einem Bild; blockiert."""
         p = last or self.last
         if not p:
             raise RuntimeError("Es wurde noch kein Modell geladen.")
@@ -414,18 +345,49 @@ class LlamaServer(ManagedServer):
 # ---------------------------------------------------------------- Chat-API
 
 def _api_messages(messages: list) -> list:
-    """Schlüssel mit "_" bleiben lokal; "_image_files" werden image_url-Teile (bei Nutzern vor, bei Werkzeug-Ergebnissen
-    nach dem Text)."""
+    """Nachrichten für den Server: Schlüssel mit "_" bleiben hier, "_image_files" werden Bilder."""
     out = []
     for m in messages:
         msg = {k: v for k, v in m.items() if not k.startswith("_")}
         files = [Path(f) for f in m.get("_image_files") or [] if Path(f).is_file()]
+        if m.get("tool_calls"):
+            msg["tool_calls"] = [{**c, "function": {**c["function"], "arguments": whole_args(c["function"]["arguments"])}}
+                                 for c in m["tool_calls"]]
         if files:
             pics = [{"type": "image_url", "image_url": {"url": images.data_url(f)}} for f in files]
             text = [{"type": "text", "text": msg["content"]}] if msg.get("content") else []
             msg["content"] = pics + text if m.get("role") == "user" else text + pics
         out.append(msg)
     return out
+
+
+def whole_args(raw: str) -> str:
+    """Argumente eines Werkzeugaufrufs als JSON-Objekt; mitten im Text abgeschnittene werden geschlossen. Mit
+    kaputten Argumenten im Verlauf lehnt llama-server jede weitere Anfrage ab."""
+    closers, quoted, escaped = "", False, False
+    if not _is_object(raw):
+        for c in raw:
+            if escaped:
+                escaped = False
+            elif quoted:
+                quoted, escaped = c != '"', c == "\\"
+            elif c == '"':
+                quoted = True
+            elif c in "{[":
+                closers = ("}" if c == "{" else "]") + closers
+            elif c in "}]":
+                closers = closers[1:]
+        cut = re.sub(r"\\(u[0-9a-fA-F]{0,3})?$", "", raw) if quoted else raw.rstrip(", \n")
+        whole = (cut + end + closers for end in ("", '"', '": ""', '""', ': ""'))
+        raw = next(filter(_is_object, whole), "{}")
+    return raw
+
+
+def _is_object(raw: str) -> bool:
+    try:
+        return isinstance(json.loads(raw), dict)
+    except ValueError:
+        return False
 
 
 class _ThinkSplitter:
@@ -498,7 +460,7 @@ def _context_full(code: int, body: str) -> ContextFull | None:
 
 
 def _error_message(body: str) -> str:
-    """Meldung aus einer Fehlerantwort ({"error": {"message": …}} bzw. {"error": "…"}), sonst der Text."""
+    """Meldung aus einer Fehlerantwort, sonst deren Text."""
     try:
         err = json.loads(body).get("error")
     except (ValueError, AttributeError):
@@ -513,8 +475,8 @@ STOP_POLL = 0.05  # so schnell trennt „Stopp“ eine laufende Anfrage (Sekunde
 
 @contextlib.contextmanager
 def _cancel_on(stop: threading.Event, conn: http.client.HTTPConnection):
-    """Solange der Block läuft, trennt ein gesetztes stop die Verbindung sofort – sonst wirkte „Stopp“ erst mit dem
-    nächsten Textstück (beim Einlesen eines langen Prompts minutenlang nicht). llama.cpp bricht dann selbst ab."""
+    """Ein gesetztes stop trennt die Verbindung sofort – sonst wirkte „Stopp“ erst mit dem nächsten Textstück, beim
+    Einlesen also minutenlang nicht."""
     done = threading.Event()
 
     def watch():
@@ -526,7 +488,7 @@ def _cancel_on(stop: threading.Event, conn: http.client.HTTPConnection):
                         sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
-                    try:  # shutdown allein weckt unter Windows kein wartendes recv/select – Schließen schon
+                    try:  # shutdown allein weckt unter Windows kein wartendes recv
                         socket.close(sock.detach())
                     except OSError:
                         pass
@@ -539,20 +501,57 @@ def _cancel_on(stop: threading.Event, conn: http.client.HTTPConnection):
         done.set()
 
 
+NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+# „Denken“: so viele Tokens darf das Modell je Antwort überlegen
+THINK_LIMITS = {"short": 1024, "normal": 8192}
+THINK_END = "\n\nGenug überlegt – jetzt kommt die Antwort.\n"
+
+
+def think_params(limit: str, max_tokens: int) -> dict:
+    """Zusätze zur Anfrage für „Denken“ (konfig: think_limit). Ein Drittel von max_tokens bleibt immer für die
+    Antwort."""
+    if limit == "off":
+        return dict(NO_THINKING)
+    params = {"reasoning_control": True}  # erlaubt end_thinking
+    if limit == "short":  # damit das Modell sich selbst kurz fasst, statt an der Grenze abzubrechen
+        params["reasoning_effort"] = "low"
+    if limit in THINK_LIMITS:
+        budget = THINK_LIMITS[limit]
+        params["thinking_budget_tokens"] = min(budget, max_tokens * 2 // 3) if max_tokens > 0 else budget
+        params["reasoning_budget_message"] = THINK_END
+    return params
+
+
+def without_thoughts(text: str) -> str:
+    """Nur die Antwort. Qwen4 schreibt seine Gedanken auch bei abgeschaltetem Denken manchmal davor – ohne „<think>“."""
+    return re.sub(r"(?s)^.*</think>|<think>.*", "", text).strip()
+
+
+def end_thinking(base_url: str, request: str) -> bool:
+    """Die laufende Anfrage (Ereignis "request") überlegt nicht weiter, sondern antwortet. False: geht nicht (mehr)."""
+    req = urllib.request.Request(base_url + "/v1/chat/completions/control",
+                                 data=json.dumps({"id": request, "action": "reasoning_end"}).encode("utf-8"),
+                                 headers=_auth({"Content-Type": "application/json"}))
+    try:
+        with _local.open(req, timeout=15) as r:
+            return bool(json.loads(r.read()).get("success"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
               stop: threading.Event, on_event) -> tuple[str, list, str]:
-    """Gestreamter Modell-Aufruf → (Antworttext, Tool-Aufrufe, Denkprozess). on_event: "reasoning"/"content" live, am
-    Ende "stats". stop bricht sofort ab; zurück kommt, was da war."""
+    """Gestreamter Modell-Aufruf → (Antworttext, Werkzeugaufrufe, Denkprozess); nach stop das, was da war. on_event:
+    "request" (Kennung für end_thinking), "reasoning", "content", "stats", "usage", "info" (Hinweis für den Nutzer)."""
     payload = {"messages": _api_messages(messages), "stream": True, **params}
     if tools:
         payload["tools"] = tools
-        # mehrere Werkzeugaufrufe je Antwort (llama.cpp erlaubt sonst nur einen) – spart ganze Runden; kann die
-        # Chat-Vorlage des Modells das nicht, schaltet llama.cpp es selbst ab
+        # sonst erlaubt llama.cpp nur einen Aufruf je Antwort
         payload.setdefault("parallel_tool_calls", True)
     url = urllib.parse.urlsplit(base_url)
     conn = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=900)
 
-    content, reasoning, calls = [], [], {}
+    content, reasoning, calls, request, cut, written = [], [], {}, None, False, 0
     splitter = _ThinkSplitter()
 
     def emit(kind, text):
@@ -572,6 +571,9 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
                 full = _context_full(resp.status, body)
                 if full:
                     raise full
+                if "reasoning_effort" in params and re.search("reasoning.effort", body):  # „low“ kennt dieses Modell nicht
+                    params = {k: v for k, v in params.items() if k != "reasoning_effort"}
+                    return chat_turn(base_url, messages, params, tools, stop, on_event)
                 raise RuntimeError(f"HTTP {resp.status}: {_error_message(body)[:500]}")
             for raw in resp:
                 if stop.is_set():
@@ -583,18 +585,23 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
                 if data == "[DONE]":
                     break
                 chunk = json.loads(data)
-                if isinstance(chunk, dict) and chunk.get("error"):  # Fehler mitten im Strom (llama.cpp, Rechenstation)
+                if isinstance(chunk, dict) and chunk.get("error"):  # Fehler mitten im Strom
                     err = chunk["error"]
                     raise RuntimeError(str((err.get("message") if isinstance(err, dict) else err) or err))
+                if request is None and chunk.get("id") and params.get("reasoning_control"):
+                    request = chunk["id"]
+                    on_event("request", request)
                 timings = chunk.get("timings") or {}
                 if timings.get("predicted_per_second"):
                     on_event("stats", timings["predicted_per_second"])
+                written = timings.get("predicted_n") or written
                 used = _used_tokens(chunk.get("usage"), timings)
                 if used:
-                    on_event("usage", used)  # so viele Tokens belegt der Verlauf samt Antwort jetzt
+                    on_event("usage", used)
                 choices = chunk.get("choices") or []
                 if not choices:
                     continue
+                cut = choices[0].get("finish_reason") == "length"
                 delta = choices[0].get("delta") or {}
                 if delta.get("reasoning_content"):
                     emit("reasoning", delta["reasoning_content"])
@@ -610,7 +617,7 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
                     c["function"]["name"] += fn.get("name") or ""
                     c["function"]["arguments"] += fn.get("arguments") or ""
     except (OSError, http.client.HTTPException) as e:
-        if not stop.is_set():  # gestoppt: Trennen war gewollt
+        if not stop.is_set():
             if isinstance(e, OSError):
                 raise
             raise ConnectionError(f"{type(e).__name__}: {e}") from None
@@ -619,13 +626,18 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
     for kind, text in splitter.flush():
         emit(kind, text)
     out = [calls[i] for i in sorted(calls)]
-    for c in out:  # ohne Kennung ließen sich mehrere Ergebnisse nicht zuordnen
+    for c in out:  # ohne Kennung ließen sich die Ergebnisse nicht zuordnen
         c["id"] = c["id"] or "call_" + secrets.token_hex(6)
+    if cut and not out:
+        most = params.get("max_tokens") or 0
+        on_event("info", tr('Hier bricht die Antwort ab: „Max. Antwort-Tokens“ ({0}) ist erreicht. Schreib „weiter“ oder '
+                            'erhöhe den Wert in den Einstellungen.', most) if 0 < most <= (written or most) else
+                 tr('Hier bricht die Antwort ab, weil der Kontext voll ist. Schreib „weiter“, dann geht es weiter.'))
     return "".join(content), out, "".join(reasoning)
 
 
 def _used_tokens(usage, timings: dict) -> int | None:
-    """Belegter Kontext nach einer Antwort: usage (letztes Paket), sonst die timings von llama.cpp."""
+    """Belegter Kontext nach einer Antwort."""
     if isinstance(usage, dict):
         total = usage.get("total_tokens") or (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
         if total:
@@ -636,7 +648,7 @@ def _used_tokens(usage, timings: dict) -> int | None:
 
 
 def count_tokens(base_url: str, text: str, timeout: float = 15) -> int:
-    """Genaue Token-Zahl eines Textes mit dem Tokenizer des geladenen Modells (/tokenize)."""
+    """Genaue Token-Zahl eines Textes."""
     req = urllib.request.Request(base_url + "/tokenize", data=json.dumps({"content": text}).encode("utf-8"),
                                  headers=_auth({"Content-Type": "application/json"}))
     with _local.open(req, timeout=timeout) as r:
@@ -651,22 +663,22 @@ TITLE_PROMPT = (
     "und ohne Punkt am Ende.")
 
 
-def thinking_title(base_url: str, thinking: str, timeout: float = 90) -> str:
-    """Kurze Überschrift für einen Denkprozess (zusätzliche, kleine Anfrage an das geladene Modell)."""
+def ask(base_url: str, system: str, user: str, max_tokens: int, temperature: float,
+        stop: threading.Event | None = None) -> str:
+    """Nebenfrage ans geladene Modell, ohne Denken → Antwort; nach stop nur ihr Anfang."""
+    text, _calls, _reasoning = chat_turn(
+        base_url, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        {"max_tokens": max_tokens, "temperature": temperature, **NO_THINKING}, None, stop or threading.Event(),
+        lambda *_: None)
+    return without_thoughts(text)
+
+
+def thinking_title(base_url: str, thinking: str, stop: threading.Event | None = None) -> str:
+    """Kurze Überschrift für einen Denkprozess."""
     text = thinking.strip()
-    if len(text) > 6000:
-        text = text[:2500] + "\n…\n" + text[-3500:]
-    payload = {
-        "messages": [{"role": "system", "content": TITLE_PROMPT},
-                     {"role": "user", "content": f"<denkprozess>\n{text}\n</denkprozess>"}],
-        "stream": False, "max_tokens": 60, "temperature": 0.2,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-    req = urllib.request.Request(base_url + "/v1/chat/completions", data=json.dumps(payload).encode("utf-8"),
-                                 headers=_auth({"Content-Type": "application/json"}))
-    with _local.open(req, timeout=timeout) as r:
-        msg = json.loads(r.read())["choices"][0]["message"]
-    title = re.sub(r"(?s)<think>.*?(</think>|$)", "", msg.get("content") or "").strip()
+    if len(text) > 3000:
+        text = text[:1200] + "\n…\n" + text[-1800:]
+    title = ask(base_url, TITLE_PROMPT, f"<denkprozess>\n{text}\n</denkprozess>", 60, 0.2, stop)
     title = title.splitlines()[0] if title else ""
     title = re.sub(r"^(überschrift|titel)\s*:\s*", "", title, flags=re.I)
     title = title.strip(" \"'„“”«»*#.").strip()

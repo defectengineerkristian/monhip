@@ -7,8 +7,9 @@ from tkinter import ttk
 
 import icons
 from chatview import MAX_COLUMN
-from i18n import tr
-from themes import FAMILY, _mix, _pixels, _png, _rgb
+from i18n import number, tr
+from icons import png
+from themes import FAMILY, mix, pixels, rgb
 from widgets import bind_wheel
 
 TEXT_TAGS = ("p", "li", "quote", "gap", "md_h1", "md_h2", "md_h3", "th", "td")  # auf der Karte
@@ -18,10 +19,9 @@ TIP = ("#3b3a36", "#ece9e1")  # Hinweise an den Knöpfen: Fläche und Schrift
 
 @functools.lru_cache(maxsize=8)
 def _send_png(size, stop, under, colors, glyph, shade=None):
-    """Runder Senden-Knopf mit Pfeil bzw. Stopp. Auch ohne Pillow (Windows) kantengeglättet. shade: dunkler bei
-    Fokus."""
-    paper, white = _rgb(under), _rgb(glyph)
-    left, right = ((_mix(_rgb(c), _rgb(shade), 0.6) if shade else _rgb(c)) for c in colors)
+    """Runder Senden-Knopf mit Pfeil bzw. Stopp, kantengeglättet. shade: dunkler bei Fokus."""
+    paper, white = rgb(under), rgb(glyph)
+    left, right = ((mix(rgb(c), rgb(shade), 0.6) if shade else rgb(c)) for c in colors)
     half, pen = size / 2, 0.031 * size
     lines = [(x * size, y * size, vx * size, vy * size, (vx * vx + vy * vy) * size * size)
              for x, y, vx, vy in ((0, 0.21, 0, -0.42), (0, -0.21, -0.18, 0.18), (0, -0.21, 0.18, 0.18))]
@@ -33,7 +33,7 @@ def _send_png(size, stop, under, colors, glyph, shade=None):
         edge = half - math.hypot(ax, ay) + 0.5
         if edge <= 0:
             return paper
-        color = _mix(left, right, (x + y) / (size * 2))
+        color = mix(left, right, (x + y) / (size * 2))
         if ax < reach and ay < reach:
             if stop:
                 ink = 0.16 * size - max(ax, ay) + 0.5
@@ -45,10 +45,10 @@ def _send_png(size, stop, under, colors, glyph, shade=None):
                     near = min(near, math.hypot(px - t * vx, py - t * vy))
                 ink = pen - near + 0.5
             if ink > 0:
-                color = _mix(color, white, min(1, ink))
-        return color if edge >= 1 else _mix(paper, color, edge)
+                color = mix(color, white, min(1, ink))
+        return color if edge >= 1 else mix(paper, color, edge)
 
-    return _png(size, size, _pixels(size, size, pixel))
+    return png(size, size, pixels(size, size, pixel))
 
 
 def name_button(button, label):
@@ -94,7 +94,7 @@ def name_button(button, label):
 
 
 class Layout:
-    """Kopfzeile und Eingabe an die Breite des Chats anpassen, beim Designwechsel umfärben."""
+    """Hält Kopfzeile und Eingabe in der Breite des Chats."""
 
     def __init__(self, app):
         self.app = app
@@ -201,15 +201,15 @@ class AnswerCards:
         self.width = width
         r = s(17)
         # Alle Antworten verwenden dieselben zwei schmalen Bildstreifen.
-        rows, bg, paper = [], _rgb(self.pal["bg"]), _rgb(self.pal["surface"])
+        rows, bg, paper = [], rgb(self.pal["bg"]), rgb(self.pal["surface"])
         for y in range(r):
-            half = [bytes(_mix(bg, paper, min(1, max(0, r + .5 - math.hypot(r - x - .5, r - y - .5)))))
+            half = [bytes(mix(bg, paper, min(1, max(0, r + .5 - math.hypot(r - x - .5, r - y - .5)))))
                     for x in range(r)]
             rows.append(b"".join(half) + bytes(paper) * (width - 2 * r) + b"".join(reversed(half)))
-        for kind, pixels in (("start", rows), ("end", rows[::-1])):
+        for kind, strip in (("start", rows), ("end", rows[::-1])):
             if kind not in self.edges:
                 self.edges[kind] = tk.PhotoImage(master=t)
-            self.edges[kind].configure(data=_png(width, r, pixels), format="png")
+            self.edges[kind].configure(data=png(width, r, strip), format="png")
 
     def edge(self, kind):
         """Oberer Rand mit Namen („start“) bzw. unterer Rand („end“) einer Karte an der Schreibstelle."""
@@ -222,7 +222,6 @@ class AnswerCards:
             t.insert(at, "Monhip\n", "card_author")
 
     def actions(self, raw, tps, undo, speak):
-        """Knöpfe unter einer fertigen Antwort."""
         t, at = self.t, self.view._at
         begin = t.index(at)
 
@@ -232,6 +231,7 @@ class AnswerCards:
             self.buttons.append(b)
             bind_wheel(b, self.view._on_wheel)
             b.bind("<FocusIn>", lambda e: t.see(str(b)))
+
             def invoke(_event):
                 b.invoke()
                 return "break"
@@ -243,9 +243,11 @@ class AnswerCards:
         def copy():
             self.view._copy(raw)
             copy_btn.configure(text=tr("Kopiert"), **icons.opts("check", "ok", 14))
+
             def reset():
                 if copy_btn.winfo_exists():
                     copy_btn.configure(text=tr("Kopieren"), **icons.opts("copy", "muted", 14))
+
             t.after(1500, reset)
 
         copy_btn = button(tr("Kopieren"), "copy", copy)
@@ -254,6 +256,6 @@ class AnswerCards:
         if undo:
             button(tr("Rückgängig"), "undo", undo)
         if tps:
-            t.insert(at, tr('      {0:.1f} Tokens/s', tps).replace(".", ","), "card_actions")
+            t.insert(at, tr('      {0} Tokens/s', number(tps)), "card_actions")
         t.insert(at, "\n", "card_actions")
         t.tag_add("card_actions", begin, at)

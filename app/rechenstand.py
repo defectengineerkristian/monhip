@@ -1,13 +1,15 @@
-"""Rechenstand langer Chats auf der Platte: Nach Neustart oder Modellwechsel geht ein Chat weiter, ohne dass das
-Modell den Verlauf neu einliest (llama-server --slot-save-path, /slots/0?action=save|restore, samt der „context
-checkpoints“ hybrider Modelle).
+"""Rechenstand auf der Platte: Nach Neustart oder Modellwechsel geht ein langer Chat weiter, ohne dass das Modell den
+Verlauf neu einliest (llama-server --slot-save-path, /slots/0?action=save|restore, samt der „context checkpoints“
+hybrider Modelle). Ebenso je Modell der Anfang, den alle Chats gemeinsam haben: Werkzeuge und Anweisungen (start_id).
 
 Der Chat im Hauptfenster läuft fest auf Platz SLOT. Gespeichert wird beim Verlassen eines langen Chats, geladen beim
 Öffnen bzw. nach dem Modellladen – nur bei gleichem Modell und Kontext. Je Chat <id>.bin und <id>.json, zusammen
 höchstens MAX_BYTES (älteste fallen weg). Alles hier blockiert – im Hintergrund aufrufen."""
 
+import hashlib
 import json
 import re
+import shutil
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -17,8 +19,10 @@ import plattform
 
 DIR = plattform.DATA_DIR / "rechenstand"
 SLOT = 0
-MIN_TOKENS = 4000          # kürzere Chats liest das Modell auch so in wenigen Sekunden neu ein
+MIN_TOKENS = 4000          # weniger liest das Modell auch so in wenigen Sekunden neu ein
+START_SECONDS = 5          # dauert das Einlesen des Anfangs länger, wird er gespeichert
 MAX_BYTES = 30 * 2 ** 30   # alle gespeicherten Stände zusammen
+START = "anfang-"          # so beginnt der Name eines gemeinsamen Anfangs
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 
@@ -26,12 +30,31 @@ def files(chat_id: str) -> tuple[Path, Path]:
     return DIR / f"{chat_id}.bin", DIR / f"{chat_id}.json"
 
 
+def _read(meta: Path) -> dict:
+    try:
+        info = json.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
 def signature(last: dict | None) -> dict:
-    """Womit der Server gestartet wurde – ein Stand passt nur zu genau diesem Modell und Kontext."""
+    """Womit der Server gestartet wurde – ein Stand passt nur zu genau dieser Modelldatei und diesem Kontext und nicht,
+    wenn die Vorhersage durch das Modell (MTP) dazukommt oder wegfällt."""
     if not last:
         return {}
-    return {"model": str(last.get("model") or ""), "ctx": int(last.get("ctx") or 0),
-            "mmproj": str(last.get("mmproj") or ""), "extra": str(last.get("extra") or "")}
+    try:
+        st = Path(last["model"]).stat()
+        version = f"{st.st_size}-{int(st.st_mtime)}"
+    except OSError:
+        version = ""
+    return {"model": str(last["model"]), "version": version, "ctx": int(last.get("ctx") or 0),
+            "mmproj": str(last.get("mmproj") or ""), "extra": str(last.get("extra") or ""),
+            "mtp": any("draft-mtp" in part for part in last.get("fast") or [])}
+
+
+def start_id(server) -> str:
+    return START + hashlib.sha1(json.dumps(signature(server.last), sort_keys=True).encode()).hexdigest()[:12]
 
 
 def _slot_action(base_url: str, auth_headers: dict, action: str, chat_id: str, timeout: float = 120) -> dict:
@@ -59,6 +82,10 @@ def save(server, chat_id: str, tokens: int) -> int:
     if n < tokens // 2:  # auf dem Platz lag nicht (mehr) dieser Chat
         erase(chat_id)
         return 0
+    if chat_id.startswith(START):  # je Modell nur der neueste Anfang
+        for meta in DIR.glob(START + "*.json"):
+            if meta.stem != chat_id and _read(meta).get("model") == str(server.last["model"]):
+                erase(meta.stem)
     files(chat_id)[1].write_text(json.dumps({**signature(server.last), "tokens": n,
                                              "saved": datetime.now().isoformat(timespec="seconds")}),
                                  encoding="utf-8")
@@ -75,12 +102,11 @@ def restore(server, chat_id: str) -> int:
     data, meta = files(chat_id)
     if not data.is_file() or not meta.is_file():
         return 0
-    try:
-        info = json.loads(meta.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    info, wanted = _read(meta), signature(server.last)
+    if not info:
         erase(chat_id)
         return 0
-    if {k: info.get(k) for k in signature(server.last)} != signature(server.last):
+    if any(info.get(k) != v for k, v in wanted.items()):
         return 0  # anderes Modell oder anderer Kontext – bleibt liegen
     try:
         res = _slot_action(server.base_url, backend._auth(), "restore", chat_id)
@@ -100,7 +126,8 @@ def erase(chat_id: str):
 
 
 def prune(max_bytes: int = MAX_BYTES):
-    """Höchstens max_bytes behalten (die zuletzt benutzten); halbe Paare (nur .bin oder nur .json) wegräumen."""
+    """Höchstens max_bytes und ein Viertel des freien Platzes behalten (die zuletzt benutzten); halbe Paare (nur .bin
+    oder nur .json) wegräumen."""
     if not DIR.is_dir():
         return
     states = []
@@ -118,6 +145,7 @@ def prune(max_bytes: int = MAX_BYTES):
         if not meta.with_suffix(".bin").is_file():
             meta.unlink(missing_ok=True)
     total = sum(size for _, size, _ in states)
+    max_bytes = min(max_bytes, (shutil.disk_usage(DIR).free + total) // 4)
     for _, size, chat_id in sorted(states):
         if total <= max_bytes:
             break

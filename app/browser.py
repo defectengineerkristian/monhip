@@ -2,8 +2,6 @@
 und Captchas erledigt der Nutzer (browser_nutzer_fragen). pywebview in eigenem Prozess (browser_host.py); unter
 Windows in die Seitenleiste eingebettet, unter Linux ein Fenster daneben. Anmeldungen in DATA_DIR/browser."""
 
-from i18n import tr
-
 import importlib.util
 import itertools
 import json
@@ -17,6 +15,8 @@ import threading
 from pathlib import Path
 
 import plattform
+from fehler import ToolError
+from i18n import tr
 
 HOST = Path(__file__).with_name("browser_host.py")
 STORAGE = plattform.DATA_DIR / "browser"   # Cookies und Anmeldungen
@@ -25,10 +25,6 @@ LINUX_PACKAGES = "python3-webview gir1.2-webkit2-4.1"  # Debian/Ubuntu: pywebvie
 TEXT_CHARS = 6000                          # so viel Seitentext je browser_lesen
 MAX_ITEMS = 80                             # so viele Bedienelemente je browser_lesen
 EMBED = plattform.WINDOWS                  # unter Linux lässt sich das GTK-Fenster nicht in Tk setzen
-
-
-class BrowserError(RuntimeError):
-    """Für das Modell verständlicher Fehler (Browser fehlt, Seite lädt nicht, Element weg …)."""
 
 
 # ---------------------------------------------------------------- Verfügbar? Installieren
@@ -59,19 +55,19 @@ def install_command() -> list[str]:
 
 def install(cancel: threading.Event | None = None) -> str:
     """Installiert pywebview (Netzwerk, im Thread aufrufen); unter Linux nur mit Hinweis auf die Paketverwaltung.
-    → Ausgabe von pip; Fehler als BrowserError."""
+    → Ausgabe von pip; Fehler als ToolError."""
     if not plattform.WINDOWS:
-        raise BrowserError(tr('Bitte über die Paketverwaltung installieren: sudo apt install {0}', LINUX_PACKAGES))
+        raise ToolError(tr('Bitte über die Paketverwaltung installieren: sudo apt install {0}', LINUX_PACKAGES))
     proc = plattform.popen(install_command(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     lines = []
     for raw in proc.stdout:
         lines.append(raw.decode("utf-8", "replace").rstrip())
         if cancel is not None and cancel.is_set():
             plattform.kill_tree(proc)
-            raise BrowserError(tr('Abgebrochen.'))
+            raise ToolError(tr('Abgebrochen.'))
     proc.wait()
     if proc.returncode or not available():
-        raise BrowserError(tr('pywebview ließ sich nicht installieren:\n{0}', "\n".join(lines[-12:])))
+        raise ToolError(tr('pywebview ließ sich nicht installieren:\n{0}', "\n".join(lines[-12:])))
     return "\n".join(lines)
 
 
@@ -81,10 +77,10 @@ def normalize_url(url: str) -> str:
     """„example.org“ → https://example.org; nur http(s) – keine Dateien, kein javascript: o. Ä."""
     url = (url or "").strip()
     if not url:
-        raise BrowserError("Keine Adresse angegeben.")
+        raise ToolError("Keine Adresse angegeben.")
     if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I) and not re.match(r"^https?://", url, re.I):
         if not re.match(r"^[\w.-]+:\d+(/|$)", url):  # „localhost:8000“ ist eine Adresse, kein Schema
-            raise BrowserError(f"Nur http- und https-Adressen: {url}")
+            raise ToolError(f"Nur http- und https-Adressen: {url}")
     if not re.match(r"^https?://", url, re.I):
         url = ("http://" if re.match(r"^(localhost|127\.0\.0\.1|\[::1\])([:/]|$)", url, re.I) else "https://") + url
     return url
@@ -197,11 +193,6 @@ class Host:
         self.hwnd = None
         self.proc = plattform.popen(args, bound=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, cwd=str(HOST.parent))
-        try:
-            from backend import _end_with_app  # Windows: endet mit Monhip, auch nach einem Absturz
-            _end_with_app(self.proc)
-        except Exception:  # noqa: BLE001 – ohne Job-Objekt beendet ihn stop() beim Schließen
-            pass
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
 
     def _read(self, proc):
@@ -230,9 +221,9 @@ class Host:
 
     def request(self, op: str, timeout: float = 45, **args):
         if not self.running():
-            raise BrowserError("Der Browser ist nicht geöffnet.")
+            raise ToolError("Der Browser ist nicht geöffnet.")
         if not self.ready.wait(30) or not self.running():
-            raise BrowserError("Der Browser startet nicht.")
+            raise ToolError("Der Browser startet nicht.")
         rid, box = next(self._ids), queue.Queue()
         with self._lock:
             self._waiting[rid] = box
@@ -242,15 +233,15 @@ class Host:
         except OSError:
             with self._lock:
                 self._waiting.pop(rid, None)
-            raise BrowserError("Der Browser wurde geschlossen.") from None
+            raise ToolError("Der Browser wurde geschlossen.") from None
         try:
             msg = box.get(timeout=timeout)
         except queue.Empty:
             with self._lock:
                 self._waiting.pop(rid, None)
-            raise BrowserError("Der Browser antwortet nicht.") from None
+            raise ToolError("Der Browser antwortet nicht.") from None
         if not msg.get("ok"):
-            raise BrowserError(msg.get("error") or "Fehler im Browser.")
+            raise ToolError(msg.get("error") or "Fehler im Browser.")
         return msg.get("data")
 
     def stop(self):

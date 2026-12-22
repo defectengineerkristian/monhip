@@ -1,7 +1,6 @@
 """Galerie der erzeugten Bilder: PNGs in bilder/, Einträge in bilder/bilder.json (neueste zuerst), Vorschauen in
 bilder/.vorschau/. Maßgeblich sind die PNGs: fehlt eine, verschwindet ihr Eintrag; eine neue ohne Eintrag kommt
-dazu (Beschreibung aus „parameters“). 3D-Modelle und Videos: Vorlage bzw. erstes Bild als PNG, die GLB- bzw.
-WebM-Datei daneben („model3d“, „video“)."""
+dazu (Beschreibung aus „parameters“)."""
 
 import json
 import re
@@ -9,14 +8,16 @@ import shutil
 import struct
 import threading
 import zlib
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
+import images
 import plattform
 
 DIR = plattform.DATA_DIR / "bilder"
 META_MAX = 1024 * 1024  # so viel wird vor den Bilddaten höchstens gelesen und entpackt
 CHUNKS_MAX = 256        # … in höchstens so vielen Blöcken
+BESIDE = {"model3d": ".glb", "video": ".webm"}  # Vorlagebild bzw. erstes Bild als PNG, das Eigentliche daneben
 
 
 def _inflate(data: bytes, limit: int) -> bytes:
@@ -89,17 +90,6 @@ def parse_parameters(text: str) -> dict:
     return info
 
 
-def _png_size(path: Path) -> tuple[int, int] | None:
-    try:
-        with open(path, "rb") as f:
-            head = f.read(24)
-        if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
-            return struct.unpack(">II", head[16:24])
-    except OSError:
-        pass
-    return None
-
-
 class Gallery:
     """Die Bilder in folder, items neueste zuerst. Gesperrt: fertige Bilder kommen aus einem Hintergrund-Thread."""
 
@@ -132,12 +122,13 @@ class Gallery:
                 if p.name.lower() in known:
                     continue
                 info = parse_parameters(png_text(p).get("parameters", ""))
-                size = _png_size(p)
-                if size and "width" not in info:
-                    info["width"], info["height"] = size
+                if "width" not in info:
+                    try:
+                        info["width"], info["height"] = images.size(p)
+                    except (OSError, ValueError):
+                        pass
                 created = datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds")
-                # Vorlagebild eines 3D-Modells bzw. erstes Bild eines Videos: die Datei daneben gehört dazu
-                for kind, ext in (("model3d", ".glb"), ("video", ".webm")):
+                for kind, ext in BESIDE.items():
                     if p.with_suffix(ext).is_file():
                         info[kind] = p.with_suffix(ext).name
                 items.append({"file": p.name, "created": created, **info})
@@ -149,10 +140,7 @@ class Gallery:
 
     def save(self):
         with self._lock:
-            self.dir.mkdir(parents=True, exist_ok=True)
-            tmp = self.index.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.items, indent=1, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self.index)
+            plattform.write_file(self.index, json.dumps(self.items, indent=1, ensure_ascii=False))
 
     # ------------------------------------------------------------ Bilder
 
@@ -162,74 +150,50 @@ class Gallery:
     def thumb(self, item: dict) -> Path:
         return self.thumbs / item["file"]
 
-    def _free_name(self, when: datetime) -> str:
-        base = when.strftime("%Y-%m-%d %H-%M-%S")
-        name, n = f"{base}.png", 2
-        while (self.dir / name).exists():
-            name, n = f"{base} ({n}).png", n + 1
-        return name
-
     def add(self, png: bytes, info: dict) -> dict:
         """Neues Bild speichern und vorn einreihen; info: prompt, width, height, seed, model, seconds …"""
+        return self._add(png, info)
+
+    def _add(self, png: bytes, info: dict, kind: str = "", place=None) -> dict:
+        """kind (BESIDE): dazu legt place(Ziel) die Datei daneben unter demselben Namen an."""
         with self._lock:
             self.dir.mkdir(parents=True, exist_ok=True)
             now = datetime.now()
-            name = self._free_name(now)
-            (self.dir / name).write_bytes(png)
-            item = {"file": name, "created": now.isoformat(timespec="seconds"), **info}
+            base = now.strftime("%Y-%m-%d %H-%M-%S")
+            name, n = base, 2
+            while any((self.dir / (name + ext)).exists() for ext in (".png", BESIDE.get(kind, ".png"))):
+                name, n = f"{base} ({n})", n + 1
+            item = {"file": f"{name}.png", "created": now.isoformat(timespec="seconds"), **info}
+            if kind:
+                item[kind] = name + BESIDE[kind]
+                place(self.dir / item[kind])
+            self.path(item).write_bytes(png)
             self.items.insert(0, item)
             self.save()
             return item
-
-    def _pair_name(self, ext: str) -> tuple[datetime, str]:
-        """Freier Name für ein Bild samt Datei daneben (ext): keiner der beiden darf schon da sein."""
-        now = datetime.now()
-        name = self._free_name(now)
-        while (self.dir / Path(name).with_suffix(ext).name).exists():  # Rest eines gelöschten Eintrags
-            now = now.replace(microsecond=0) + timedelta(seconds=1)
-            name = self._free_name(now)
-        return now, name
 
     def add_model(self, png: bytes, glb: Path, info: dict) -> dict:
-        """Neues 3D-Modell: Vorlagebild als Eintrag, die GLB-Datei daneben unter demselben Namen („model3d“)."""
-        with self._lock:
-            self.dir.mkdir(parents=True, exist_ok=True)
-            now, name = self._pair_name(".glb")
-            model = Path(name).with_suffix(".glb").name
-            shutil.move(str(glb), str(self.dir / model))
-            (self.dir / name).write_bytes(png)
-            item = {"file": name, "created": now.isoformat(timespec="seconds"), **info, "model3d": model}
-            self.items.insert(0, item)
-            self.save()
-            return item
+        """Neues 3D-Modell: das Vorlagebild als Eintrag, die GLB-Datei daneben."""
+        return self._add(png, info, "model3d", lambda target: shutil.move(str(glb), str(target)))
 
     def add_video(self, poster: bytes, video: bytes, info: dict) -> dict:
-        """Neues Video: erstes Bild (PNG) als Eintrag, die WebM-Datei daneben („video“)."""
-        with self._lock:
-            self.dir.mkdir(parents=True, exist_ok=True)
-            now, name = self._pair_name(".webm")
-            clip = Path(name).with_suffix(".webm").name
-            (self.dir / clip).write_bytes(video)
-            (self.dir / name).write_bytes(poster)
-            item = {"file": name, "created": now.isoformat(timespec="seconds"), **info, "video": clip}
-            self.items.insert(0, item)
-            self.save()
-            return item
+        """Neues Video: das erste Bild (PNG) als Eintrag, die WebM-Datei daneben."""
+        return self._add(poster, info, "video", lambda target: target.write_bytes(video))
 
-    def _beside(self, item: dict, kind: str, ext: str) -> Path | None:
+    def _beside(self, item: dict, kind: str) -> Path | None:
         name = item.get(kind)
-        if not isinstance(name, str) or name != Path(name).name or not name.lower().endswith(ext):
+        if not isinstance(name, str) or name != Path(name).name or not name.lower().endswith(BESIDE[kind]):
             return None  # nur ein Dateiname in diesem Ordner
         path = self.dir / name
         return path if path.is_file() else None
 
     def model_path(self, item: dict) -> Path | None:
         """GLB-Datei eines 3D-Modells (None bei einem Bild oder wenn sie fehlt)."""
-        return self._beside(item, "model3d", ".glb")
+        return self._beside(item, "model3d")
 
     def video_path(self, item: dict) -> Path | None:
         """WebM-Datei eines Videos (None bei einem Bild oder wenn sie fehlt)."""
-        return self._beside(item, "video", ".webm")
+        return self._beside(item, "video")
 
     def snapshot(self) -> list[dict]:
         """Kopie der Einträge – zum Durchgehen, während ein Thread Bilder hinzufügt."""

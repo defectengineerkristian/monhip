@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 import agent
 import i18n
 import teamwork_netz as room
+import werkzeugtexte
 
 
 class ProtocolTests(unittest.TestCase):
@@ -22,7 +23,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_tool_prompts_identifiers_and_error_detection_do_not_change(self):
         with tempfile.TemporaryDirectory() as directory:
-            original_tools = copy.deepcopy(agent.FILE_TOOLS)
+            original_tools = copy.deepcopy(werkzeugtexte.FILE_TOOLS)
             worker = agent.Agent(lambda *_: "no", files=True, workspace=directory)
             i18n._language = "de"
             german_prompt = worker.system_prompt()
@@ -30,8 +31,8 @@ class ProtocolTests(unittest.TestCase):
             i18n._language = "en"
             self.assertEqual(worker.system_prompt(), german_prompt)
             self.assertEqual(worker.execute("read_file", '{"path":"missing.txt"}'), german_error)
-            self.assertFalse(agent.result_ok(german_error))
-            self.assertEqual(agent.FILE_TOOLS, original_tools)
+            self.assertFalse(werkzeugtexte.result_ok(german_error))
+            self.assertEqual(werkzeugtexte.FILE_TOOLS, original_tools)
 
     def test_real_room_keeps_task_states_and_user_content(self):
         i18n._language = "en"

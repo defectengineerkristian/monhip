@@ -1,5 +1,5 @@
-"""Dateien per Drag & Drop und aus der Zwischenablage übernehmen – unter Windows über ctypes (WM_DROPFILES, CF_HDROP),
-unter Linux mit tkdnd (falls installiert) bzw. Tk, wl-paste/wl-copy oder xclip."""
+"""Drag & Drop und Zwischenablage (Dateien, Text, Bilder) – unter Windows über ctypes (läuft auch im Werkzeug-Thread), unter
+Linux mit tkdnd (falls installiert) bzw. Tk, wl-paste/wl-copy oder xclip."""
 
 import ctypes
 import os
@@ -8,34 +8,36 @@ import sys
 import time
 import tkinter as tk
 import urllib.parse
+from pathlib import Path
 
+import gdiplus
 import plattform
 
 WM_DROPFILES = 0x0233
-CF_HDROP = 15
+CF_BITMAP = 2
 CF_DIB = 8
 CF_UNICODETEXT = 13
+CF_HDROP = 15
 GWLP_WNDPROC = -4
 
 if sys.platform == "win32":
     from ctypes import wintypes
 
-    LRESULT = ctypes.c_ssize_t
-    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    user32, shell32 = ctypes.windll.user32, ctypes.windll.shell32
-    user32.SetWindowLongPtrW.restype = ctypes.c_void_p
-    user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
-    user32.CallWindowProcW.restype = LRESULT
-    user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
-                                       wintypes.LPARAM]
-    user32.GetClipboardData.restype = ctypes.c_void_p
-    user32.GetClipboardData.argtypes = [wintypes.UINT]
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
-    shell32.DragQueryFileW.restype = wintypes.UINT
-    shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_wchar_p, wintypes.UINT]
-    shell32.DragFinish.argtypes = [ctypes.c_void_p]
-    shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+    HWND, UINT, INT, PTR, LRESULT = wintypes.HWND, wintypes.UINT, ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t
+    MESSAGE = [HWND, UINT, wintypes.WPARAM, wintypes.LPARAM]
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, *MESSAGE)
+    user32, shell32, kernel32 = (ctypes.WinDLL(name) for name in ("user32", "shell32", "kernel32"))
+    for _fn, _args, _res in (  # Typen festlegen – sonst schneidet ctypes 64-Bit-Zeiger auf int ab
+            (user32.SetWindowLongPtrW, [HWND, INT, PTR], PTR), (user32.CallWindowProcW, [PTR, *MESSAGE], LRESULT),
+            (user32.OpenClipboard, [HWND], INT), (user32.IsClipboardFormatAvailable, [UINT], INT),
+            (user32.GetClipboardData, [UINT], PTR), (user32.SetClipboardData, [UINT, PTR], PTR),
+            (user32.RegisterClipboardFormatW, [wintypes.LPCWSTR], UINT), (user32.DestroyWindow, [HWND], INT),
+            (user32.CreateWindowExW, [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, INT, INT, INT,
+                                      INT, HWND, PTR, PTR, PTR], HWND),
+            (shell32.DragQueryFileW, [PTR, UINT, ctypes.c_wchar_p, UINT], UINT), (shell32.DragFinish, [PTR], None),
+            (shell32.DragAcceptFiles, [HWND, INT], None), (kernel32.GlobalAlloc, [UINT, ctypes.c_size_t], PTR),
+            (kernel32.GlobalLock, [PTR], PTR), (kernel32.GlobalUnlock, [PTR], INT), (kernel32.GlobalFree, [PTR], PTR)):
+        _fn.argtypes, _fn.restype = _args, _res
 
 
 def _query_files(hdrop) -> list[str]:
@@ -112,27 +114,6 @@ def clipboard_has_image(widget: tk.Misc | None = None) -> bool:
     return bool(user32.IsClipboardFormatAvailable(CF_DIB)) and not user32.IsClipboardFormatAvailable(CF_UNICODETEXT)
 
 
-# ---------------------------------------------------------------- Text (Agent-Werkzeuge clipboard_read/_write)
-# Direkt über die Windows-API statt über Tk: läuft im Werkzeug-Thread, Tk darf dort nicht angefasst werden.
-
-def _kernel32():
-    k = ctypes.windll.kernel32
-    k.GlobalAlloc.restype = ctypes.c_void_p
-    k.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
-    k.GlobalLock.restype = ctypes.c_void_p
-    k.GlobalLock.argtypes = [ctypes.c_void_p]
-    k.GlobalUnlock.argtypes = [ctypes.c_void_p]
-    k.GlobalFree.argtypes = [ctypes.c_void_p]
-    user32.SetClipboardData.restype = ctypes.c_void_p
-    user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
-    user32.CreateWindowExW.restype = wintypes.HWND
-    user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
-                                       ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND,
-                                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-    user32.DestroyWindow.argtypes = [wintypes.HWND]
-    return k
-
-
 def _open_clipboard(hwnd=None) -> bool:
     """Ein anderes Programm kann die Zwischenablage gerade offen haben – dann kurz warten."""
     for _ in range(20):
@@ -147,49 +128,83 @@ def clipboard_text() -> str | None:
     if sys.platform != "win32":
         data = _read("text/plain;charset=utf-8") or _read("UTF8_STRING") or _read(None)
         return data.decode("utf-8", "replace") if data else None
-    if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
-        return None
-    k = _kernel32()
-    if not _open_clipboard():
+    if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT) or not _open_clipboard():
         return None
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
-        ptr = k.GlobalLock(handle) if handle else None
+        ptr = kernel32.GlobalLock(handle) if handle else None
         if not ptr:
             return None
         try:
             return ctypes.wstring_at(ptr).replace("\r\n", "\n")
         finally:
-            k.GlobalUnlock(handle)
+            kernel32.GlobalUnlock(handle)
     finally:
         user32.CloseClipboard()
 
 
-def set_clipboard_text(text: str):
-    """Text in die Zwischenablage – mit einem unsichtbaren Fenster als Besitzer (mit None scheitert
-    SetClipboardData)."""
+def clipboard_image(target: Path) -> bool:
+    """Bild aus der Zwischenablage als PNG nach target. Nicht im Tk-Thread aufrufen."""
     if sys.platform != "win32":
-        _write_text(text)
-        return
-    k = _kernel32()
-    data = ctypes.create_unicode_buffer(text.replace("\r\n", "\n").replace("\n", "\r\n"))  # Windows-Zeilenenden
+        data = _read("image/png")
+        if not data or not data.startswith(b"\x89PNG"):
+            return False
+        target.write_bytes(data)
+        return True
+    if not _open_clipboard():
+        return False
+    try:
+        bitmap = user32.GetClipboardData(CF_BITMAP)
+        if bitmap:
+            gdiplus.save_bitmap(bitmap, target)
+        return bool(bitmap)
+    finally:
+        user32.CloseClipboard()
+
+
+def _set_clipboard(formats: dict[int, bytes]):
+    """Windows: Inhalt in mehreren Formaten ablegen – ein unsichtbares Fenster ist der Besitzer (ohne scheitert
+    SetClipboardData)."""
     hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
     try:
         if not _open_clipboard(hwnd):
             raise OSError("Die Zwischenablage ist gerade von einem anderen Programm belegt.")
         try:
             user32.EmptyClipboard()
-            mem = k.GlobalAlloc(0x0002, ctypes.sizeof(data))  # GMEM_MOVEABLE
-            ptr = k.GlobalLock(mem)
-            ctypes.memmove(ptr, data, ctypes.sizeof(data))
-            k.GlobalUnlock(mem)
-            if not user32.SetClipboardData(CF_UNICODETEXT, mem):  # danach gehört der Speicher Windows
-                k.GlobalFree(mem)
-                raise OSError("Text konnte nicht in die Zwischenablage gelegt werden.")
+            for kind, data in formats.items():
+                mem = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+                ctypes.memmove(kernel32.GlobalLock(mem), data, len(data))
+                kernel32.GlobalUnlock(mem)
+                if not user32.SetClipboardData(kind, mem):  # danach gehört der Speicher Windows
+                    kernel32.GlobalFree(mem)
+                    raise OSError("Der Inhalt konnte nicht in die Zwischenablage gelegt werden.")
         finally:
             user32.CloseClipboard()
     finally:
         user32.DestroyWindow(hwnd)
+
+
+def set_clipboard_text(text: str):
+    if sys.platform != "win32":
+        _write(text.encode("utf-8"))
+        return
+    lines = text.replace("\r\n", "\n").replace("\n", "\r\n")  # Windows-Zeilenenden
+    _set_clipboard({CF_UNICODETEXT: (lines + "\0").encode("utf-16-le", "surrogatepass")})
+
+
+def set_clipboard_image(png: Path, bmp: Path):
+    """bmp: dasselbe Bild für Windows, wo viele Programme nur dieses Format lesen."""
+    if sys.platform == "win32":
+        _set_clipboard({CF_DIB: bmp.read_bytes()[14:],  # ohne Dateikopf
+                        user32.RegisterClipboardFormatW("PNG"): png.read_bytes()})
+    elif plattform.MAC:  # der Pfad als Argument, nie im Skripttext
+        script = ("on run argv", "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)", "end run")
+        r = subprocess.run(["osascript", *(a for line in script for a in ("-e", line)), str(png)],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        if r.returncode:
+            raise OSError("Das Bild konnte nicht in die Zwischenablage gelegt werden.")
+    else:
+        _write(png.read_bytes(), "image/png")
 
 
 # ---------------------------------------------------------------- Linux
@@ -245,15 +260,17 @@ def _read(target: str | None) -> bytes | None:
     return r.stdout if r.returncode == 0 and r.stdout else None
 
 
-def _write_text(text: str):
+def _write(data: bytes, kind: str = ""):
+    """Linux, macOS: Text oder (mit kind) ein anderes Format in die Zwischenablage legen."""
     tool = _tool(write=True)
     if not tool:
         raise OSError("wl-copy oder xclip fehlt – bitte installieren (Paket wl-clipboard bzw. xclip).")
+    if kind:
+        tool += ["--type" if tool[0] == "wl-copy" else "-t", kind]
     try:  # beide bleiben im Hintergrund, bis jemand anderes kopiert – nicht auf sie warten
-        subprocess.run(tool, input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=10)
+        subprocess.run(tool, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     except subprocess.SubprocessError as e:
-        raise OSError("Text konnte nicht in die Zwischenablage gelegt werden.") from e
+        raise OSError("Der Inhalt konnte nicht in die Zwischenablage gelegt werden.") from e
 
 
 def _targets(widget: tk.Misc | None) -> list[str]:
@@ -315,8 +332,3 @@ def _linux_files(widget: tk.Misc | None) -> list[str]:
             return files
     return []
 
-
-def clipboard_image_png() -> bytes | None:
-    """Linux: Bild aus der Zwischenablage als PNG (nicht im Tk-Thread aufrufen)."""
-    data = _read("image/png")
-    return data if data and data.startswith(b"\x89PNG") else None

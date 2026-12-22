@@ -1,7 +1,5 @@
-"""Sprachmodelle: Liste und Auswahl, weitere Modellordner, llama.cpp herunterladen, Laden und Entladen (auch von
-einer Rechenstation), Modell-Downloads und der Rechenstand langer Chats. Teil von monhip.App (ModelleMixin)."""
-
-from i18n import error_text, tr
+"""Sprachmodelle (Teil von monhip.App): Auswahl, Modellordner, llama.cpp und Modelle herunterladen, Laden und Entladen
+(auch von einer Rechenstation), Rechenstand langer Chats."""
 
 import threading
 import time
@@ -11,6 +9,7 @@ from tkinter import filedialog, ttk
 
 import dialogs
 import downloads
+import konfig
 import llamacpp
 import plattform
 import rechenstand
@@ -18,13 +17,15 @@ import rechenstation_netz as station_net
 import sdcpp
 import sprachausgabe
 import spracherkennung as speech
-import konfig
+from backend import (CATALOG, catalog_files, find_mmproj, find_models, link_files, model_name, model_size, suggested)
+from i18n import count, error_text, number, tr
 from konfig import DEFAULTS, same_path
-from backend import CATALOG, catalog_files, find_mmproj, find_models, link_files, model_name, model_size
+from speicher import size_text
+from werkzeugtexte import installed_toolchains
 
 
 def custom_server_label() -> str:
-    """Letzter Eintrag der Backend-Auswahl (beginnt mit tr('Eigene'), siehe _on_server_selected)."""
+    """Letzter Eintrag der Backend-Auswahl; beginnt mit tr('Eigene')."""
     return tr('Eigene llama-server.exe…') if plattform.WINDOWS else tr('Eigener llama-server…')
 
 
@@ -39,8 +40,8 @@ class ModelleMixin:
             dialogs.showerror("Monhip", error_text(e))
 
     def refresh_models(self):
-        konfig.MODEL_DIR.mkdir(exist_ok=True)  # damit man Modelle gleich hineinlegen kann
-        # ohne Bild-, Stimm- und Diktiermodelle – keine Sprachmodelle für den Chat
+        konfig.MODEL_DIR.mkdir(exist_ok=True)
+        # Bild-, Stimm- und Diktiermodelle sind nichts für den Chat
         skip = (sdcpp.MODEL_DIR, sprachausgabe.VOICE_DIR, speech.MODEL_DIR)
         self.models = [p for p in find_models([str(konfig.MODEL_DIR)] + self.cfg["folders"])
                        if not any(p.is_relative_to(d) for d in skip)]
@@ -48,11 +49,10 @@ class ModelleMixin:
             p = Path(f)
             if p.is_file() and p not in self.models:
                 self.models.append(p)
-        # dahinter die Modelle gekoppelter Rechenstationen („Modell · PC“, zuletzt bekannte Liste)
         self.remote_models = self.station.models() if hasattr(self, "station") else []
         choices = self.models + self.remote_models
         self.settings_model_combo.configure(
-            values=[f"{model_name(p)}   ({self._model_bytes(p) / 1024 ** 3:.1f} GB)" for p in choices])
+            values=[f"{model_name(p)}   ({size_text(self._model_bytes(p))})" for p in choices])
         if choices:
             info = tr('{0} Modelle gefunden', len(self.models))
             if self.remote_models:
@@ -79,7 +79,7 @@ class ModelleMixin:
         return model.size if isinstance(model, station_net.RemoteModel) else model_size(model)
 
     def _model_index(self, wanted) -> int | None:
-        """Platz von wanted (Pfad, Modell einer Rechenstation oder Eintrag aus config.json) in der Modellauswahl."""
+        """Platz in der Modellauswahl (wanted: Pfad, Modell einer Rechenstation oder Eintrag aus config.json)."""
         if not wanted:
             return None
         key = str(wanted)
@@ -87,7 +87,7 @@ class ModelleMixin:
             return next((i for i, m in enumerate(self.models + self.remote_models) if str(m) == key), None)
         wanted = Path(key)
         idx = next((i for i, p in enumerate(self.models) if same_path(p, wanted)), None)
-        if idx is None:  # z. B. nach dem Verschieben in einen anderen Ordner: gleicher Dateiname
+        if idx is None:  # inzwischen verschoben: gleicher Dateiname
             idx = next((i for i, p in enumerate(self.models) if p.name.lower() == wanted.name.lower()), None)
         return idx
 
@@ -124,7 +124,7 @@ class ModelleMixin:
     # ---------------------------------------------------------------- Modellordner-Dialog
 
     def open_sources(self):
-        """Ordner (und Einzeldateien), in denen zusätzlich nach Modellen gesucht wird."""
+        """Dialog „Weitere Modellordner“."""
         if self.sources_win and self.sources_win.winfo_exists():
             self.sources_win.lift()
             return
@@ -173,7 +173,7 @@ class ModelleMixin:
                     info = tr('Ordner nicht gefunden')
                 else:
                     n = sum(1 for m in self.models if m.is_relative_to(p))
-                    info = tr('{0} Modell', n) + ("" if n == 1 else "e")
+                    info = tr('{0} Modell', n) if n == 1 else tr('{0} Modelle', n)
                 lst.insert(tk.END, f"{tr('Eigener Ordner') if kind == 'own' else tr('Ordner')}  ·  {info}  ·  {path}")
             else:
                 lst.insert(tk.END, tr('Datei  ·  ') + ("" if p.is_file() else tr('nicht gefunden  ·  ')) + path)
@@ -211,7 +211,7 @@ class ModelleMixin:
         lst = self.cfg[kind]
         i = lst.index(old)
         if any(same_path(new, x) for x in lst):
-            lst.pop(i)  # schon vorhanden -> alten Eintrag nur entfernen
+            lst.pop(i)  # schon vorhanden
         else:
             lst[i] = str(Path(new))
         self.save_config()
@@ -233,7 +233,7 @@ class ModelleMixin:
             if plattform.WINDOWS:
                 f = filedialog.askopenfilename(title=tr('llama-server.exe wählen'),
                                                filetypes=[("llama-server", "*.exe")], parent=self.settings_win)
-            else:  # Programme haben unter Linux keine Endung
+            else:
                 f = filedialog.askopenfilename(title=tr('llama-server wählen'), parent=self.settings_win,
                                                filetypes=[("llama-server", "llama-server*"), (tr('Alle Dateien'), "*")])
             self.server_var.set(f or (self.servers[0]["label"] if self.servers else ""))
@@ -248,7 +248,7 @@ class ModelleMixin:
         return None
 
     def _refresh_servers(self, select_exe: str | None = None):
-        """Liest server/ neu ein und aktualisiert die Backend-Auswahl."""
+        """server/ neu einlesen und die Backend-Auswahl aktualisieren."""
         self.servers = llamacpp.find_llama_servers()
         labels = [s["label"] for s in self.servers]
         self.server_combo.configure(values=labels + [custom_server_label()])
@@ -258,9 +258,9 @@ class ModelleMixin:
         elif self.server_var.get() not in labels and not Path(self.server_var.get()).is_file():
             self.server_var.set(labels[0] if labels else "")
 
-    def _download_flow(self, btn, status, find, offer, install, finished, confirm=True):
-        """Version suchen (Thread) → nachfragen → herunterladen; während des Downloads bricht derselbe Knopf ab.
-        offer(plan) → (Titel, Frage, Name) oder None, wenn alles aktuell ist."""
+    def _download_flow(self, btn, status, name, find, lines, install, finished, current, note="", confirm=True):
+        """Version suchen → nachfragen → herunterladen; währenddessen bricht derselbe Knopf ab. lines(plan) = was fehlt
+        (leer: alles aktuell), finished(plan, Ergebnis) und current(plan) liefern den Text für die Statuszeile."""
         key = str(btn)
         if key in self._downloads:
             self._downloads[key].set()
@@ -271,62 +271,61 @@ class ModelleMixin:
         status.set(tr('Erkenne Grafikkarte und suche die neueste Version …'))
         label = btn.cget("text")
 
-        def progress(name, done, total):
-            pct = f"{done * 100 / total:.0f} % " if total else ""
-            status.set(tr('Lade {0} … {1}({2:.0f} / {3:.0f} MB)', name, pct, done / 1024 ** 2, total / 1024 ** 2))
-
-        def installed(plan, name, cancel, result, err, started):
-            self._downloads.pop(key, None)
-            btn.configure(text=label)
-            if err:
-                status.set(tr('Download abgebrochen.') if cancel.is_set() else tr('Download von {0} fehlgeschlagen: {1}', name, err))
-                if not cancel.is_set():
-                    self.notify_done(tr('Download fehlgeschlagen'), name, started)
-            else:
-                self.notify_done(tr('Download fertig'), name, started)
-                finished(plan, result)
-
         def planned(plan, err):
             btn.configure(state=tk.NORMAL)
+            missing = [] if err else lines(plan)
             if err:
                 status.set(tr('Suche fehlgeschlagen: {0}', err))
-                return
-            question = offer(plan)
-            if not question:
-                return
-            title, text, name = question
-            if confirm and not dialogs.askyesno(title, text, parent=self.settings_win):
+            elif not missing:
+                status.set(tr('Alles aktuell: {0}', current(plan)))
+            elif confirm and not dialogs.askyesno(tr('{0} herunterladen', name), downloads.question(plan, missing, note),
+                                                  parent=self.settings_win):
                 status.set(tr('Download abgebrochen.'))
-                return
-            cancel = self._downloads[key] = threading.Event()
+            else:
+                load(plan)
+
+        def load(plan):
+            cancel, started = threading.Event(), time.monotonic()
+            self._downloads[key] = cancel
             btn.configure(text=tr('Download abbrechen'))
-            status.set(tr('Lade {0} … 0 %', name))
-            started = time.monotonic()
-            self.background(lambda: install(plan, lambda d, n: self.ui(progress, name, d, n), cancel),
-                            lambda result, err: installed(plan, name, cancel, result, err, started))
+            progress(0, plan["size"])
+            self.background(lambda: install(plan, lambda done, total: self.ui(progress, done, total), cancel),
+                            lambda result, err: installed(plan, cancel, result, err, started))
+
+        def progress(done, total):
+            pct = f"{done * 100 / total:.0f} % " if total else ""
+            status.set(tr('Lade {0} … {1}({2} / {3})', name, pct, size_text(done), size_text(total)))
+
+        def installed(plan, cancel, result, err, started):
+            self._downloads.pop(key, None)
+            btn.configure(text=label)
+            if not err:
+                status.set(finished(plan, result))
+                self.notify_done(tr('Download fertig'), name, started)
+            elif cancel.is_set():
+                status.set(tr('Download abgebrochen.'))
+            else:
+                status.set(tr('Download von {0} fehlgeschlagen: {1}', name, err))
+                self.notify_done(tr('Download fehlgeschlagen'), name, started)
 
         self.background(find, planned)
 
     def download_server(self, confirm=True):
-        def offer(plan):
-            name = f"llama.cpp {plan['tag']} ({plan['kind']})"
-            if plan["installed"]:
-                self._refresh_servers(str(plan["target"] / llamacpp.SERVER_EXE))
-                self.srv_status.set(tr('{0} ist bereits die neueste Version.', name))
-                return None
-            return (tr(
-                'llama.cpp herunterladen'), tr(
-                'Grafikkarte: {0}\nPassende Version: {1}\nDownload: {2:.0f} MB\n\nJetzt herunterladen?',
-                plan['gpu'],
-                name,
-                plan['size'] / 1024 ** 2), name)
+        def label(plan):
+            return f"llama.cpp {plan['tag']} ({plan['kind']})"
+
+        def current(plan):
+            self._refresh_servers(str(plan["target"] / llamacpp.SERVER_EXE))
+            return label(plan)
 
         def finished(plan, exe):
             self._refresh_servers(str(exe))
             self.save_config()
-            self.srv_status.set(tr('llama.cpp {0} ({1}) installiert – Modelle können jetzt geladen werden.', plan['tag'], plan['kind']))
+            return tr('llama.cpp {0} ({1}) installiert – Modelle können jetzt geladen werden.', plan['tag'], plan['kind'])
 
-        self._download_flow(self.srv_btn, self.srv_status, llamacpp.plan, offer, llamacpp.install, finished, confirm)
+        self._download_flow(self.srv_btn, self.srv_status, "llama.cpp", llamacpp.plan,
+                            lambda plan: downloads.file_lines((label(plan), plan["program"])),
+                            llamacpp.install, finished, current, confirm=confirm)
 
     # ---------------------------------------------------------------- Laden / Entladen
 
@@ -368,39 +367,47 @@ class ModelleMixin:
         except ValueError:
             dialogs.showerror("Monhip", tr('„Max. Tokens pro Bild“ muss eine Zahl sein (Einstellungen → Modelle).'))
             return
-        if not self.images.release():
+        if self.images.busy:
             dialogs.showinfo("Monhip", tr('Gerade entsteht ein Bild oder Video. Bitte warten, bis es fertig ist, oder es im '
                                           'Bereich „Medien“ stoppen – dann das Sprachmodell laden.'))
             return
         self._begin_load(model, server, ctx, mmproj, image_tokens)
 
+    def _warm_up(self):
+        """Einmaliges, das sonst bei der ersten Antwort das Fenster kurz anhielte."""
+        threading.Thread(target=installed_toolchains, daemon=True).start()
+        if plattform.WINDOWS:  # beim ersten Emoji durchsucht Tk alle Schriften
+            self.root.after(200, lambda: self.root.tk.call("font", "measure", self.view.t.cget("font"), "😀"))
+
     def _begin_load(self, model: Path, server: dict, ctx: int, mmproj: Path | None, image_tokens: int | None,
                     waiter=None):
-        """Eigenes Modell laden (alles geprüft). waiter(fehlertext | None): meldet das Ende (Rechenstation)."""
+        """Eigenes Modell laden (alles geprüft); waiter(fehlertext | None) meldet einer Rechenstation das Ende."""
         self.cfg["last_model"] = str(model)
         self.save_config()
-        self.load_cancel.set()  # ein noch laufendes Laden (z. B. Doppelklick) still abbrechen
+        self.load_cancel.set()  # ein noch laufendes Laden
         cancel = self.load_cancel = self._loading = threading.Event()
         ngl, extra = self.ngl_var.get().strip(), self.extra_var.get()
+        self._warm_up()
         self._set_load_buttons(tk.DISABLED)
         self._set_status(tr('Lade {0} …', model_name(model)))
 
-        pending = self._kv_pending()  # Rechenstand des offenen Chats sichern, bevor das alte Modell geht
+        pending = self._kv_pending()  # bevor das alte Modell geht
 
         def work():
             self._kv_save(pending)
-            self.images.stop_server()  # Grafikspeicher des Bildmodells frei, bevor llama-server ihn verteilt
+            self.images.stop_server()  # erst Grafikspeicher frei machen, dann verteilt ihn llama-server
             self.server.start(server, model, ctx, ngl, extra, cancel, mmproj=mmproj, image_tokens=image_tokens)
 
         started = time.monotonic()
         self.background(work, lambda _, err: self._loaded(model, cancel, err, started, waiter))
 
     def _load_remote(self, model: station_net.RemoteModel):
-        """Modell einer gekoppelten Rechenstation nutzen: dort laden, hier nur das Relay."""
+        """Modell einer Rechenstation: dort laden, hier nur das Relay."""
         self.cfg["last_model"] = str(model)
         self.save_config()
         self.load_cancel.set()
         cancel = self.load_cancel = self._loading = threading.Event()
+        self._warm_up()
         self._set_load_buttons(tk.DISABLED)
         self._set_status(tr('Lade {0} …', model_name(model)))
         pending = self._kv_pending()
@@ -413,8 +420,8 @@ class ModelleMixin:
         self.background(work, lambda _, err: self._loaded(model, cancel, err, started))
 
     def load_for_station(self, path: Path, finished):
-        """Rechenstation: ein Gerät möchte dieses Modell (Tk-Thread). Am PC wird nichts gefragt – Einwände gehen als
-        Meldung ans Gerät; finished(fehlertext | None) meldet das Ende."""
+        """Ein gekoppeltes Gerät möchte dieses Modell (Tk-Thread). Hier wird nichts gefragt: Einwände gehen über
+        finished(fehlertext | None) ans Gerät."""
         server, ctx, image_tokens = self._selected_server(), None, None
         try:
             ctx = int(self.ctx_var.get())
@@ -431,7 +438,7 @@ class ModelleMixin:
             problem = tr('Hier antwortet gerade eine KI – bitte gleich noch einmal versuchen.')
         elif self._loading is not None and not self._loading.is_set():
             problem = tr('Hier wird gerade ein Modell geladen – bitte gleich noch einmal versuchen.')
-        elif not self.images.release():
+        elif self.images.busy:
             problem = tr('Hier entsteht gerade ein Bild – bitte warten, bis es fertig ist.')
         else:
             problem = None
@@ -455,21 +462,23 @@ class ModelleMixin:
             self._set_status(tr('Rechenstation nicht verfügbar') if remote else
                              tr('Laden fehlgeschlagen – Details unter Einstellungen → Erweitert (Server-Log)'))
             self.notify_done(tr('Modell konnte nicht geladen werden'), model_name(model), started)
-            if waiter:  # Rechenstation: die Meldung geht ans Gerät – am PC sitzt evtl. niemand
+            if waiter:  # am PC sitzt evtl. niemand
                 waiter(err)
             else:
                 dialogs.showerror("Monhip", err)
             return
         self.notify_done(tr('Modell geladen'), model_name(model), started)
         self._set_status(tr('Geladen: {0}', model_name(model)) + (tr('  ·  versteht Bilder') if self.server.vision else "")
-                         + (tr('  ·  Kontext {0:,}', self.server.n_ctx).replace(",", ".") if self.server.n_ctx else ""),
+                         + (tr('  ·  Kontext {0}', count(self.server.n_ctx)) if self.server.n_ctx else ""),
                          ok=True)
         if self.view.is_placeholder:
             self._show_placeholder()
         self.room.model_changed()
         self.images.model_changed()
         self._estimate_context()
-        self._kv_enter()
+        self._start_tokens, self._start_saved = 0, False
+        self._kv_enter(loaded=True)
+        self.read_ahead()
         if waiter:
             waiter(None)
 
@@ -477,7 +486,7 @@ class ModelleMixin:
         self.load_cancel.set()
         self._loading = None
         self.stop_event.set()
-        if self.expert_job:  # ohne Modell geht die Auswertung nicht weiter
+        if self.expert_job:
             self.expert_job.stop_event.set()
         pending = None if self.busy else self._kv_pending()
         self.server.model = None
@@ -490,49 +499,67 @@ class ModelleMixin:
         self.images.model_changed()
         self._estimate_context()
 
-    # ---------------------------------------------------------------- Rechenstand langer Chats (rechenstand.py)
+    # ---------------------------------------------------------------- Rechenstand langer Chats
 
     def _kv_toggled(self):
         self.server.slot_dir = rechenstand.DIR if self.kv_var.get() else None
 
     def _kv_pending(self) -> tuple[str, int] | None:
-        """(Chat, Tokens), dessen Stand auf dem festen Platz liegt und beim Verlassen gespeichert wird – nur im
+        """(Chat, Tokens), dessen Stand auf dem festen Platz liegt und jetzt gespeichert werden soll. Nur im
         Tk-Thread."""
+        self._ahead_stop.set()  # sonst wartet das Speichern, bis alles eingelesen ist
         chat_id, self._kv_chat = self._kv_chat, None
         used = self._ctx[0] or 0
-        if not (chat_id and self.kv_var.get() and used >= rechenstand.MIN_TOKENS):
+        if not (chat_id and self.kv_var.get() and used - self._start_tokens >= rechenstand.MIN_TOKENS):
             return None
         return chat_id, used
 
-    def _kv_save(self, pending: tuple[str, int] | None):
-        """Rechenstand speichern (blockiert – im Hintergrund oder beim Beenden)."""
+    def _kv_save(self, pending: tuple[str, int] | None, stop: threading.Event | None = None):
+        """Rechenstand speichern, außer stop ist gesetzt; blockiert."""
         if pending and self.server.is_running():
             with self._kv_lock:
-                n = rechenstand.save(self.server, *pending)
+                n = 0 if stop and stop.is_set() else rechenstand.save(self.server, *pending)
             if n:
-                self.events.put(("log", tr('Rechenstand des Chats gespeichert ({0} Tokens).\n', n)))
+                self.events.put(("log", tr('Rechenstand gespeichert ({0} Tokens).\n', n)))
+
+    def _kv_save_start(self, tokens: int, seconds: float, stop: threading.Event):
+        """Den Anfang aller Chats speichern, wenn er lange zum Einlesen brauchte oder der gespeicherte veraltet ist."""
+        self._start_tokens = tokens
+        if seconds > (1 if self._start_saved else rechenstand.START_SECONDS):
+            self._start_saved = True
+            self._kv_save((rechenstand.start_id(self.server), tokens), stop)
 
     def _kv_leave(self):
-        """Chat wird verlassen (anderer oder neuer Chat): seinen Rechenstand im Hintergrund speichern."""
+        """Der Chat wird verlassen: seinen Rechenstand im Hintergrund speichern."""
         pending = None if self.busy else self._kv_pending()
         if pending:
-            threading.Thread(target=self._kv_save, args=(pending,), daemon=True).start()
+            self._kv_saving = threading.Thread(target=self._kv_save, args=(pending,), daemon=True)
+            self._kv_saving.start()
 
-    def _kv_enter(self):
-        """Chat geöffnet bzw. Modell geladen: Rechenstand im Hintergrund wiederherstellen (das nächste Senden
-        wartet)."""
-        chat_id = (self.chat_data or {}).get("id")
-        server = self.server
-        if not (chat_id and self.kv_var.get() and server.is_running() and server.model) or self._kv_chat == chat_id:
+    def _kv_enter(self, loaded: bool = False):
+        """Chat geöffnet oder Modell geladen: Rechenstand im Hintergrund wiederherstellen – nach dem Laden sonst
+        wenigstens den Anfang aller Chats."""
+        chat_id, server = (self.chat_data or {}).get("id"), self.server
+        if (not (self.kv_var.get() and server.is_running() and server.model and (chat_id or loaded))
+                or (chat_id and self._kv_chat == chat_id)):
             return
 
+        saving = self._kv_saving
+
         def work():
+            if saving:  # erst den Stand des verlassenen Chats sichern
+                saving.join()
             with self._kv_lock:
                 n = rechenstand.restore(server, chat_id)
+                start = rechenstand.restore(server, rechenstand.start_id(server)) if loaded and not n else 0
             if n:
                 self.ui(self._kv_restored, chat_id, n)
+            elif start:
+                self._start_saved = True
+                self.events.put(("log", tr('Anfang aller Chats wiederhergestellt ({0} Tokens).\n', start)))
 
-        threading.Thread(target=work, daemon=True).start()
+        self._kv_restoring = threading.Thread(target=work, daemon=True)
+        self._kv_restoring.start()
 
     def _kv_restored(self, chat_id: str, n: int):
         if (self.chat_data or {}).get("id") == chat_id:
@@ -542,7 +569,7 @@ class ModelleMixin:
     # ---------------------------------------------------------------- Kontextgröße
 
     def _ctx_value(self) -> int:
-        """Kontext in Tokens: der des geladenen Modells, sonst die Einstellung."""
+        """Kontext in Tokens: der des geladenen Modells, sonst der eingestellte."""
         if self.server.n_ctx:
             return self.server.n_ctx
         try:
@@ -559,12 +586,15 @@ class ModelleMixin:
         win = self.dl_win = dialogs.window(tr('Modell herunterladen'), self.settings_win)
         body = ttk.Frame(win, padding=10)
         body.pack(fill=tk.BOTH, expand=True)
-        # empfohlene Modelle (backend.CATALOG) oder ein eigener Direktlink
         about = {
             "qwen4-35b-a3b": tr(
                 'Mixture-of-Experts mit Bildverständnis: Je Schritt sind nur 3 Mrd. Parameter aktiv, deshalb schnell – auch '
                 'wenn ein Teil im Arbeitsspeicher liegt. Q8_0 ist nahezu verlustfrei, in zwei Teilen. Braucht ca. {0} GB '
                 'Arbeits- und Grafikspeicher zusammen.', CATALOG["qwen4-35b-a3b"]["need_gb"]),
+            "qwen4-35b-a3b-q4": tr(
+                'Dasselbe Modell stärker verkleinert (Q4_K_M): etwas ungenauer, dafür schneller und für PCs mit weniger '
+                'Speicher. Zwei Teile, mit Bildverständnis. Braucht ca. {0} GB Arbeits- und Grafikspeicher zusammen.',
+                CATALOG["qwen4-35b-a3b-q4"]["need_gb"]),
             "qwen4-35b-a3b-uncensored": tr(
                 'Dasselbe Modell ohne die üblichen Ablehnungen (von AtomicChat, Apache 2.0): Es beantwortet auch Fragen, '
                 'die das Original verweigert. Q8_0 in zwei Teilen, mit Bildverständnis. Braucht ca. {0} GB Arbeits- und '
@@ -573,7 +603,10 @@ class ModelleMixin:
         choices = {f"{e['name']}  ({e['gb']:.0f} GB)": key for key, e in CATALOG.items()}
         own = tr('Eigener Direktlink …')
         ttk.Label(body, text=tr('Empfohlenes Modell oder eigener Link:')).pack(anchor="w", pady=(0, 2))
-        choice_var = tk.StringVar(value=next(iter(choices)))
+        ram = plattform.memory()[0]
+        this_pc = "\n" + tr('Dieser PC hat {0} GB Arbeitsspeicher.', round(ram / 2 ** 30)) if ram else ""
+        best = suggested(ram)
+        choice_var = tk.StringVar(value=next(label for label, key in choices.items() if key == best))
         combo = ttk.Combobox(body, textvariable=choice_var, values=[*choices, own], state="readonly")
         combo.pack(fill=tk.X)
         info = ttk.Label(body, style="Muted.TLabel", justify=tk.LEFT, wraplength=round(600 * self.ui_scale))
@@ -591,8 +624,8 @@ class ModelleMixin:
 
         def chosen(_e=None):
             key = choices.get(choice_var.get())
-            if key:  # das Linkfeld nur beim eigenen Link
-                info.configure(text=about[key])
+            if key:
+                info.configure(text=about[key] + this_pc)
                 entry.pack_forget()
                 target_label.configure(text=tr('Ziel: {0}', konfig.MODEL_DIR / CATALOG[key]["folder"]))
             else:
@@ -627,14 +660,13 @@ class ModelleMixin:
                         focus=combo)
 
     def _link_files(self, url: str) -> list[tuple[str, Path]] | None:
-        """Direktlink → [(URL, Zieldatei)], bei aufgeteilten Modellen alle Teile."""
         files = link_files(url, konfig.MODEL_DIR)
         if not files:
             dialogs.showerror("Download", tr('Der Link muss auf eine .gguf-Datei zeigen.'), parent=self.dl_win)
         return files
 
     def _download(self, files: list[tuple[str, Path]], cancel: threading.Event) -> bool:
-        """Lädt die fehlenden Dateien (downloads.fetch_files); danach ist die erste (das Modell) ausgewählt."""
+        """Fehlende Dateien laden; danach ist die erste (das Modell) ausgewählt."""
         main, started = files[0][1], time.monotonic()
         self._downloads["modell"] = cancel
         self.background(lambda: downloads.fetch_files(files, lambda d, n: self.ui(self._dl_update, d, n), cancel),
@@ -645,14 +677,14 @@ class ModelleMixin:
         if self.dl_win and self.dl_win.winfo_exists():
             if total:
                 self.dl_bar["value"] = done * 100 / total
-            self.dl_label.configure(text=f"{done / 1024 ** 3:.2f} / {total / 1024 ** 3:.2f} GB")
+            self.dl_label.configure(text=f"{number(done / 2 ** 30, 2)} / {number(total / 2 ** 30, 2)} GB")
 
     def _dl_finished(self, cancel: threading.Event, err: str | None, main: Path, started: float | None = None):
         if self._downloads.get("modell") is cancel:
             del self._downloads["modell"]
         open_win = self.dl_win and self.dl_win.winfo_exists()
         if err:
-            if open_win:  # sonst hat der Nutzer selbst abgebrochen
+            if open_win:  # sonst selbst abgebrochen
                 self.notify_done(tr('Download fehlgeschlagen'), model_name(main), started)
                 dialogs.showerror("Download", tr('Fehlgeschlagen: {0}', err), parent=self.dl_win)
             return

@@ -68,6 +68,15 @@ class LanguageTests(unittest.TestCase):
                 self.assertEqual(i18n.initialize(self.config), saved)
                 self.assertEqual(self.config.read_text(encoding="utf-8"), content)
 
+    def test_untouched_system_prompt_follows_the_interface(self):
+        import konfig
+        german, english = konfig.SYSTEM_PROMPTS["de"], konfig.SYSTEM_PROMPTS["en"]
+        for language, stored, expected in (("en", german, english), ("de", english, german), ("de", german, german),
+                                           ("en", "Mein eigener Prompt", "Mein eigener Prompt")):
+            self.config.write_text(json.dumps({"ui_language": language, "system_prompt": stored}), encoding="utf-8")
+            with self.subTest(language=language), mock.patch.object(konfig, "CONFIG_FILE", self.config):
+                self.assertEqual(konfig.load_config()["system_prompt"], expected)
+
     def test_old_invalid_and_corrupt_configuration(self):
         for content in ('{}', '{"ui_language": "fr"}', '{"ui_language": []}', '[]', 'invalid JSON'):
             self.config.write_text(content, encoding="utf-8")
@@ -84,7 +93,7 @@ class LanguageTests(unittest.TestCase):
 
     def test_formatting_keeps_user_values_and_numeric_specifiers(self):
         i18n._language = "en"
-        self.assertEqual(i18n.tr("  ·  Kontext {0:,}", 32768), "  ·  Context 32,768")
+        self.assertEqual(i18n.tr("  ·  Kontext {0}", i18n.count(32768)), "  ·  Context 32,768")
         self.assertEqual(i18n.tr("Experte für „{0}“", "Meine Dateien {de}"), "Expert on “Meine Dateien {de}”")
 
     def test_every_translation_preserves_format_fields(self):

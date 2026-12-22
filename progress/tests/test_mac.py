@@ -48,8 +48,8 @@ class Downloads(unittest.TestCase):
         import llamacpp
         profiler = "Graphics/Displays:\n\n    Apple M2 Pro:\n\n      Chipset Model: Apple M2 Pro\n      Type: GPU\n"
         with mock.patch.object(llamacpp.plattform, "MAC", True), \
-                mock.patch.object(llamacpp, "_run", side_effect=lambda args: profiler if args[0] == "system_profiler"
-                                  else ""):
+                mock.patch.object(llamacpp.plattform, "output", side_effect=lambda args, *_: profiler
+                                  if args[0] == "system_profiler" else ""):
             self.assertEqual(llamacpp.detect_gpu(), ("apple", "Apple M2 Pro", None))
 
     def test_stable_diffusion_cpp(self):
@@ -66,6 +66,7 @@ class Downloads(unittest.TestCase):
             self.assertEqual(sdcpp._pick(release, "amd", None, linux=True, mac=False)[1][0]["name"], names[2])
 
     def test_audiobook_engine_and_ffmpeg(self):
+        import ffmpeg
         import hoerbuch
         names = ["audio-v0.9.8-bin-macos-arm64-metal.tar.gz", "audio-v0.9.8-bin-macos-x64-cpu.tar.gz",
                  "audio-v0.9.8-bin-ubuntu-x64-vulkan.tar.gz", "audio-v0.9.8-bin-ubuntu-x64-cpu.tar.gz"]
@@ -77,7 +78,7 @@ class Downloads(unittest.TestCase):
             with mock.patch.object(hoerbuch.platform, "machine", return_value="x86_64"):
                 self.assertEqual(hoerbuch._pick(assets, "intel", None), ("cpu", assets[names[1]]))
             with self.assertRaisesRegex(RuntimeError, "brew install ffmpeg"):
-                hoerbuch.ffmpeg_download()
+                ffmpeg.offer()
         self.assertEqual(hoerbuch.backend_of(Path("server/audiocpp-b908-metal/audiocpp_cli")), "metal")
         self.assertEqual(hoerbuch.backend_of(Path("server/audiocpp-b905-cuda13.3/audiocpp_cli")), "cuda")
         with mock.patch.object(hoerbuch.plattform, "MAC", False), mock.patch.object(hoerbuch.plattform, "WINDOWS",
@@ -203,8 +204,7 @@ class Desktop(unittest.TestCase):
                                                                                          return_value=None), \
                 mock.patch.object(images.plattform, "which", side_effect=lambda n: f"/usr/sbin/{n}"), \
                 mock.patch.object(images.subprocess, "run", side_effect=run) as called:
-            path, w, h = images._screenshot_linux(Path(d) / "shot.png")
-        self.assertEqual((w, h), (1440, 900))
+            self.assertEqual(images._desktop_shot(Path(d) / "shot.png"), (1440, 900))
         self.assertEqual(called.call_args.args[0][:2], ["/usr/sbin/screencapture", "-x"])
 
     def test_recorder_uses_ffmpeg_on_a_mac(self):
@@ -250,8 +250,8 @@ class Desktop(unittest.TestCase):
                                                        "state": "Reachable"}])
         self.assertEqual(netzwerk.parse_route_get("   route to: default\n    gateway: 192.168.1.1\n"), "192.168.1.1")
         with mock.patch.object(netzwerk.plattform, "MAC", True), \
-                mock.patch.object(netzwerk.subprocess, "run", side_effect=lambda args, **kw: subprocess.CompletedProcess(
-                    args, 0, {"lsof": lsof, "netstat": netstat, "arp": arp}.get(args[0], "gateway: 10.0.0.1"), "")):
+                mock.patch.object(netzwerk.plattform, "output", side_effect=lambda args, *_:
+                                  {"lsof": lsof, "netstat": netstat, "arp": arp}.get(args[0], "gateway: 10.0.0.1")):
             view = netzwerk.local_view()
         self.assertEqual((len(view["c"]), view["gw"], view["n"][0]["ip"]), (2, "10.0.0.1", "192.168.1.1"))
 

@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import backend
-import bilder
+import medien
 import galerie
 import sdcpp
 
@@ -90,6 +90,26 @@ class PickAndInstalled(unittest.TestCase):
                     mock.patch.object(sdcpp.plattform, "which", return_value=None):
                 self.assertEqual(sdcpp.find_server(), root / "sd-b1068-rocm" / sdcpp.SERVER_EXE)
                 self.assertEqual(sdcpp.find_server("vulkan"), root / "sd-b1068-vulkan" / sdcpp.SERVER_EXE)
+
+    def test_dedicated_card_wins_against_the_graphics_in_the_processor(self):
+        """Ryzen mit eingebauter Grafik: Windows nennt mal die eine, mal die andere zuerst."""
+        for builtin in ("AMD Radeon(TM) Graphics", "AMD Radeon 780M Graphics", "AMD Radeon RX Vega 11 Graphics"):
+            for card in ("AMD Radeon RX 9070 XT", "AMD Radeon Pro W7900", "Radeon RX Vega"):
+                for names in ([builtin, card], [card, builtin]):
+                    with self.subTest(names=names), \
+                            mock.patch.object(sdcpp.llamacpp.plattform, "MAC", False), \
+                            mock.patch.object(sdcpp.llamacpp.plattform, "WINDOWS", True), \
+                            mock.patch.object(sdcpp.llamacpp.plattform, "output", side_effect=lambda args, *_, n=names:
+                                              "\r\n".join(n) if args[0] == "powershell" else ""):
+                        self.assertEqual(sdcpp.llamacpp.detect_gpu(), ("amd", card, None))
+        lspci = ("00:02.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon "
+                 "Graphics] (rev c1)\n03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] "
+                 "Navi 48 [Radeon RX 9070/9070 XT/9070 GRE] (rev c0)\n")
+        with mock.patch.object(sdcpp.llamacpp.plattform, "MAC", False), \
+                mock.patch.object(sdcpp.llamacpp.plattform, "WINDOWS", False), \
+                mock.patch.object(sdcpp.llamacpp.plattform, "output", side_effect=lambda args, *_:
+                                  lspci if args[0] == "lspci" else ""):
+            self.assertIn("RX 9070", sdcpp.llamacpp.detect_gpu()[1])
 
     def test_linux_choices(self):
         self.assertEqual(self.names("nvidia", (13, 0), True),
@@ -250,7 +270,7 @@ class Catalog(unittest.TestCase):
 
 
 class Compatibility(unittest.TestCase):
-    """Der bestätigte Vergleichspfad muss beim echten Prozessstart ankommen, ohne globale Variablen zu ändern."""
+    """Der Kompatibilitätsmodus muss beim echten Prozessstart ankommen, ohne globale Variablen zu ändern."""
 
     def launch(self, key="qwen-image-2.1-turbo", mode="auto", folder="sd-b1068-vulkan",
                gpu=("amd", "AMD Radeon RX 9070 XT", None), windows=True, finder=None):
@@ -264,7 +284,6 @@ class Compatibility(unittest.TestCase):
                 mock.patch.object(sdcpp, "model_ready", return_value=True), \
                 mock.patch.object(sdcpp, "_free_port", return_value=54416), \
                 mock.patch.object(sdcpp, "_request", return_value={"state": "ready"}), \
-                mock.patch.object(backend, "_end_with_app", return_value=True), \
                 mock.patch.object(sdcpp.plattform, "WINDOWS", windows), \
                 mock.patch.object(sdcpp.rocm_runtime, "missing", return_value=[]), \
                 mock.patch.object(sdcpp.rocm_runtime, "probe", return_value=None), \
@@ -283,8 +302,8 @@ class Compatibility(unittest.TestCase):
             self.assertEqual(args[args.index(flag) + 1], value)
         self.assertEqual([float(v) for v in args[args.index("--sigmas") + 1].split(",")],
                          [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0])
-        self.assertEqual({name: env[name] for name in sdcpp.QWEN_VULKAN_COMPAT_ENV},
-                         {name: "1" for name in sdcpp.QWEN_VULKAN_COMPAT_ENV})
+        self.assertEqual({name: env[name] for name in sdcpp.VULKAN_COMPAT_ENV},
+                         {name: "1" for name in sdcpp.VULKAN_COMPAT_ENV})
         self.assertTrue(dict(os.environ) == inherited, "Parent environment changed")
         # Eine Einstellungsänderung darf nicht still mit dem bereits geladenen Modus weiterrechnen.
         setting["mode"] = "normal"
@@ -292,27 +311,53 @@ class Compatibility(unittest.TestCase):
         server.stop()
         self.assertFalse(server.compatibility_active)
 
+    def test_automatic_protects_every_amd_card_with_vulkan(self):
+        # RX-9000-Reihe unter Windows: Farbrauschen mit Qwen-Image – unabhängig von der Engine-Fassung
+        for case in ({"folder": "sd-b1281-vulkan"}, {"gpu": ("amd", "AMD Radeon RX 9060 XT", None)}):
+            with self.subTest(case=case):
+                self.assertTrue(self.launch(**case)[0].compatibility_active)
+        # sonst reichen Kacheln beim letzten Schritt: andere Karten, Linux, FLUX.2
+        for case in ({"gpu": ("amd", "AMD Radeon RX 7900 XTX", None)}, {"gpu": ("amd", "AMD Radeon(TM) Graphics", None)},
+                     {"windows": False}, {"key": "flux2-klein-4b-q8"},
+                     {"key": "flux2-klein-4b-q4", "folder": "sd-b1281-vulkan"}):
+            with self.subTest(case=case):
+                server, _, args, env = self.launch(**case)
+                self.assertFalse(server.compatibility_active)
+                self.assertIn("--vae-tiling", args)
+                self.assertNotIn("--backend", args)
+                self.assertEqual([env.get(name) for name in sdcpp.VULKAN_COMPAT_ENV],
+                                 [os.environ.get(name) for name in sdcpp.VULKAN_COMPAT_ENV])
+
+    def test_compatible_can_be_chosen_for_flux(self):
+        server, setting, args, env = self.launch(key="flux2-klein-4b-q8", mode="compatible", folder="sd-b1281-vulkan")
+        self.assertTrue(server.compatibility_active)
+        self.assertEqual(args[args.index("--backend") + 1], "vae=cpu")
+        self.assertEqual({env[name] for name in sdcpp.VULKAN_COMPAT_ENV}, {"1"})
+        self.assertNotIn("--flash-attn", args)  # ohne bräuchte FLUX.2 beim Bearbeiten mehrere GB mehr
+        self.assertNotIn("--model-args", args)
+        setting["mode"] = "normal"
+        self.assertFalse(server.ready_for("flux2-klein-4b-q8"))
+
     def test_normal_mode_and_other_configurations_keep_their_fast_path(self):
         cases = [
             {"mode": "normal"},
-            {"key": "flux2-klein-4b-q8", "mode": "compatible"},
+            {"mode": "normal", "key": "flux2-klein-4b-q8"},
             {"folder": "sd-b1068-cuda12"},
             {"folder": "sd-b1068-rocm"},
-            {"folder": "sd-b1069-vulkan"},
-            {"windows": False},
             {"gpu": ("nvidia", "NVIDIA RTX", (13, 0))},
-            {"gpu": ("amd", "AMD Radeon RX 7900 XTX", None)},
             {"gpu": ("intel", "Intel Arc", None)},
+            {"key": sdcpp.DEFAULT_VIDEO_MODEL},                        # der Decoder eines Videos: viel zu langsam
+            {"key": sdcpp.DEFAULT_VIDEO_MODEL, "mode": "compatible"},
         ]
         with mock.patch.dict(os.environ, {"GGML_VK_DISABLE_FUSION": "inherited"}):
             for case in cases:
                 with self.subTest(case=case):
                     server, _, args, env = self.launch(**case)
                     self.assertFalse(server.compatibility_active)
-                    self.assertNotIn("--backend", args)
-                    self.assertNotIn("--flash-attn", args)
+                    for flag in ("--backend", "--flash-attn", "--vae-tiling"):
+                        self.assertNotIn(flag, args)
                     self.assertEqual(env["GGML_VK_DISABLE_FUSION"], "inherited")
-                    for name in sdcpp.QWEN_VULKAN_COMPAT_ENV:
+                    for name in sdcpp.VULKAN_COMPAT_ENV:
                         self.assertEqual(env.get(name), os.environ.get(name))
 
     def test_explicit_compatibility_works_on_other_builds(self):
@@ -327,9 +372,9 @@ class Compatibility(unittest.TestCase):
                                                    gpu=("nvidia", "NVIDIA GeForce RTX 4090", (13, 0)))
                 self.assertTrue(server.ready_for(key))
                 self.assertFalse(server.compatibility_active)
-                for flag in ("--backend", "--flash-attn", "--conv-direct", "--model-args"):
+                for flag in ("--backend", "--flash-attn", "--conv-direct", "--model-args", "--vae-tiling"):
                     self.assertNotIn(flag, args)
-                for name in sdcpp.QWEN_VULKAN_COMPAT_ENV:
+                for name in sdcpp.VULKAN_COMPAT_ENV:
                     self.assertEqual(env.get(name), os.environ.get(name))
 
     def test_native_engine_and_verified_vulkan_fallback_can_both_be_used(self):
@@ -541,8 +586,8 @@ class VideoCatalog(unittest.TestCase):
             (servers / "sd-b1060-cuda12").mkdir(parents=True)
             (servers / "sd-b1060-cuda12" / sdcpp.SERVER_EXE).write_bytes(b"")
             with mock.patch.object(sdcpp, "MODEL_DIR", models), mock.patch.object(sdcpp, "SERVER_DIR", servers), \
-                    mock.patch.object(sdcpp.hoerbuch, "find_ffmpeg", return_value=None), \
-                    mock.patch.object(sdcpp.hoerbuch, "ffmpeg_download", return_value=(archive, servers / "ff")), \
+                    mock.patch.object(sdcpp.ffmpeg, "find", return_value=None), \
+                    mock.patch.object(sdcpp.ffmpeg, "offer", return_value=(archive, servers / "ff")), \
                     mock.patch.object(sdcpp.downloads, "head_size", return_value=700):
                 p = sdcpp.plan(key, update=False)
                 self.assertEqual(p["ffmpeg"], archive)
@@ -553,11 +598,11 @@ class VideoCatalog(unittest.TestCase):
                     dest.write_bytes(b"x")
                 self.assertTrue(sdcpp.model_ready(key))
                 self.assertFalse(sdcpp.ready(key))  # ohne ffmpeg nicht bereit
-                with mock.patch.object(sdcpp.hoerbuch, "find_ffmpeg", return_value=Path("ffmpeg")):
+                with mock.patch.object(sdcpp.ffmpeg, "find", return_value=Path("ffmpeg")):
                     self.assertTrue(sdcpp.ready(key))
                     self.assertIsNone(sdcpp.plan(key, update=False)["ffmpeg"])
                 # install: erst ffmpeg, dann (hier nichts mehr) die Modelldateien
-                with mock.patch.object(sdcpp.hoerbuch, "install_ffmpeg", return_value=50) as inst:
+                with mock.patch.object(sdcpp.ffmpeg, "install", return_value=50) as inst:
                     sdcpp.install({**p, "weights": []}, lambda *_a: None, threading.Event())
                 inst.assert_called_once()
                 self.assertEqual(inst.call_args.args[:2], (archive, servers / "ff"))
@@ -571,7 +616,6 @@ class VideoCatalog(unittest.TestCase):
                 mock.patch.object(sdcpp, "model_ready", return_value=True), \
                 mock.patch.object(sdcpp, "_free_port", return_value=54417), \
                 mock.patch.object(sdcpp, "_request", return_value={"state": "ready"}), \
-                mock.patch.object(backend, "_end_with_app", return_value=True), \
                 mock.patch.object(sdcpp.plattform, "popen", return_value=proc) as popen:
             server.start("wan2.2-ti2v-5b", threading.Event())
         args = popen.call_args.args[0]
@@ -609,10 +653,10 @@ class Videos(unittest.TestCase):
         self.assertAlmostEqual(w / h, 1280 / 704, delta=0.02)
 
     def test_length_text(self):
-        with mock.patch.object(bilder, "get_language", return_value="de"):
-            self.assertEqual([bilder.length_text(x) for x in (2.08, 1.0, 5, None)], ["2,1", "1", "5", "?"])
-        with mock.patch.object(bilder, "get_language", return_value="en"):
-            self.assertEqual(bilder.length_text(2.1), "2.1")
+        with mock.patch("i18n._language", "de"):
+            self.assertEqual([medien.length_text(x) for x in (2.08, 1.0, 5, None)], ["2,1", "1", "5", "?"])
+        with mock.patch("i18n._language", "en"):
+            self.assertEqual(medien.length_text(2.1), "2.1")
 
     def test_join_copies_and_falls_back_to_encoding(self):
         import videos
@@ -629,8 +673,7 @@ class Videos(unittest.TestCase):
                 target.write_bytes(b"video")
                 return b""
 
-            with mock.patch.object(videos, "_ffmpeg", return_value=Path("ffmpeg")), \
-                    mock.patch.object(videos, "_run", side_effect=run):
+            with mock.patch.object(videos.ffmpeg, "run", side_effect=run):
                 fail_copy = False
                 videos.join(parts, target)
                 self.assertEqual(len(calls), 1)
@@ -645,8 +688,7 @@ class Videos(unittest.TestCase):
                 videos.join(parts, target)
                 self.assertEqual(len(calls), 2)
                 self.assertIn("libvpx", calls[1][0])
-            with mock.patch.object(videos, "_ffmpeg", return_value=Path("ffmpeg")), \
-                    mock.patch.object(videos, "_run", return_value=b""):
+            with mock.patch.object(videos.ffmpeg, "run", return_value=b""):
                 target.unlink()
                 with self.assertRaises(RuntimeError):  # ffmpeg ohne Ergebnis
                     videos.join(parts, target)
@@ -733,8 +775,8 @@ class Improve(unittest.TestCase):
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 Llama.req = req
-                body = json.dumps({"choices": [{"message": {
-                    "content": "<think>hm</think>„A cozy cabin in a snowy forest at dusk.“"}}]}).encode()
+                chunk = {"choices": [{"delta": {"content": "<think>hm</think>„A cozy cabin in a snowy forest at dusk.“"}}]}
+                body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -743,7 +785,7 @@ class Improve(unittest.TestCase):
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Llama)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
-            out = bilder.improve_prompt(f"http://127.0.0.1:{httpd.server_address[1]}", "  Hütte im Schnee ")
+            out = medien.improve_prompt(f"http://127.0.0.1:{httpd.server_address[1]}", "  Hütte im Schnee ")
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -753,16 +795,16 @@ class Improve(unittest.TestCase):
 
     def test_short(self):
         font = mock.Mock(measure=lambda s: len(s) * 10)
-        self.assertEqual(bilder.short("kurz", font, 100), "kurz")
-        self.assertEqual(bilder.short("ein  sehr\nlanger Text", font, 80), "ein seh…")
+        self.assertEqual(medien.short("kurz", font, 100), "kurz")
+        self.assertEqual(medien.short("ein  sehr\nlanger Text", font, 80), "ein seh…")
 
     def test_first_image_of_dropped_files(self):
         with tempfile.TemporaryDirectory() as d:
             text, photo = Path(d) / "notiz.txt", Path(d) / "Foto.JPG"
             text.write_text("x")
             photo.write_bytes(b"\xff\xd8")
-            self.assertEqual(bilder.first_image([str(text), str(Path(d) / "fehlt.png"), str(photo)]), photo)
-            self.assertIsNone(bilder.first_image([str(text)]))
+            self.assertEqual(medien.first_image([str(text), str(Path(d) / "fehlt.png"), str(photo)]), photo)
+            self.assertIsNone(medien.first_image([str(text)]))
 
 
 if __name__ == "__main__":

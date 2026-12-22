@@ -1,24 +1,16 @@
 """Tests für app/ordnen.py (mit checkpoints.py) und app/speicher.py:
 python -m unittest discover -s progress/tests -p test_ordnen_speicher.py"""
-import importlib.util
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-APP = Path(__file__).resolve().parents[2] / "app"
-sys.path.insert(0, str(APP))  # ordnen/speicher importieren nur die Standardbibliothek
-
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, APP / f"{name}.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-ordnen, speicher, checkpoints = load("ordnen"), load("speicher"), load("checkpoints")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+import checkpoints  # noqa: E402
+import ordnen  # noqa: E402
+import speicher  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 class Downloads(unittest.TestCase):
@@ -49,7 +41,7 @@ class Ordnen(Downloads):
         bad = [{"von": "IMG_1.jpg", "nach": "Bilder/"}, {"von": "gibtsnicht.png", "nach": "Bilder/"},
                {"von": "notiz.txt", "nach": "Rechnung.pdf"}, {"von": "IMG_2.JPG", "nach": "/etc/x.jpg"},
                {"von": "Alt", "nach": "Alt/Unter/"}, {"von": "IMG_1.jpg", "nach": "Fotos/"}, {"nach": "x"}]
-        with self.assertRaises(ordnen.OrdnenError) as cm:
+        with self.assertRaises(ToolError) as cm:
             ordnen.plan(dl, bad, resolve, [tmp])
         msg = str(cm.exception)
         for hint in ("gibtsnicht.png: gibt es nicht", "Rechnung.pdf: gibt es schon", "Kein Zugriff", "in sich selbst",
@@ -58,10 +50,10 @@ class Ordnen(Downloads):
         assert (dl / "IMG_1.jpg").exists(), "bei Fehlern wird nichts verschoben"
         for moves, roots, hint in (([{"von": "Alt", "nach": "X/"}, {"von": "Alt/a.txt", "nach": "Y/"}], [tmp], "nur eins von beiden"),
                                    ([{"von": "IMG_1.jpg", "nach": "A/"}, {"von": "IMG_1.jpg", "nach": "B/"}], None, "mehrfach")):
-            with self.subTest(hint=hint), self.assertRaises(ordnen.OrdnenError) as cm:
+            with self.subTest(hint=hint), self.assertRaises(ToolError) as cm:
                 ordnen.plan(dl, moves, resolve, *([roots] if roots else []))
             assert hint in str(cm.exception)
-        with self.assertRaises(ordnen.OrdnenError) as cm:
+        with self.assertRaises(ToolError) as cm:
             ordnen.plan(tmp, [{"von": "Downloads", "nach": "D2"}], resolve, [dl])
         assert "freigegebener Ordner" in str(cm.exception)
 

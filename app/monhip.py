@@ -1,7 +1,5 @@
 """Monhip: lokale GGUF-Modelle laden, chatten und als Agent arbeiten lassen (Aufbau: siehe CLAUDE.md)."""
 
-from i18n import error_text, initialize, tr
-
 import queue
 import secrets
 import threading
@@ -13,13 +11,15 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 from tkinter import font as tkfont
 
-import plattform  # noqa: E402 – vor initialize: dort steht, wo config.json liegt
+import plattform
+from i18n import error_text, initialize, tr
 
+# vor den übrigen Modulen: sie übersetzen schon beim Import
 plattform.DATA_DIR.mkdir(parents=True, exist_ok=True)
 initialize(plattform.DATA_DIR / "config.json")
 
-import bilder
 import browserpanel
+import chatlayout
 import chats
 import checkpoints
 import context
@@ -29,40 +29,47 @@ import experte
 import filedrop
 import icons
 import images
-import ki_design
 import konfig
 import llamacpp
-import teamwork_projekt as projekt
+import medien
 import prozesse
 import quellen
 import rechenstand
 import rechenstation
 import rechenstation_netz as station_net
 import reminders
-import teamwork_netz as room_net
-import spracherkennung as speech
 import sprachausgabe
+import spracherkennung as speech
+import teamwork_netz as room_net
+import teamwork_projekt as projekt
 import tor
 import web
-from agent import describe_call, format_args, result_ok
-from antwort import TIME_FMT, AntwortMixin
+from antwort import AntwortMixin
 from backend import LlamaServer, model_name
 from chatview import ChatView
+from context import TIME_FMT
 from einstellungen import EinstellungenMixin
 from expertenmodus import ExpertenModusMixin
+from fehler import ToolError
 from konfig import load_config, same_path
 from modelle import ModelleMixin
+from speicher import size_text
 from sprache import SpracheMixin
 from teamwork import RoomMode
 from themes import FAMILY, ThemeManager, mix_hex, start_key
+from werkzeugtexte import describe_call, format_args, result_ok
 from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
-VERSION = "0.0.8"  # Release „v0.0.8“ auf GitHub (danach richtet sich das Update im Installer)
+VERSION = "0.0.8"  # daran erkennt das Update ein neues Release
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
+MAX_ATTACHMENTS = 10
+NOTIFY_AFTER = 15  # Sekunden: was schneller fertig ist, meldet sich nicht
+STACK_SETTLE_MS = 300  # so lange nach dem Ziehen am Fenster kommen die verdeckten Bereiche zurück …
+STACK_STARTUP_MS = 1500  # … bzw. nach dem Start
 
 
 def _ico_png(path: Path) -> str:
-    """Größtes als PNG gespeichertes Bild einer .ico-Datei (base64) – für das Fenstersymbol unter Linux."""
+    """Größtes PNG in einer .ico-Datei (base64): Fenstersymbol unter Linux."""
     import base64
     import struct
     data = path.read_bytes()
@@ -75,36 +82,37 @@ def _ico_png(path: Path) -> str:
     if not best:
         raise ValueError("Kein PNG in der .ico-Datei.")
     return base64.b64encode(data[best[1]:best[1] + best[0]]).decode("ascii")
-MAX_ATTACHMENTS = 10
-NOTIFY_AFTER = 15  # Sekunden: was schneller fertig ist, meldet sich nicht per Benachrichtigung
-STACK_SETTLE_MS = 300  # so lange nach dem Ziehen am Fensterrand kommen die verdeckten Bereiche wieder darunter
-STACK_STARTUP_MS = 1500  # … bzw. nach dem Start (vorher zeichnet Tk nur, was zu sehen ist)
 
 
 class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, AntwortMixin):
-    """Hauptfenster. Größere Teile stehen in eigenen Modulen (Mixins, self ist dort immer die App): Einstellungen
-    (einstellungen.py), Modelle (modelle.py), Sprache (sprache.py), Experten-Modus (expertenmodus.py) und der
-    Antwort-Ablauf (antwort.py)."""
+    """Hauptfenster. Größere Teile stehen in den Mixins (self ist dort die App)."""
 
-    version = VERSION  # für einstellungen.py (Updates); VERSION selbst bleibt hier – der Release-Workflow liest sie
+    version = VERSION  # für einstellungen.py; VERSION oben liest der Release-Workflow
 
     def __init__(self, root: tk.Tk):
         self.root = root
         self.cfg = load_config()
         if not self.cfg["client_id"]:
             self.cfg["client_id"] = secrets.token_hex(8)
-        web.use_tor(self.cfg.get("web_route") == "tor")  # gilt für alle Internetzugriffe der KI, auch im Teamwork
-        self.tor_proc = tor.TorProcess(lambda t: self.events.put(("log", t)))  # Monhips eigenes Tor (bei Bedarf)
+        web.use_tor(self.cfg.get("web_route") == "tor")  # alle Internetzugriffe der KI
+        self.tor_proc = tor.TorProcess(lambda t: self.events.put(("log", t)))  # Monhips eigenes Tor
         self._tor_job: threading.Event | None = None  # läuft gerade das Einrichten bzw. Starten von Tor?
         self.app_dir = konfig.APP_DIR
-        self.mode = None                 # "chat" | "room" | "images", gesetzt durch set_mode()
-        self._main_size, self._stack_slim, self._stack_job = None, False, None  # _slim_stack
+        self.mode = None                 # "chat" | "room" | "images" (set_mode)
+        self._main_size, self._stack_slim, self._stack_job = None, False, None
         self._chat_title = tr('Neuer Chat')
         self.events: queue.Queue = queue.Queue()
         self.server = LlamaServer(lambda t: self.events.put(("log", t)))
         self.server.slot_dir = rechenstand.DIR if self.cfg.get("kv_save", True) else None
-        self._kv_chat: str | None = None   # dieser Chat liegt gerade auf Platz rechenstand.SLOT des Servers
+        self._kv_chat: str | None = None   # dieser Chat liegt auf Platz rechenstand.SLOT des Servers
         self._kv_lock = threading.Lock()    # Speichern/Wiederherstellen und Senden nie gleichzeitig
+        self._start_tokens = 0              # so lang ist der Anfang, den alle Chats gemeinsam haben
+        self._start_saved = False           # … und liegt schon auf der Platte
+        self._kv_saving: threading.Thread | None = None     # speichert gerade einen Rechenstand
+        self._kv_restoring: threading.Thread | None = None  # lädt gerade einen
+        self._ahead: tuple | None = None    # wofür read_ahead zuletzt lief
+        self._ahead_stop = threading.Event()
+        self._title_stop = threading.Event()
         self.servers = llamacpp.find_llama_servers()
         self._downloads: dict[str, threading.Event] = {}  # laufende Downloads → Abbruch-Signal
         self.recorder = speech.Recorder()
@@ -117,31 +125,31 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.models: list[Path] = []
         self.remote_models: list[station_net.RemoteModel] = []  # Modelle gekoppelter Rechenstationen
         self.sel_model: Path | station_net.RemoteModel | None = None
-        self._loading: threading.Event | None = None  # ein Modell wird gerade geladen (Abbruch-Signal dieses Ladens)
+        self._loading: threading.Event | None = None  # Abbruch-Signal des laufenden Ladens
         self.history: list[dict] = []
-        self.chat_data: dict | None = None  # None = neuer, noch ungespeicherter Chat
+        self.chat_data: dict | None = None  # None = noch nicht gespeichert
         self.stop_event = threading.Event()
         self.load_cancel = threading.Event()
         self.busy = False
-        self.stream_q: deque = deque()  # Chat-Ereignisse in Reihenfolge (daraus wird gleichmäßig „getippt“)
+        self.stream_q: deque = deque()  # Chat-Ereignisse, daraus wird gleichmäßig „getippt“
         self.turn: dict = {}             # Zustand der laufenden Antwort
         self._draining = False
-        self._poll_cost = 0.0            # geglättete Dauer eines Durchlaufs von _poll_events (Sekunden)
+        self._poll_cost = 0.0            # geglättete Dauer von _poll_once in Sekunden
         self.attachments: list[dict] = []
         self.quote: str | None = None    # „Antworten“ auf eine markierte Stelle
-        self.expert_job: experte.Job | None = None   # laufende Auswertung (Experten-Modus, höchstens eine)
-        self._expert_job_chat: str | None = None      # … gestartet für diesen Chat
-        self._expert_text = ""                        # Fortschritt der laufenden Auswertung
-        self._expert_paused = False                   # … hält gerade an („Pausieren“ ist angekommen)
-        self._ctx: tuple[int | None, bool] = (None, False)  # Kontextanzeige: (belegte Tokens, genau gemessen?)
-        self._meter_gen = 0              # spätere Schätzungen überschreiben keine neueren Messungen
+        self.expert_job: experte.Job | None = None   # laufende Auswertung (Experten-Modus)
+        self._expert_job_chat: str | None = None      # … dieses Chats
+        self._expert_text = ""                        # ihr Fortschritt
+        self._expert_paused = False                   # „Pausieren“ ist angekommen
+        self._ctx: tuple[int | None, bool] = (None, False)  # belegte Tokens, genau gemessen?
+        self._meter_gen = 0              # ältere Schätzungen überschreiben keine neueren Messungen
         self._meter_cache: dict = {}
         self._hover = None
         self._pointer = None             # Chat unter dem Mauszeiger
         self._menu_item = None           # Chat mit offenem Menü
         self._dots: set = set()          # Chats, bei denen „•••“ steht
         self._ctx_item = None
-        self._tree_rows = self._expert_rows = None  # zuletzt gezeigte Zeilen der beiden Chatlisten (_fill_tree)
+        self._tree_rows = self._expert_rows = None  # zuletzt gezeigte Zeilen der beiden Chatlisten
         self.sources_win = None
         self.dl_win = None
 
@@ -152,8 +160,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         root.title("Monhip")
         try:
             if plattform.WINDOWS:
-                root.iconbitmap(default=str(ICON_FILE))  # gilt auch für alle Dialoge
-            else:  # X11/Wayland können keine .ico – das 256er-Bild darin ist ein PNG
+                root.iconbitmap(default=str(ICON_FILE))  # auch für alle Dialoge
+            else:  # X11/Wayland können keine .ico
                 self._icon = tk.PhotoImage(master=root, data=_ico_png(ICON_FILE))
                 root.iconphoto(True, self._icon)
         except (tk.TclError, OSError, ValueError):
@@ -162,28 +170,27 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.theme = ThemeManager(root)
         self.ui_scale = max(1.0, float(root.tk.call("tk", "scaling")) / 1.333)
-        # Startgröße: Platz für die Teamwork-Seitenleiste, höchstens der Arbeitsbereich des Bildschirms
+        # Platz für die Teamwork-Seitenleiste, höchstens der Bildschirm
         root.geometry(f"{min(round(1320 * self.ui_scale), root.winfo_screenwidth() - 40)}x"
                       f"{min(round(980 * self.ui_scale), root.winfo_screenheight() - 90)}")
         dialogs.setup(root, self.theme, self.ui_scale)
-        # Rechtsklick in jedem Eingabefeld: Ausschneiden/Kopieren/Einfügen
         self.edit_menu = EditMenu(root, self.ui_scale, (tr('Ausschneiden'), tr('Kopieren'), tr('Einfügen'),
                                                         tr('Alles markieren')), self.theme.register_menu)
         self._chip_fonts = (tkfont.Font(font=(FAMILY, 9)), tkfont.Font(font=(FAMILY, 8)))
 
         self._build_sidebar()
         self._build_main()
-        self.images = bilder.ImageMode(self, self.image_side, self.main_frame)  # Bereich „Medien“ (Bilder, Videos, 3D)
-        self.layout = ki_design.Layout(self)
+        self.images = medien.ImageMode(self, self.image_side, self.main_frame)
+        self.layout = chatlayout.Layout(self)
         self._build_settings()
         self.set_theme(start_key(self.cfg["theme"]), save=False)
         self.sources = quellen.SourcePanel(self, before=self.main_frame)
-        self._sources_open = False           # vor dem Wechsel ins Teamwork offen? (danach wieder)
+        self._sources_open = False           # vor dem Wechsel in einen anderen Bereich offen?
         self.browser = browserpanel.BrowserPanel(self, before=self.main_frame,
                                                  main_need=lambda: self.top_bar.winfo_reqwidth())
         self.browser_tools = browserpanel.BrowserTools(self.browser)
         self._browser_open = False
-        self.station = rechenstation.Rechenstation(self)  # vor RoomMode: dessen Leiste zeigt die Rechenstation
+        self.station = rechenstation.Rechenstation(self)  # vor RoomMode: dessen Leiste zeigt sie
         self.room = RoomMode(self, self.room_side, self.room_view)
         self.refresh_models()
         self.station.startup()
@@ -192,23 +199,23 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.set_mode(self.cfg.get("mode", "chat"))
         self._slim_stack(STACK_STARTUP_MS)
         self.main_frame.bind("<Configure>", self._on_main_resize, add="+")
-        for key in ("<Control-n>", "<Command-n>") if plattform.MAC else ("<Control-n>",):  # macOS: auch ⌘N
+        for key in ("<Control-n>", "<Command-n>") if plattform.MAC else ("<Control-n>",):
             root.bind(key, lambda e: self.images.new_image() if self.mode == "images" else self.new_chat())
         root.after(300, lambda: filedrop.enable_drop(root, self._on_drop))
         self.root.after(50, self._poll_events)
-        self.root.after(3000, self._check_reminders)  # auch verpasste vom letzten Mal
-        self.root.after(2000, self._poll_processes)   # „N Hintergrund-Prozesse laufen“ unter der Eingabe
-        self.root.after(6000, self._startup_update_check)  # einmal je Update fragen (aktualisieren.startup_state)
+        self.root.after(3000, self._check_reminders)  # auch verpasste
+        self.root.after(2000, self._poll_processes)
+        self.root.after(6000, self._startup_update_check)
         self.theme.present(root, fade_ms=220)
 
     # ================================================================ Threads
 
     def ui(self, fn, *args):
-        """fn(*args) im Tk-Thread ausführen – von Hintergrund-Threads aus der einzige Weg zur Oberfläche."""
+        """fn(*args) im Tk-Thread ausführen – aus anderen Threads der einzige Weg zur Oberfläche."""
         self.events.put(("call", (fn, args)))
 
     def background(self, work, done=None):
-        """work() im Hintergrund; danach done(ergebnis, fehlertext|None) im Tk-Thread."""
+        """work() im Hintergrund, danach done(ergebnis, fehlertext | None) im Tk-Thread."""
         def run():
             try:
                 result, err = work(), None
@@ -225,7 +232,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         side.pack(side=tk.LEFT, fill=tk.Y)
         side.pack_propagate(False)
 
-        # Moduswahl: Chat | Teamwork | Bilder
         modes = ttk.Frame(side, style="Sidebar.TFrame", padding=(8, 10, 8, 6))
         modes.pack(side=tk.TOP, fill=tk.X)
         self.mode_switch = ModeSwitch(modes, [("chat", "Chat"), ("room", tr('Netzwerk')), ("images", tr('Medien'))],
@@ -237,7 +243,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         ttk.Button(bottom, text=tr('Einstellungen'), style="Sidebar.TButton", **icons.opts("settings", lower=1),
                    command=self.open_settings).pack(fill=tk.X)
 
-        # Chatliste, Raum-Panel und Galerie liegen übereinander; set_mode() holt eins nach vorn
+        # übereinander; set_mode() holt eins nach vorn
         body = ttk.Frame(side, style="Sidebar.TFrame")
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         body.rowconfigure(0, weight=1)
@@ -249,8 +255,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.room_side.grid(row=0, column=0, sticky="nsew")
         self.image_side.grid(row=0, column=0, sticky="nsew")
 
-        # Unterkategorien wie unter „Netzwerk“: CHATS oben, EXPERTEN-MODUS unten (expertenmodus.py); die Chatliste
-        # füllt den Platz dazwischen – deshalb wird der Experten-Abschnitt vor ihr eingepackt
+        # der Experten-Abschnitt unten wird vor der Chatliste eingepackt, damit sie den Platz dazwischen füllt
         top = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         top.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(top, text=tr('CHATS'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
@@ -270,8 +275,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.chat_menu = menu
 
     def _make_chat_tree(self, parent: ttk.Frame, **kw) -> ttk.Treeview:
-        """Liste von Chats in der Seitenleiste (normale Chats bzw. Experten-Chats) samt Bildlaufleiste. Spalte
-        „menu“: „•••“ öffnet das Menü."""
+        """Chatliste mit Bildlaufleiste; die Spalte „menu“ („•••“) öffnet das Menü."""
         tree = ttk.Treeview(parent, columns=("menu",), show="tree", selectmode="browse", style="Sidebar.Treeview",
                             **kw)
         tree.column("#0", width=160, stretch=True)
@@ -295,19 +299,19 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     def _build_main(self):
         ttk.Separator(self.root, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y)
-        # große, verdeckte Behälter als tk.Frame (ein ttk.Frame malt beim Ziehen seine ganze Fläche neu)
+        # tk.Frame: ein ttk.Frame malt beim Ziehen am Fenster seine ganze Fläche neu
         outer = self.theme.register_frame(tk.Frame(self.root, borderwidth=0, highlightthickness=0))
         outer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.main_frame = outer  # trägt auch die Seite des Bereichs Medien
-        # Chat und Netzwerk – im Bereich Medien darunter (beim Ziehen am Fensterrand ausgeblendet: _slim_stack)
+        self.main_frame = outer  # trägt auch den Bereich Medien
+        # Chat und Netzwerk
         main = self.main_content = self.theme.register_frame(tk.Frame(outer, borderwidth=0, highlightthickness=0))
         main.pack(fill=tk.BOTH, expand=True)
 
-        # ---- Kopfzeile: Chat-Titel links, Modell rechts
+        # ---- Kopfzeile
         top = self.top_bar = ttk.Frame(main, style="Top.TFrame", padding=(24, 16, 20, 10))
         top.pack(side=tk.TOP, fill=tk.X)
         self.title_var = tk.StringVar(value=tr('Neuer Chat'))
-        # width=1 + Gewicht: langer Titel wird abgeschnitten, statt die Modellauswahl zu verdrängen
+        # width=1 + Gewicht: ein langer Titel wird abgeschnitten, statt die Modellauswahl zu verdrängen
         self.chat_title = ttk.Label(top, textvariable=self.title_var, style="Title.TLabel", width=1)
         self.chat_title.grid(row=0, column=0, rowspan=2, sticky="ew", padx=(0, 12))
         self.model_var = tk.StringVar()
@@ -320,46 +324,42 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.load_btn.grid(row=0, column=3, padx=(6, 0))
         self.unload_btn = ttk.Button(top, width=3, style="Header.TButton", command=self.unload_model, **icons.only("stop"))
         self.unload_btn.grid(row=0, column=4, padx=(4, 0))
-        # Seitenleiste „Quellen & Recherche“ (öffnet sich sonst von selbst, wenn die KI recherchiert)
         self.sources_btn = ttk.Button(top, width=3, style="Header.TButton", command=lambda: self.sources.toggle(),
                                       **icons.only("page"))
         self.sources_btn.grid(row=0, column=5, padx=(10, 0))
-        # Browser in der Seitenleiste – teilt das Modell mit dem Nutzer (Anmeldung, Captcha)
         self.browser_btn = ttk.Button(top, width=3, style="Header.TButton", command=lambda: self.browser.toggle(),
                                       **icons.only("globe"))
         self.browser_btn.grid(row=0, column=6, padx=(4, 0))
         self.status_var = tk.StringVar(value=tr('Kein Modell geladen'))
-        self._status_base = (tr('Kein Modell geladen'), False)  # _set_status ohne Zusatz der Rechenstation
+        self._status_base = (tr('Kein Modell geladen'), False)  # Status ohne Zusatz der Rechenstation
         self._status_labels = [ttk.Label(top, textvariable=self.status_var, style="Muted.TLabel")]
-        # bis unter „Browser“: rechts bündig mit dem letzten Knopf, wie bei den Bildern
+        # rechts bündig mit dem letzten Knopf
         self._status_labels[0].grid(row=1, column=2, columnspan=5, sticky="e", pady=(3, 0))
-        # wird es eng, werden Titel und Modellauswahl schmaler, nicht die Knöpfe
+        # wird es eng, werden Titel und Modellauswahl schmaler
         top.columnconfigure(0, weight=3)
         top.columnconfigure(2, weight=1)
         ttk.Separator(main).pack(side=tk.TOP, fill=tk.X)
 
-        # ---- Eingabe (zuerst packen, damit sie beim Verkleinern sichtbar bleibt)
-        meter = ttk.Frame(main, padding=(0, 6, 0, 6))  # Kontextanzeige ganz unten, rechts
+        # ---- Eingabe (zuerst gepackt, damit sie beim Verkleinern sichtbar bleibt)
+        meter = ttk.Frame(main, padding=(0, 6, 0, 6))  # Kontextanzeige
         meter.pack(side=tk.BOTTOM, fill=tk.X)
-        self._meter = meter  # feste Höhe: _fix_meter_height
+        self._meter = meter
         self.ctx_bar = tk.Canvas(meter, width=round(64 * self.ui_scale), height=max(4, round(5 * self.ui_scale)),
                                  highlightthickness=0, borderwidth=0)
         self.ctx_bar.pack(side=tk.RIGHT, padx=(8, 0))
         self.ctx_text = tk.StringVar()
         ttk.Label(meter, textvariable=self.ctx_text, style="Muted.TLabel", font=(FAMILY, 8)).pack(side=tk.RIGHT)
-        # laufende Hintergrund-Prozesse des Agenten – nur sichtbar, wenn einer läuft
+        # laufende Hintergrund-Prozesse
         self.proc_link = ttk.Label(meter, style="Muted.TLabel", font=(FAMILY, 8, "underline"), cursor="hand2")
         self.proc_link.bind("<Button-1>", lambda e: self.open_processes())
         self._proc_count, self.proc_win = 0, None
-        # Experten-Modus (nur im Chat, nur bei einem Experten-Chat oder einer laufenden Auswertung): Stand bzw.
-        # Fortschritt, „Pausieren · Stoppen“ bzw. „Fortsetzen“ – _update_expert_row
+        # Experten-Modus: Stand und „Pausieren · Stoppen“ bzw. „Fortsetzen“
         self.expert_bar = ttk.Frame(meter)
         self.expert_status = tk.StringVar()
         ttk.Label(self.expert_bar, textvariable=self.expert_status, style="Muted.TLabel", font=(FAMILY, 8)).pack(
             side=tk.LEFT)
         self.expert_links = ttk.Frame(self.expert_bar)
         self.expert_links.pack(side=tk.LEFT)
-        # ein Rahmen mit rundem Rand: oben das Textfeld, darunter die Knöpfe
         inp = ttk.Frame(main, style="Composer.TFrame", padding=(12, 8, 12, 10))
         inp.pack(side=tk.BOTTOM, fill=tk.X)
         self._inp_frame = inp
@@ -367,6 +367,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.input.pack(side=tk.TOP, fill=tk.X, pady=(3, 5))
         self.input.bind("<Return>", self._on_enter)
         self.input.bind("<<Paste>>", self._on_paste)
+        self.input.bind("<KeyRelease>", self._typing)
         self.theme.register_text(self.input, role="inner")
         self.input.bind("<FocusIn>", lambda e: inp.state(["focus"]), add="+")
         self.input.bind("<FocusOut>", lambda e: inp.state(["!focus"]), add="+")
@@ -379,28 +380,27 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.mic_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_dictation,
                                   **icons.only("mic", size=18))
         self.mic_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        # Gesprächsmodus (nur im Chat): sprechen → Mikrofon aus schickt ab → Antwort wird vorgelesen
+        # Gesprächsmodus
         self.talk_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_talk,
                                    **icons.only("headset", size=18))
         self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        # Anhänge/Zitat – nur sichtbar, wenn etwas da ist
+        # Anhänge und Zitat
         self.attach_bar = ttk.Frame(main, padding=(0, 6, 0, 6))
 
-        # ---- Verlauf: normaler Chat und Gruppenchat übereinander, set_mode() holt einen nach vorn
+        # ---- Verlauf: Chat und Gruppenchat übereinander
         box = self.theme.register_frame(tk.Frame(main, borderwidth=0, highlightthickness=0))
         box.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         box.rowconfigure(0, weight=1)
         box.columnconfigure(0, weight=1)
         self.chat_frame, self.chat, self.view = self._make_chat_view(box)
         self.room_frame, self.room_chat, self.room_view = self._make_chat_view(box)
-        self.view.cards_ui = ki_design.AnswerCards(self.view)
+        self.view.cards_ui = chatlayout.AnswerCards(self.view)
         self.chat.configure(takefocus=True)
-        self.view.on_quote = self.set_quote  # „Antworten“ nur im normalen Chat
+        self.view.on_quote = self.set_quote  # nur im normalen Chat
         self.chat_frame.grid(row=0, column=0, sticky="nsew")
         self.room_frame.grid(row=0, column=0, sticky="nsew")
 
     def _make_chat_view(self, parent):
-        # tk.Frame statt ttk: ChatView setzt das Textfeld mit fester Breite mittig hinein (fixed_column)
         frame = tk.Frame(parent, borderwidth=0, highlightthickness=0)
         text = tk.Text(frame, wrap=tk.WORD, font=(FAMILY, 11), pady=14, width=1, height=1, borderwidth=0,
                        highlightthickness=0, relief=tk.FLAT)
@@ -426,17 +426,17 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.room.mentions.hide()
         self._draw_meter()  # im Teamwork: Kontext der eigenen KI
         if room:
-            self.room.estimate(50)  # geschätzt wird nur im sichtbaren Bereich
+            self.room.estimate(50)  # nur im sichtbaren Bereich
         self._update_expert_row()
         if not first:
-            self._restore_stack()  # direkt nach dem Ziehen am Fensterrand: verdeckte Bereiche erst wieder darunter
-        # die Verläufe: nur der sichtbare verarbeitet Größenänderungen (holt eine verpasste beim Zeigen nach)
+            self._restore_stack()
+        # nur der sichtbare Verlauf verarbeitet Größenänderungen
         self.view.set_active(mode == "chat")
         self.room_view.set_active(room)
         {"chat": self.chat_side, "room": self.room_side, "images": self.image_side}[mode].tkraise()
         if not images:
             (self.room_frame if room else self.chat_frame).tkraise()
-        if mode == "chat":  # die Seitenleisten „Quellen“ und „Browser“ gehören zum Chat (beim Wechsel ohne Gleiten)
+        if mode == "chat":  # die Seitenleisten gehören zum Chat
             if self._sources_open:
                 self.sources.show(animate=False)
             if self._browser_open:
@@ -446,12 +446,12 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             self.sources.hide(animate=False)
             self._browser_open = self.browser.visible
             self.browser.hide()
-        if images:  # eigene Seite über dem ganzen Chatbereich
+        if images:
             self.images.show()
         else:
             self.images.hide()
         self._send_label(self.busy and mode == "chat")
-        if mode == "chat":  # Gesprächsmodus nur im Chat
+        if mode == "chat":
             if not self.talk_btn.winfo_manager():
                 self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8), after=self.mic_btn)
         else:
@@ -461,7 +461,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         (self.images.prompt if images else self.input).focus_set()
 
     def _covered(self) -> list:
-        """Was gerade verdeckt unter dem sichtbaren Bereich liegt."""
+        """Was unter dem sichtbaren Bereich liegt."""
         out = [side for key, side in (("chat", self.chat_side), ("room", self.room_side), ("images", self.image_side))
                if key != self.mode]
         if self.mode == "images":
@@ -471,8 +471,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return out
 
     def _slim_stack(self, restore_ms: int):
-        """Verdeckte Bereiche ausblenden und nach restore_ms wieder darunterlegen. Solange zeichnet und ordnet Tk nur,
-        was zu sehen ist; danach liegen sie wieder bereit, und der Wechsel zwischen den Bereichen bleibt schnell."""
+        """Verdeckte Bereiche für restore_ms ausblenden: solange ordnet Tk nur, was zu sehen ist. Danach liegen sie
+        wieder bereit, damit der Wechsel zwischen den Bereichen schnell bleibt."""
         if not self._stack_slim:
             self._stack_slim = True
             for area in self._covered():
@@ -482,7 +482,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._stack_job = self.root.after(restore_ms, self._restore_stack)
 
     def _on_main_resize(self, e):
-        """Größenänderung des Hauptbereichs (Ziehen am Fensterrand, eine Seitenleiste gleitet auf)."""
+        """Ziehen am Fenster oder eine Seitenleiste, die aufgleitet."""
         if (e.width, e.height) != self._main_size:
             self._main_size = (e.width, e.height)
             self._slim_stack(STACK_SETTLE_MS)
@@ -499,7 +499,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                 area.grid()
         if not self.main_content.winfo_manager():
             self.main_content.pack(fill=tk.BOTH, expand=True)
-        # der sichtbare Bereich bleibt oben
         {"chat": self.chat_side, "room": self.room_side, "images": self.image_side}[self.mode].tkraise()
         if self.mode == "images":
             self.images.page.lift()
@@ -507,7 +506,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             (self.room_frame if self.mode == "room" else self.chat_frame).tkraise()
 
     def _on_drop(self, paths):
-        """Dateien aufs Fenster gezogen: im Chat und Teamwork als Anhang, im Bereich Medien als Vorlage."""
+        """Dateien aufs Fenster gezogen."""
         if self.mode == "images":
             self.images.on_drop(paths)
         else:
@@ -522,16 +521,15 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.title_var.set(title if len(title) <= 60 else title[:59] + "…")
 
     def theme_chat(self) -> dict:
-        """Chatfarben des aktuellen Designs (für RoomMode, z. B. Namensfarben)."""
+        """Chatfarben des Designs."""
         return self.theme.pal["chat"]
 
     # ================================================================ Chatliste
 
     def refresh_chat_list(self):
-        """Chatliste mit Datumsgruppen, Experten-Chats in ihrer eigenen Liste (Abschnitt „EXPERTEN-MODUS“) – neu
-        aufgebaut nur, wenn sich Reihenfolge, Titel oder Gruppen ändern."""
+        """Beide Chatlisten; neu gefüllt nur, wenn sich etwas geändert hat."""
         rows, experts, last = [], [], None
-        running = self._expert_job_chat if self.expert_job else None  # wird gerade ausgewertet
+        running = self._expert_job_chat if self.expert_job else None
         for c in chats.list_all():
             if c.get("expert"):
                 experts.append((c["id"], "  " + c["title"] + (tr(' · wertet aus …') if c["id"] == running else ""),
@@ -548,7 +546,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._sync_tree_selection()
 
     def _fill_tree(self, tree: ttk.Treeview, rows: list, attr: str) -> bool:
-        """Liste neu füllen, falls sich rows geändert hat (gemerkt in self.<attr>) → ob neu gefüllt."""
+        """Liste füllen, falls sich rows geändert hat (gemerkt in self.<attr>) → ob neu gefüllt."""
         if rows == getattr(self, attr):
             return False
         setattr(self, attr, rows)
@@ -565,7 +563,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return self.chat_tree, self.expert_tree
 
     def _tree_of(self, item) -> ttk.Treeview | None:
-        """Die Liste, in der der Chat item steht (normale Chats oder Experten-Chats)."""
+        """Die Liste, in der der Chat steht."""
         return next((t for t in self._chat_trees() if item and t.exists(item)), None)
 
     def _sync_tree_selection(self):
@@ -630,7 +628,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._update_dots()
 
     def _update_dots(self):
-        """„⋯“ beim geöffneten Chat, beim Chat unter der Maus und beim Chat mit offenem Menü anzeigen."""
+        """„•••“ beim geöffneten Chat, unter der Maus und bei offenem Menü zeigen."""
         selected = [i for tree in self._chat_trees() for i in tree.selection()]
         want = {i for i in (self._pointer, self._menu_item, *selected)
                 if i and not i.startswith("grp:") and self._tree_of(i)}
@@ -643,7 +641,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._dots = want
 
     def _on_tree_click(self, e):
-        """Klick auf „⋯“ öffnet das Menü, ohne den Chat zu wechseln."""
+        """Klick auf „•••“ öffnet das Menü, ohne den Chat zu wechseln."""
         tree = e.widget
         item = tree.identify_row(e.y)
         if tree.identify_column(e.x) != "#1" or not item or item.startswith("grp:"):
@@ -662,12 +660,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         menu = self.expert_menu if self.expert_tree.exists(item) else self.chat_menu
         self._ctx_item = self._menu_item = item
         self._update_dots()
-        try:
-            menu.tk_popup(x, y)
-        finally:
-            menu.grab_release()
-            self._menu_item = None
-            self._update_dots()
+        menu.tk_popup(x, y)
+        self._menu_item = None
+        self._update_dots()
 
     def rename_chat(self, chat_id):
         if not chat_id:
@@ -688,7 +683,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                     tree.item(chat_id, text="  " + title)
                 return
             data["messages"] = self.history
-        chats.save_soon(data, touch=False, on_error=self._chat_save_failed)  # touch=False: Sortierung bleibt
+        chats.save_soon(data, touch=False, on_error=self._chat_save_failed)  # Sortierung bleibt
         self.refresh_chat_list()
 
     def delete_chat(self, chat_id):
@@ -698,13 +693,13 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         if is_current and self.busy:
             dialogs.showinfo("Monhip", tr('Dieser Chat läuft gerade noch. Bitte erst „Stopp“ drücken.'))
             return
-        if self.expert_job and self._expert_job_chat == chat_id:  # Auswertung dieses Chats anhalten
+        if self.expert_job and self._expert_job_chat == chat_id:
             self.expert_job.stop_event.set()
         chats.delete(chat_id)
         if self._kv_chat == chat_id:
             self._kv_chat = None
 
-        def erase():  # nach einem evtl. noch laufenden Speichern
+        def erase():  # nach einem evtl. laufenden Speichern
             with self._kv_lock:
                 rechenstand.erase(chat_id)
 
@@ -717,7 +712,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Chat öffnen / anzeigen
 
     def new_chat(self):
-        if self.mode == "room":  # „+ Neuer Chat“/Strg+N führt zurück in den normalen Chat
+        if self.mode == "room":  # Strg+N führt zurück in den Chat
             self.set_mode("chat")
         if self.busy:
             return
@@ -748,7 +743,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._set_title(data.get("title", "Chat"))
         self._render_history()
         self._update_expert_row()
-        self._sync_tree_selection()  # auch, wenn nicht per Klick geöffnet; in der anderen Liste die Auswahl aufheben
+        self._sync_tree_selection()  # auch, wenn nicht per Klick geöffnet
         if not same:
             self._kv_enter()
         self.input.focus_set()
@@ -767,17 +762,17 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             self.view.placeholder(tr('Kein Modell geladen'), tr('Oben rechts ein Modell auswählen und „Modell laden“ klicken.'))
 
     def _render_history(self):
-        """Gespeicherten Chat anzeigen: Nutzer rechts, Antworten links, Denkprozess/Werkzeuge zugeklappt."""
+        """Gespeicherten Chat anzeigen, Denkprozesse und Werkzeuge zugeklappt."""
         self.view.clear()
         self.sources.load_history(self.history)
         if not self.history:
             self._show_placeholder()
             return
         results = {m.get("tool_call_id"): m.get("content") or "" for m in self.history if m.get("role") == "tool"}
-        with self.view.batch():  # erst am Ende einmal ans Ende scrollen
+        with self.view.batch():
             for i, m in enumerate(self.history):
                 role, content = m.get("role"), m.get("content") or ""
-                if m.get("_summary_before"):  # alles davor kennt das Modell nur noch als Zusammenfassung
+                if m.get("_summary_before"):  # davor kennt das Modell nur noch die Zusammenfassung
                     self.view.think_static(m["_summary_before"], self._summary_title(m.get("_summary_count") or i),
                                            icon="≡")
                 if role == "user":
@@ -803,7 +798,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._estimate_context()
 
     def _link_citations(self, start: str):
-        """Quellenangaben in Antworten („Mietvertrag.pdf, Seite 4“) klickbar – zeigen die Seite in der Seitenleiste."""
+        """Quellenangaben wie „Mietvertrag.pdf, Seite 4“ klickbar machen."""
         if self.expert_library() is None:
             return
         found = quellen.citation_pattern(self.sources.documents())
@@ -819,7 +814,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.view.link_matches(pattern, start, open_source, quellen.ANSWER_TAGS)
 
     def _save_chat(self, touch: bool = True):
-        """Geschrieben wird im Hintergrund – lange Chats brauchen dafür spürbar Zeit."""
         if self.chat_data is None:
             return
         self.chat_data["messages"] = self.history
@@ -833,7 +827,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Erinnerungen, Prozesse, Benachrichtigungen
 
     def _check_reminders(self):
-        """Alle 15 s: fällige Erinnerungen als Windows-Benachrichtigung (die braucht ~1 s → im Thread)."""
+        """Fällige Erinnerungen als Benachrichtigung (braucht ~1 s, daher im Thread)."""
         try:
             fired = reminders.due()
         except OSError:
@@ -848,10 +842,10 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             self._fill_memory()
         self.root.after(15_000, self._check_reminders)
 
-    # ---------------------------------------------------------------- Hintergrund-Prozesse (prozesse.py)
+    # ---------------------------------------------------------------- Hintergrund-Prozesse
 
     def _poll_processes(self):
-        """Alle 2 s: „2 Hintergrund-Prozesse laufen“ unter der Eingabe (rechts, vor der Kontextanzeige)."""
+        """„2 Hintergrund-Prozesse laufen“ unter der Eingabe."""
         n = len(prozesse.running())
         if n != self._proc_count:
             self._proc_count = n
@@ -865,7 +859,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.root.after(2000, self._poll_processes)
 
     def open_processes(self):
-        """Fenster mit allen Hintergrund-Prozessen dieser Sitzung: Stand, Ende der Ausgabe, „Stoppen“."""
+        """Fenster mit allen Hintergrund-Prozessen dieser Sitzung."""
         if self.proc_win and self.proc_win.winfo_exists():
             self.proc_win.lift()
             return
@@ -888,7 +882,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         stop_btn = ttk.Button(bf, text=tr('Stoppen'), **icons.opts("stop"))
         stop_btn.pack(side=tk.LEFT)
         state = {"items": [], "shown": None, "follow": True}
-        # erst nach dem Einblenden hat das Feld seine Höhe – dann ans Ende
+        # erst nach dem Einblenden hat das Feld seine Höhe
         out.bind("<Configure>", lambda e: out.see(tk.END) if state["follow"] else None)
 
         def selected():
@@ -922,7 +916,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             text = pick.tail() if pick else ""
             if (pick, text) != state["shown"]:
                 new_pick = not state["shown"] or state["shown"][0] is not pick
-                if out.winfo_ismapped():  # folgt dem Ende, solange man nicht selbst hochgescrollt hat
+                if out.winfo_ismapped():  # folgt dem Ende, bis man selbst hochscrollt
                     state["follow"] = new_pick or out.yview()[1] >= 0.999
                 top = out.yview()[0]
                 state["shown"] = (pick, text)
@@ -955,16 +949,15 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         dialogs.present(win, self.root, size=(round(820 * self.ui_scale), round(520 * self.ui_scale)))
 
     def in_front(self) -> bool:
-        """Hat Monhip gerade den Tastaturfokus (auch in einem eigenen Dialog) und ist nicht minimiert?"""
+        """Hat Monhip den Tastaturfokus und ist nicht minimiert?"""
         try:
             return bool(str(self.root.tk.call("focus"))) and self.root.state() != "iconic"
         except tk.TclError:
             return True
 
     def notify_done(self, title: str, text: str, started: float | None = None):
-        """Benachrichtigung, wenn etwas fertig ist oder wartet, solange Monhip im Hintergrund liegt (abschaltbar).
-        started:
-        was schneller als NOTIFY_AFTER ging, meldet sich nicht."""
+        """Benachrichtigung, solange Monhip im Hintergrund liegt; was seit started schneller als NOTIFY_AFTER ging,
+        meldet sich nicht."""
         if not self.notify_var.get() or self.in_front():
             return
         if started is not None and time.monotonic() - started < NOTIFY_AFTER:
@@ -973,11 +966,11 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                          daemon=True).start()
 
     def _notify_reminder(self, text: str):
-        if not reminders.notify(tr('Erinnerung'), text):  # Benachrichtigungen aus? Dann eine Meldung im Programm
+        if not reminders.notify(tr('Erinnerung'), text):  # Benachrichtigungen aus
             self.ui(dialogs.showinfo, tr('Erinnerung'), text)
 
     def _screenshot_from_worker(self):
-        """Läuft im Agenten-Thread (take_screenshot) und wartet, bis der Tk-Thread das Foto gemacht hat."""
+        """Aus dem Agenten-Thread: wartet auf das Foto."""
         done, box = threading.Event(), {}
         self.ui(self._take_screenshot, done, box)
         done.wait()
@@ -986,7 +979,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return box["shot"]
 
     def _take_screenshot(self, done: threading.Event, box: dict):
-        """Programm kurz minimieren, damit es nicht selbst auf dem Foto ist, dann wiederherstellen."""
+        """Monhip dafür kurz minimieren."""
         self.root.iconify()
 
         def shoot():
@@ -1014,7 +1007,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.add_attachments(files)
 
     def add_attachments(self, paths):
-        """Dateien anhängen (Knopf, Drag & Drop, Strg+V). Gelesen wird im Hintergrund."""
+        """Dateien anhängen; gelesen wird im Hintergrund."""
         skipped, thumb = 0, round(220 * self.ui_scale)
         for p in paths:
             p = Path(p)
@@ -1025,7 +1018,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                 continue
             att = {"path": p, "status": "loading", "doc": None, "error": ""}
             self.attachments.append(att)
-            share = self.mode == "room"  # im Raum geht jede Datei – nicht lesbare nur zum Herunterladen
+            share = self.mode == "room"  # im Raum geht jede Datei, Unlesbares nur zum Herunterladen
             self.background(lambda p=p, opts=self._speech_settings(): self._read_attachment(p, thumb, opts, share),
                             lambda doc, err, att=att: self._attached(att, doc, err))
         self._render_attachments()
@@ -1036,14 +1029,14 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     @staticmethod
     def _read_attachment(path: Path, thumb_size: int, speech_opts: tuple[str, str],
                          share: bool = False) -> documents.Document:
-        """Hintergrund-Thread. share (Teamwork): Unlesbares wird trotzdem als Datei zum Herunterladen angehängt."""
+        """Hintergrund-Thread. share: Unlesbares wird zum Herunterladen angehängt."""
         try:
             return App._read_readable(path, thumb_size, speech_opts)
         except ValueError:
             if not share or not path.is_file():
                 raise
         if path.stat().st_size > room_net.MAX_FILE:
-            raise ValueError(tr('Zu groß zum Teilen ({0}, höchstens 100 MB).', documents.human_size(path.stat().st_size)))
+            raise ValueError(tr('Zu groß zum Teilen ({0}, höchstens 100 MB).', size_text(path.stat().st_size)))
         return documents.Document(path, projekt.file_kind(path), "", share_only=True)
 
     @staticmethod
@@ -1070,7 +1063,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._render_attachments()
 
     def _render_attachments(self):
-        """Kärtchen über dem Eingabefeld: ggf. Zitat, dann je Anhang Name, Info und ✕."""
+        """Zitat und Anhänge über dem Eingabefeld."""
         bar = self.attach_bar
         for w in bar.winfo_children():
             w.destroy()
@@ -1100,19 +1093,19 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             else:
                 info, style, icon = att["error"][:70], "ChipError.TLabel", "warning"
             chip = self._chip(bar, name, info, style, lambda a=att: self.remove_attachment(a), icon=icon)
-            # Breite aus den Schriftmaßen – update_idletasks könnte hier andere Ereignisse auslösen
+            # aus den Schriftmaßen: update_idletasks könnte hier andere Ereignisse auslösen
             width = (f_name.measure(name) + f_info.measure(info) + round((63 + (23 if icon else 0)) * self.ui_scale))
-            if row is None or used + width > avail:  # passt nicht mehr → neue Zeile
+            if row is None or used + width > avail:  # neue Zeile
                 row = ttk.Frame(bar)
                 row.pack(side=tk.TOP, fill=tk.X, pady=(0, 4))
                 used = 0
             chip.pack(in_=row, side=tk.LEFT, padx=(0, 6))
-            chip.lift()  # sonst läge die später erzeugte Zeile über dem Kärtchen
+            chip.lift()  # sonst läge die später erzeugte Zeile darüber
             used += width
 
     @staticmethod
     def _chip(parent, label: str, info: str, info_style: str, on_close, icon: str | None = None) -> ttk.Frame:
-        """Kärtchen „Name  Info  ✕“, ggf. mit Icon (Fehler rot)."""
+        """Kärtchen „Name  Info  ✕“."""
         chip = ttk.Frame(parent, style="Chip.TFrame", padding=(10, 4, 3, 4))
         role = "error" if icon == "warning" else "fg"
         ttk.Label(chip, text=label, style="Chip.TLabel",
@@ -1123,7 +1116,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return chip
 
     def _on_paste(self, _e=None):
-        """Strg+V: kopierte Dateien bzw. ein Bild werden angehängt, sonst normal Text einfügen."""
+        """Strg+V: Dateien und Bilder anhängen, Text normal einfügen."""
         files = filedrop.clipboard_files(self.root)
         if files:
             self.add_attachments(files)
@@ -1140,7 +1133,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             dialogs.showerror("Monhip", tr('Das Bild aus der Zwischenablage konnte nicht übernommen werden.'))
 
     def _display_files(self, files: list[dict] | None) -> list[dict] | None:
-        """Kärtchen-Daten für die Anzeige: bei Bildern Pfad und Vorschaubild aus chats/bilder/ ergänzen."""
+        """Kärtchen-Daten für die Anzeige, bei Bildern mit Vorschau."""
         if not files:
             return files
         out = []
@@ -1154,7 +1147,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Statuszeile
 
     def _set_status(self, text: str, ok: bool = False):
-        """Statuszeile des Modells – mit Haken, wenn geladen; dahinter ggf. die Freigabe als Rechenstation."""
+        """Statuszeile des Modells: Haken, wenn geladen, dahinter ggf. die Freigabe als Rechenstation."""
         self._status_base = (text, ok)
         station = getattr(self, "station", None)
         self.status_var.set(text + (station.status_suffix() if station else ""))
@@ -1162,8 +1155,12 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             label.configure(**(icons.opts("check", "ok", 14, disabled=None) if ok else {"image": ""}))
 
     def refresh_status(self):
-        """Statuszeile neu – z. B. wenn ein Gerät anfängt oder aufhört, das freigegebene Modell zu nutzen."""
         self._set_status(*self._status_base)
+
+    def _flash_status(self, text: str, ms: int = 8000):
+        """Hinweis in der Statuszeile; danach steht dort wieder das Modell."""
+        self.status_var.set(text)
+        self.root.after(ms, self.refresh_status)
 
     # ================================================================ Kontextanzeige
 
@@ -1172,24 +1169,21 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return tr('Ältere Unterhaltung zusammengefasst  ·  {0} Nachrichten', count)
 
     def _estimate_context(self):
-        """Kontextanzeige für den Chat neu bestimmen (Hintergrund); genaue Werte kommen nach jeder Antwort."""
+        """Kontextanzeige schätzen; genaue Werte kommen nach jeder Antwort."""
         self._meter_gen += 1
         gen, self._ctx = self._meter_gen, (None, False)
         self._draw_meter()
         if not (self.server.is_running() and self.server.model and self.server.n_ctx):
             return
-        agent = self._make_agent()
-        start, summary = context.latest_summary(self.history)
-        msgs = [{"role": "system", "content": context.with_summary(self._system_prompt(agent), summary)}] + \
-            [self._api_message(m) for m in self.history[start:]]
-        base_url, tools, image_tokens = self.server.base_url, agent.tools if agent else None, self._image_tokens()
+        window, _budget = self._window({}, self._make_agent(), self.stop_event, None)
+        messages = window.plain()
 
         def done(total, err):
             if gen == self._meter_gen and not err:
                 self._ctx = (total, False)
                 self._draw_meter()
 
-        self.background(lambda: context.measure(base_url, msgs, tools, image_tokens)[0], done)
+        self.background(lambda: context.measure(window.base_url, messages, window.tools, window.image_tokens)[0], done)
 
     def _set_context(self, used: int):
         self._meter_gen += 1
@@ -1197,16 +1191,14 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._draw_meter()
 
     def _fix_meter_height(self):
-        """Zeile unter der Eingabe mit fester Höhe – änderte sie sich beim Moduswechsel, vermäße Tk den ganzen Verlauf
-        neu."""
+        """Feste Höhe: änderte sie sich beim Bereichswechsel, vermäße Tk den ganzen Verlauf neu."""
         m = self._meter
         m.update_idletasks()
         m.configure(height=max(w.winfo_reqheight() for w in m.winfo_children()) + 6)  # + Innenabstand unten
         m.pack_propagate(False)
 
     def _draw_meter(self):
-        """„Kontext 9.800 / 16.384 · 60 %“ mit kleinem Balken (ab 75 % orange, ab 90 % rot); im Teamwork der eigenen
-        KI."""
+        """„Kontext 9.800 / 16.384 · 60 %“ mit Balken; im Teamwork der eigenen KI."""
         c = self.ctx_bar
         c.delete("all")
         bg = self.theme.pal["bg"]
@@ -1235,14 +1227,14 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Rückgängig, Fassungen, Bearbeiten, Zitat
 
     def _undo_fn(self, msg: dict):
-        """Klick auf „Rückgängig“ – None, wenn nichts geändert, schon zurückgenommen oder der Checkpoint weg ist."""
+        """Klick auf „Rückgängig“; None, wenn es nichts zurückzunehmen gibt."""
         nr = msg.get("_checkpoint")
         if not nr or msg.get("_checkpoint_undone") or not (checkpoints.DIR / str(nr) / "stand.json").is_file():
             return None
         return lambda: self._undo_answer(msg)
 
     def _undo_answer(self, msg: dict):
-        """Datei-Änderungen einer Antwort rückgängig machen; der jetzige Stand wird vorher selbst gesichert."""
+        """Datei-Änderungen einer Antwort zurücknehmen; der jetzige Stand wird vorher gesichert."""
         title = tr('Änderungen rückgängig machen?')
         if self.busy:
             dialogs.showinfo(title, tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
@@ -1253,7 +1245,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         nr = msg.get("_checkpoint")
         try:
             data = checkpoints.load(nr)
-        except checkpoints.CheckpointError:
+        except ToolError:
             dialogs.showinfo(title, tr('Den alten Stand dieser Antwort gibt es nicht mehr – Monhip hebt nur die '
                                        'letzten {0} auf.', checkpoints.KEEP))
             return
@@ -1276,7 +1268,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.background(lambda: checkpoints.restore(nr, plattform.recycle, before=checkpoints.Checkpoint()), done)
 
     def _msg_actions(self, index: int) -> dict:
-        """„Kopieren“/„Bearbeiten“ unter der eigenen Nachricht index – und „‹ 2/3 ›“ bei mehreren Fassungen."""
+        """Aktionen unter der eigenen Nachricht index."""
         m = self.history[index] if index < len(self.history) else {}
         actions = {"on_edit": lambda new_text: self.edit_message(index, new_text)}
         if m.get("_variants"):
@@ -1285,13 +1277,13 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return actions
 
     def _tail(self, index: int) -> list[dict]:
-        """Verlauf ab Nachricht index als aufbewahrte Fassung (ohne die Fassungs-Liste selbst)."""
+        """Verlauf ab Nachricht index als Fassung zum Aufbewahren."""
         first = {k: v for k, v in self.history[index].items() if k not in ("_variants", "_variant")}
         return [first] + self.history[index + 1:]
 
     def switch_version(self, index: int, k: int):
-        """Zu einer anderen Fassung einer bearbeiteten Nachricht wechseln, samt Antworten danach. `_variants` = Verläufe
-        ab hier; an der Stelle `_variant` steht None (diese Fassung steht im Verlauf)."""
+        """Zu einer anderen Fassung einer bearbeiteten Nachricht wechseln, samt Antworten. `_variants`: Verläufe ab
+        hier, None an der Stelle `_variant` (diese Fassung steht im Verlauf)."""
         if self.busy:
             dialogs.showinfo("Monhip", tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
             return
@@ -1303,13 +1295,13 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         target, variants[k] = variants[k], None
         self.history = self.history[:index] + [{**target[0], "_variants": variants, "_variant": k}] + target[1:]
         y = self.chat.yview()[0]
-        self._save_chat(touch=False)  # Fassung wechseln ändert nicht die Reihenfolge der Chats
+        self._save_chat(touch=False)  # Reihenfolge der Chats bleibt
         self._render_history()
         self.view.scroll_to(y)
 
     def edit_message(self, index: int, new_text: str) -> bool:
-        """Eigene Nachricht ändern: die bisherige Fassung bleibt als Version (‹ 1/2 ›), das Modell antwortet auf die
-        neue. False = nicht möglich."""
+        """Eigene Nachricht ändern: die bisherige Fassung bleibt (‹ 1/2 ›), das Modell antwortet neu. False = geht
+        gerade nicht."""
         if self.busy:
             dialogs.showinfo("Monhip", tr('Bitte warten, bis die laufende Antwort fertig ist (oder „Stopp“).'))
             return False
@@ -1328,7 +1320,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                "_time": datetime.now().strftime(TIME_FMT)}
         if "_text" in old:
             msg["_text"] = new_text
-        # Bisherige Fassung samt Antworten als Version aufheben (‹ 1/2 ›); die neue ist die letzte
+        # bisherige Fassung samt Antworten aufheben; die neue ist die letzte
         variants = list(old.get("_variants") or [None])
         variants[old.get("_variant", 0)] = self._tail(index)
         msg["_variants"], msg["_variant"] = variants + [None], len(variants)
@@ -1340,7 +1332,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     @staticmethod
     def _with_quote(quote: str | None, text: str) -> str:
-        """So geht ein Zitat („Antworten“) ans Modell: als Block vor dem eigenen Text."""
+        """So geht ein Zitat ans Modell."""
         if not quote:
             return text
         block = "Ich beziehe mich auf diese Stelle deiner Antwort:\n" + "\n".join(
@@ -1353,7 +1345,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._render_attachments()
 
     def set_quote(self, text: str):
-        """„Antworten“ auf eine markierte Stelle: Zitat über dem Eingabefeld."""
         self.quote = text.strip()[:2000]
         self._render_attachments()
         self.input.focus_set()
@@ -1361,14 +1352,14 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Bestätigungen
 
     def _confirm_from_worker(self, title, text) -> str:
-        """Wird im Hintergrund-Thread aufgerufen und wartet auf die Antwort: "yes", "no" oder "all"."""
+        """Aus einem Hintergrund-Thread: wartet auf "yes", "no" oder "all"."""
         done, box = threading.Event(), {}
         self.events.put(("confirm", (title, text, done, box)))
         done.wait()
         return box.get("answer", "no")
 
     def ask_confirm(self, title: str, text: str) -> str:
-        """Bestätigungsdialog im aktuellen Design mit Vorschau (z. B. Dateiinhalt oder Befehl)."""
+        """Bestätigungsdialog mit Vorschau, z. B. Dateiinhalt oder Befehl."""
         win = dialogs.window(title, self.root, resizable=True)
         body = ttk.Frame(win, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
@@ -1404,13 +1395,13 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     # ================================================================ Event-Schleife
 
-    STREAM_EVENTS = {"assistant_start", "reasoning", "content", "tool_call", "tool_result", "stats", "info",
+    STREAM_EVENTS = {"assistant_start", "request", "reasoning", "content", "tool_call", "tool_result", "stats", "info",
                      "error", "confirm", "done", "usage", "compress", "compressed", "context_full", "progress"}
 
     def _poll_events(self):
         """Ereignisse aus den Threads abholen; die nächste Runde wird zuerst geplant (auch bei offenem Dialog)."""
         fast = self.busy or self.stream_q or self.room.ai_busy  # während einer Antwort flüssiger
-        # Kostet das Zeichnen viel, seltener ausgeben – mindestens die Hälfte der Zeit bleibt für Maus und Tastatur
+        # Zeichnen braucht höchstens die halbe Zeit, der Rest bleibt für Maus und Tastatur
         self.root.after(max(15, min(150, round(2000 * self._poll_cost))) if fast else 50, self._poll_events)
         started = time.perf_counter()
         try:
@@ -1424,7 +1415,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         try:
             while True:
                 kind, data = self.events.get_nowait()
-                if kind == "log":       # beim Laden kommen Hunderte Zeilen → gesammelt einfügen
+                if kind == "log":       # beim Laden kommen Hunderte Zeilen: gesammelt einfügen
                     logs.append(data)
                 elif kind in self.STREAM_EVENTS:
                     self.stream_q.append((kind, data))
@@ -1440,11 +1431,11 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         if kind == "call":
             fn, args = data
             fn(*args)
-        elif kind == "room":            # vom Gastgeber (RoomClient-Thread)
+        elif kind == "room":            # vom Gastgeber
             self.room.on_client_event(*data)
         elif kind == "room_ai":         # Antwort der eigenen KI im Raum
             self.room.on_ai_event(data)
-        elif kind == "room_ready":      # Raum erstellt / beigetreten (oder Fehler)
+        elif kind == "room_ready":      # Raum erstellt oder beigetreten
             self.room.on_ready(data)
 
     def _append_log(self, text: str):
@@ -1458,28 +1449,28 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Beenden
 
     def on_close(self):
-        self.station.shutdown()  # Freigabe beenden (bleibt eingeschaltet für den nächsten Start)
+        self.station.shutdown()  # bleibt für den nächsten Start eingeschaltet
         self.save_config()
-        self.root.withdraw()  # sofort weg – Server beenden und Raum schließen dauert evtl. ein paar Sekunden
+        self.root.withdraw()  # sofort weg; Server und Raum brauchen evtl. ein paar Sekunden
         self.stop_event.set()
-        if self._tor_job:  # Einrichten bzw. Starten von Tor abbrechen
+        if self._tor_job:
             self._tor_job.set()
-        self.tor_proc.stop()  # Monhips eigenes Tor (endet sonst spätestens mit Monhip von selbst)
+        self.tor_proc.stop()
         if self.expert_job:  # fertige Dateien sind gespeichert, nächstes Mal geht es weiter
             self.expert_job.stop_event.set()
         for cancel in self._downloads.values():
             cancel.set()
         self.recorder.cancel()
         self.speaker.shutdown()
-        if not self.busy:  # Rechenstand des offenen Chats sichern – das Fenster ist schon weg
+        if not self.busy:  # Rechenstand des offenen Chats sichern
             self._kv_save(self._kv_pending())
         self.room.ai_stop.set()
-        self.room.shutdown()  # Raum verlassen bzw. schließen (Verlauf bleibt)
-        prozesse.stop_all()   # Hintergrund-Prozesse des Agenten (Webserver usw.)
+        self.room.shutdown()
+        prozesse.stop_all()
         self.browser.shutdown()
         self.images.shutdown()
         self.server.stop()
-        chats.flush()  # im Hintergrund gespeicherte Chats fertig schreiben
+        chats.flush()
         self.root.destroy()
 
 
@@ -1487,10 +1478,10 @@ if __name__ == "__main__":
     try:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Monhip")  # Taskleiste: eigenes Symbol statt Python
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Monhip")  # Taskleiste: eigenes Symbol
     except Exception:
         pass
-    # Linux: Fensterklasse „Monhip“ (WM_CLASS) für den Desktop-Eintrag
+    # WM_CLASS für den Desktop-Eintrag unter Linux
     root = tk.Tk() if plattform.WINDOWS else tk.Tk(className="Monhip")
     App(root)
     root.mainloop()

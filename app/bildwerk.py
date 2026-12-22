@@ -1,25 +1,19 @@
-"""Viele Bilder auf einmal bearbeiten (Werkzeug bilder_bearbeiten): verkleinern, umwandeln, drehen – über PowerShell
-und System.Drawing, unter Linux mit Pillow. Ergebnisse in einen eigenen Ordner; Handyfotos werden nach EXIF gedreht."""
+"""Viele Bilder auf einmal bearbeiten (Werkzeug bilder_bearbeiten): verkleinern, umwandeln, drehen – Ergebnisse in einen
+eigenen Ordner."""
 
 import fnmatch
 import os
-import subprocess
-import tempfile
 from pathlib import Path
 
-import plattform
+import images
+from fehler import ToolError
 from i18n import tr
 from speicher import size_text
 
-SUFFIXES ={".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff"}
+SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff"}
 FORMATS = {"jpg": ".jpg", "jpeg": ".jpg", "png": ".png", "bmp": ".bmp", "gif": ".gif", "tif": ".tif",
            "tiff": ".tif"}
 MAX_IMAGES = 500
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-
-class BildError(Exception):
-    """Fehler, den das Modell als verständlichen Satz bekommt (wie agent.ToolError)."""
 
 
 def is_image(p: Path) -> bool:
@@ -31,7 +25,7 @@ def collect(items, resolve) -> list[Path]:
     freigegebenen Ordner."""
     items = [items] if isinstance(items, str) else list(items or [])
     if not items:
-        raise BildError("dateien ist leer – Bilder, Ordner oder Muster wie 'Fotos/*.jpg' angeben.")
+        raise ToolError("dateien ist leer – Bilder, Ordner oder Muster wie 'Fotos/*.jpg' angeben.")
     found, seen = [], set()
     for item in items:
         raw = str(item).strip().strip('"')
@@ -46,17 +40,17 @@ def collect(items, resolve) -> list[Path]:
             elif is_image(p):
                 hits = [p]
             elif p.exists():
-                raise BildError(f"{p.name} ist kein unterstütztes Bild (PNG, JPG, BMP, GIF, TIFF; kein HEIC/WebP).")
+                raise ToolError(f"{p.name} ist kein unterstütztes Bild (PNG, JPG, BMP, GIF, TIFF; kein HEIC/WebP).")
             else:
-                raise BildError(f"{p} gibt es nicht.")
+                raise ToolError(f"{p} gibt es nicht.")
         for h in sorted(hits, key=lambda x: x.name.lower()):
             if os.path.normcase(str(h)) not in seen:
                 seen.add(os.path.normcase(str(h)))
                 found.append(h)
     if not found:
-        raise BildError("Keine Bilder gefunden (unterstützt: PNG, JPG, BMP, GIF, TIFF).")
+        raise ToolError("Keine Bilder gefunden (unterstützt: PNG, JPG, BMP, GIF, TIFF).")
     if len(found) > MAX_IMAGES:
-        raise BildError(f"{len(found)} Bilder – höchstens {MAX_IMAGES} je Aufruf.")
+        raise ToolError(f"{len(found)} Bilder – höchstens {MAX_IMAGES} je Aufruf.")
     return found
 
 
@@ -64,21 +58,21 @@ def options(max_kante=None, format="", qualitaet=None, drehen=None) -> dict:
     """Geprüfte Einstellungen; mindestens eine Änderung muss dabei sein."""
     fmt = str(format or "").strip().lower().lstrip(".")
     if fmt and fmt not in FORMATS:
-        raise BildError(f"Format '{format}' gibt es nicht – möglich: jpg, png, bmp, gif, tif.")
+        raise ToolError(f"Format '{format}' gibt es nicht – möglich: jpg, png, bmp, gif, tif.")
     try:
         edge = int(max_kante) if max_kante not in (None, "", 0, "0") else 0
         quality = int(qualitaet) if qualitaet not in (None, "") else 85
         turn = int(drehen) if drehen not in (None, "") else 0
     except (TypeError, ValueError):
-        raise BildError("max_kante, qualitaet und drehen müssen Zahlen sein.") from None
+        raise ToolError("max_kante, qualitaet und drehen müssen Zahlen sein.") from None
     if edge and not 16 <= edge <= 20000:
-        raise BildError("max_kante zwischen 16 und 20000 Pixeln.")
+        raise ToolError("max_kante zwischen 16 und 20000 Pixeln.")
     if not 1 <= quality <= 100:
-        raise BildError("qualitaet zwischen 1 und 100.")
+        raise ToolError("qualitaet zwischen 1 und 100.")
     if turn % 360 not in (0, 90, 180, 270):
-        raise BildError("drehen nur um 90, 180 oder 270 Grad.")
+        raise ToolError("drehen nur um 90, 180 oder 270 Grad.")
     if not (edge or fmt or turn % 360 or qualitaet not in (None, "")):
-        raise BildError("Nichts zu tun – max_kante, format, qualitaet oder drehen angeben.")
+        raise ToolError("Nichts zu tun – max_kante, format, qualitaet oder drehen angeben.")
     return {"max": edge, "fmt": FORMATS.get(fmt, ""), "q": quality, "turn": turn % 360}
 
 
@@ -109,135 +103,19 @@ def plan(files: list[Path], target: Path, opts: dict) -> list[tuple[Path, Path]]
     return jobs
 
 
-def _ps(s) -> str:
-    return plattform.ps_quote(s)  # PowerShell-Zeichenkette in einfachen Anführungszeichen
-
-
-SCRIPT = r"""
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Drawing
-$jpgCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
-$exifFlip = @{ 2 = 'RotateNoneFlipX'; 3 = 'Rotate180FlipNone'; 4 = 'Rotate180FlipX'; 5 = 'Rotate90FlipX';
-               6 = 'Rotate90FlipNone'; 7 = 'Rotate270FlipX'; 8 = 'Rotate270FlipNone' }
-function Edit-Image($src, $dst, $max, $quality, $turn) {
-    $img = [System.Drawing.Image]::FromFile($src)
-    try {
-        if ($img.PropertyIdList -contains 0x0112) {
-            $flip = $exifFlip[[int]$img.GetPropertyItem(0x0112).Value[0]]
-            if ($flip) { $img.RotateFlip([System.Drawing.RotateFlipType]$flip) }
-        }
-        if ($turn) { $img.RotateFlip([System.Drawing.RotateFlipType]"Rotate$($turn)FlipNone") }
-        $w = $img.Width; $h = $img.Height
-        if ($max -gt 0 -and [Math]::Max($w, $h) -gt $max) {
-            $scale = $max / [Math]::Max($w, $h)
-            $w = [Math]::Max(1, [int][Math]::Round($w * $scale)); $h = [Math]::Max(1, [int][Math]::Round($h * $scale))
-        }
-        $bmp = New-Object System.Drawing.Bitmap $w, $h
-        try {
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.InterpolationMode = 'HighQualityBicubic'; $g.SmoothingMode = 'HighQuality'; $g.PixelOffsetMode = 'HighQuality'
-            $ext = [System.IO.Path]::GetExtension($dst).ToLower()
-            if ($ext -eq '.jpg' -or $ext -eq '.bmp') { $g.Clear([System.Drawing.Color]::White) }  # Transparenz → Weiß
-            $g.DrawImage($img, 0, 0, $w, $h)
-            $g.Dispose()
-            switch ($ext) {
-                '.jpg' {
-                    $params = New-Object System.Drawing.Imaging.EncoderParameters 1
-                    $params.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([long]$quality)
-                    $bmp.Save($dst, $jpgCodec, $params) }
-                '.png' { $bmp.Save($dst, [System.Drawing.Imaging.ImageFormat]::Png) }
-                '.bmp' { $bmp.Save($dst, [System.Drawing.Imaging.ImageFormat]::Bmp) }
-                '.gif' { $bmp.Save($dst, [System.Drawing.Imaging.ImageFormat]::Gif) }
-                default { $bmp.Save($dst, [System.Drawing.Imaging.ImageFormat]::Tiff) }
-            }
-        } finally { $bmp.Dispose() }
-        "OK`t$src`t$w`t$h"
-    } finally { $img.Dispose() }
-}
-"""
-
-
-def script(jobs, opts: dict) -> str:
-    calls = [f"try {{ Edit-Image {_ps(s)} {_ps(d)} {opts['max']} {opts['q']} {opts['turn']} }} "
-             f"catch {{ \"ERR`t\" + {_ps(s)} + \"`t\" + $_.Exception.Message }}" for s, d in jobs]
-    return SCRIPT + "\n".join(calls) + "\n"
-
-
-def run(jobs, opts: dict) -> tuple[list[tuple[Path, Path, str]], list[str]]:
-    """Führt das Skript aus (eine PowerShell für alle Bilder). → ([(Original, Ergebnis, 'B×H')], Fehler)"""
-    if not jobs:
-        return [], []
-    jobs[0][1].parent.mkdir(parents=True, exist_ok=True)
-    if not plattform.WINDOWS:
-        return run_pillow(jobs, opts)
-    # als Datei mit BOM, damit PowerShell 5.1 Umlaute in Pfaden liest (die Befehlszeile wäre zu kurz)
-    with tempfile.NamedTemporaryFile("w", suffix=".ps1", delete=False, encoding="utf-8-sig") as f:
-        f.write(script(jobs, opts))
-    try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                            f.name], capture_output=True, timeout=min(1800, 30 + 3 * len(jobs)),
-                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
-    finally:
-        Path(f.name).unlink(missing_ok=True)
-    return parse(r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"), jobs)
-
-
-SAVE_FORMATS = {".jpg": "JPEG", ".png": "PNG", ".bmp": "BMP", ".gif": "GIF", ".tif": "TIFF"}
-
-
-def run_pillow(jobs, opts: dict, image=None) -> tuple[list[tuple[Path, Path, str]], list[str]]:
-    """Wie run, aber mit Pillow (Linux): EXIF-Ausrichtung, drehen, verkleinern (Lanczos), Transparenz bei JPG/BMP auf
-    Weiß; EXIF-Daten werden nicht übernommen."""
-    if image is None:
-        try:
-            from PIL import Image as image
-        except ImportError:
-            return [], ["Unter Linux braucht das Bearbeiten von Bildern Pillow (Paket python3-pil)."]
-    from PIL import ImageOps
-    transpose = getattr(image, "Transpose", image)
-    turns = {90: transpose.ROTATE_270, 180: transpose.ROTATE_180, 270: transpose.ROTATE_90}  # im Uhrzeigersinn
-    lanczos = getattr(image, "Resampling", image).LANCZOS
+def run(jobs, opts: dict, stop=None) -> tuple[list[tuple[Path, Path, str]], list[str]]:
+    """→ ([(Original, Ergebnis, 'B×H')], Fehler). „Stopp“ bricht zwischen zwei Bildern ab."""
     done, errors = [], []
     for src, dst in jobs:
+        if stop is not None and stop.is_set():
+            errors.append("Vom Nutzer gestoppt.")
+            break
         try:
-            with image.open(src) as img:
-                img = ImageOps.exif_transpose(img)
-                if opts["turn"]:
-                    img = img.transpose(turns[opts["turn"]])
-                w, h = img.size
-                if opts["max"] and max(w, h) > opts["max"]:
-                    scale = opts["max"] / max(w, h)
-                    w, h = max(1, round(w * scale)), max(1, round(h * scale))
-                    img = img.resize((w, h), lanczos)
-                fmt = SAVE_FORMATS.get(dst.suffix.lower(), "TIFF")
-                if fmt in ("JPEG", "BMP"):
-                    rgba = img.convert("RGBA")
-                    flat = image.new("RGB", rgba.size, (255, 255, 255))
-                    flat.paste(rgba, mask=rgba.getchannel("A"))
-                    img = flat
-                elif img.mode not in ("RGB", "RGBA", "L", "LA", "P"):
-                    img = img.convert("RGBA")
-                extra = {"quality": opts["q"], "optimize": True} if fmt == "JPEG" else {}
-                img.save(dst, fmt, **extra)
+            w, h = images.convert(src, dst, opts["max"], opts["max"], opts["turn"], opts["q"])
             done.append((src, dst, f"{w}×{h}"))
-        except Exception as e:  # beschädigt, kein Bild, kein Platz …
-            Path(dst).unlink(missing_ok=True)
+        except (OSError, ValueError) as e:
+            dst.unlink(missing_ok=True)
             errors.append(f"{src.name}: {e}")
-    return done, errors
-
-
-def parse(stdout: str, stderr: str, jobs) -> tuple[list[tuple[Path, Path, str]], list[str]]:
-    target = {os.path.normcase(str(s)): d for s, d in jobs}
-    done, errors = [], []
-    for line in stdout.replace("\r\n", "\n").splitlines():
-        parts = line.lstrip("﻿").split("\t")
-        if parts[0] == "OK" and len(parts) == 4 and os.path.normcase(parts[1]) in target:
-            done.append((Path(parts[1]), target[os.path.normcase(parts[1])], f"{parts[2]}×{parts[3]}"))
-        elif parts[0] == "ERR" and len(parts) >= 3:
-            errors.append(f"{Path(parts[1]).name}: {' '.join(parts[2:]).strip()}")
-    if not done and not errors:
-        errors.append("PowerShell lieferte kein Ergebnis: " + (stderr.strip()[:300] or "(keine Meldung)"))
     return done, errors
 
 

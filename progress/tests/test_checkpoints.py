@@ -1,16 +1,14 @@
 """Tests für app/checkpoints.py (in einem temporären Ordner, Papierkorb simuliert):
 python -m unittest discover -s progress/tests -p test_checkpoints.py"""
-import importlib.util
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))  # checkpoints importiert i18n
-spec = importlib.util.spec_from_file_location("checkpoints", Path(__file__).resolve().parents[2] / "app" / "checkpoints.py")
-c = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(c)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+import checkpoints as c  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 class Checkpoints(unittest.TestCase):
@@ -107,7 +105,7 @@ class Checkpoints(unittest.TestCase):
         assert any(ln.startswith("✗") and "gibt es nicht mehr" in ln for ln in lines), lines  # Meldung statt Absturz
 
     def test_unknown_number(self):
-        with self.assertRaises(c.CheckpointError) as cm:
+        with self.assertRaises(ToolError) as cm:
             c.load(999, self.base)
         assert "checkpoints_liste" in str(cm.exception)
 

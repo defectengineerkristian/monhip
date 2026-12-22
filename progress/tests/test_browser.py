@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 import agent
 import browser
 import browserpanel
+import werkzeugtexte
+from fehler import ToolError
 
 PAGE = {"url": "https://example.org/login", "title": "Anmelden", "text": "Willkommen\n\n\n\nBitte anmelden.",
         "items": [{"nr": 1, "kind": "link", "label": "Startseite", "value": "", "href": "https://example.org/",
@@ -38,7 +40,7 @@ class Urls(unittest.TestCase):
 
     def test_only_http(self):
         for bad in ("", "javascript:alert(1)", "file:///C:/Windows/win.ini", "data:text/html,<b>x</b>"):
-            with self.subTest(url=bad), self.assertRaises(browser.BrowserError):
+            with self.subTest(url=bad), self.assertRaises(ToolError):
                 browser.normalize_url(bad)
 
 
@@ -103,22 +105,22 @@ class HostProtocol(unittest.TestCase):
         self.assertEqual([e["event"] for e in self.events[:2]], ["ready", "loaded"])
 
     def test_error_and_timeout(self):
-        with self.assertRaisesRegex(browser.BrowserError, "kaputt"):
+        with self.assertRaisesRegex(ToolError, "kaputt"):
             self.host.request("fail")
-        with self.assertRaisesRegex(browser.BrowserError, "antwortet nicht"):
+        with self.assertRaisesRegex(ToolError, "antwortet nicht"):
             self.host.request("slow", timeout=0.3)
         self.assertEqual(self.host.request("read")["op"], "read")  # danach geht es normal weiter
 
     def test_exit_releases_waiters(self):
         t = time.monotonic()
-        with self.assertRaisesRegex(browser.BrowserError, "geschlossen"):
+        with self.assertRaisesRegex(ToolError, "geschlossen"):
             self.host.request("die", timeout=20)
         self.assertLess(time.monotonic() - t, 10)
         deadline = time.monotonic() + 5
         while self.host.running() and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertFalse(self.host.running())
-        with self.assertRaises(browser.BrowserError):
+        with self.assertRaises(ToolError):
             self.host.request("read")
 
 
@@ -176,9 +178,9 @@ class Tools(unittest.TestCase):
 
     def test_password_and_missing_elements(self, _available):
         tools, _panel = self.tools(type={"result": "password"}, click={"result": "missing"})
-        with self.assertRaisesRegex(browser.BrowserError, "Passwörter gibt der Nutzer selbst ein"):
+        with self.assertRaisesRegex(ToolError, "Passwörter gibt der Nutzer selbst ein"):
             tools.type(3, "geheim")
-        with self.assertRaisesRegex(browser.BrowserError, "gibt es nicht"):
+        with self.assertRaisesRegex(ToolError, "gibt es nicht"):
             tools.click(9)
 
     def test_ask_user_done_cancel_and_stop(self, _available):
@@ -196,7 +198,7 @@ class Tools(unittest.TestCase):
     def test_not_installed(self, available):
         available.return_value = False
         tools, _panel = self.tools()
-        with self.assertRaisesRegex(browser.BrowserError, "nicht eingerichtet"):
+        with self.assertRaisesRegex(ToolError, "nicht eingerichtet"):
             tools.open("example.org")
 
 
@@ -214,8 +216,8 @@ class AgentTools(unittest.TestCase):
         browser_only = agent.Agent(lambda *a: "yes", web_access=True, browser=tools)
         self.assertFalse(names(browser_only) & {"web_search", "fetch_url"})
         self.assertIn("browser_oeffnen", names(browser_only))
-        self.assertIn(agent.BROWSER_OPEN_PROMPT, browser_only.system_prompt())
-        self.assertNotIn(agent.WEB_PROMPT, browser_only.system_prompt())
+        self.assertIn(werkzeugtexte.BROWSER_OPEN_PROMPT, browser_only.system_prompt())
+        self.assertNotIn(werkzeugtexte.WEB_PROMPT, browser_only.system_prompt())
         tools.is_open.return_value = False  # Einstellung „über den Browser“: auch wenn er gerade zu ist
         setting = agent.Agent(lambda *a: "yes", web_access=True, browser=tools, browser_only=True)
         self.assertFalse(names(setting) & {"web_search", "fetch_url"})
@@ -236,7 +238,7 @@ class AgentTools(unittest.TestCase):
         self.assertEqual(asked[0], ("Im Browser klicken?", "[5] Knopf: Kaufen"))
         tools.read.return_value = "Seite"
         self.assertEqual(a.execute("browser_lesen", "{}"), "Seite")  # lesen fragt nicht
-        tools.ask_user.side_effect = browser.BrowserError("weg")
+        tools.ask_user.side_effect = ToolError("weg")
         self.assertEqual(a.execute("browser_nutzer_fragen", json.dumps({"nachricht": "x"})), "Fehler: weg")
 
 
@@ -253,7 +255,7 @@ class Install(unittest.TestCase):
 
     def test_linux_points_to_packages(self):
         with mock.patch.object(browser.plattform, "WINDOWS", False), \
-                self.assertRaisesRegex(browser.BrowserError, "apt install python3-webview"):
+                self.assertRaisesRegex(ToolError, "apt install python3-webview"):
             browser.install()
 
 

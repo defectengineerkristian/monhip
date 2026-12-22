@@ -1,8 +1,5 @@
-"""Konfiguration: Datenordner, config.json, Modellordner und die Voreinstellungen (DEFAULTS). Wird nach
-i18n.initialize importiert (DEFAULTS enthält die Oberflächensprache). Tests setzen APP_DIR, CONFIG_FILE und
-MODEL_DIR hier um – deshalb lesen alle Module sie als konfig.X."""
-
-from i18n import get_language, resolve_language
+"""Datenordner, config.json, Modellordner und Voreinstellungen (DEFAULTS); nach i18n.initialize importieren. Tests
+setzen APP_DIR, CONFIG_FILE und MODEL_DIR um – deshalb lesen alle Module sie als konfig.X."""
 
 import json
 from pathlib import Path
@@ -11,77 +8,79 @@ import hoerbuch
 import plattform
 import sdcpp
 import spracherkennung as speech
+from i18n import get_language, resolve_language
 
-APP_DIR = plattform.DATA_DIR  # Daten neben dem Programm, unter Linux installiert im Benutzerordner
+APP_DIR = plattform.DATA_DIR
 CONFIG_FILE = APP_DIR / "config.json"
 MODEL_DIR = APP_DIR / "modelle"  # wird immer durchsucht, Ziel für Downloads
 
+SYSTEM_PROMPTS = {"de": "Du bist ein hilfreicher Assistent. Antworte auf Deutsch.",
+                  "en": "You are a helpful assistant. Answer in the user's language."}
 DEFAULTS = {
     "ui_language": get_language(),
     "folders": [],                 # weitere Modellordner
     "extra_models": [],
     "server_exe": "",
-    "ctx": 16384,                  # Kontext in Tokens (Einstellungen → Modelle)
+    "ctx": 16384,
     "ngl": "auto",
     "temperature": 0.7,
-    "max_tokens": 4096,
-    # gegen Denkschleifen (Qwen wiederholt sonst endlos Sätze im Denkprozess; von Qwen empfohlen, beim Programmieren
-    # eher 0)
+    "max_tokens": 8192,            # Denken und Antwort zusammen
+    # gegen Denkschleifen bei Qwen
     "presence_penalty": 1.5,
+    "think_limit": "normal",       # off | short | normal | none (backend.think_params)
     "extra_args": "",
-    "vision": True,                # mmproj neben dem Modell mitladen
+    "vision": True,
     "image_tokens": 2048,
-    "system_prompt": "Du bist ein hilfreicher Assistent. Antworte auf Deutsch.",
+    "system_prompt": SYSTEM_PROMPTS[get_language()],
     "think_titles": True,
-    "notify_done": True,  # Benachrichtigung, wenn etwas fertig ist und Monhip im Hintergrund liegt
-    "auto_compress": True,         # ältere Unterhaltung zusammenfassen, wenn der Kontext knapp wird
-    "kv_save": True,               # Rechenstand langer Chats speichern (rechenstand.py)
+    "notify_done": True,
+    "auto_compress": True,
+    "kv_save": True,               # rechenstand.py
     "agent_enabled": False,        # Dateien & Ordner
-    "agent_commands": True,        # PowerShell & Python
-    "git_enabled": False,          # Git & GitHub (nur zusammen mit Dateien & Ordner)
-    "tool_groups": {},             # Werkzeuggruppen (agent.TOOL_GROUPS): Name → an/aus, fehlend = an
+    "agent_commands": True,
+    "git_enabled": False,
+    "tool_groups": {},             # werkzeugtexte.TOOL_GROUPS: Name → an/aus, fehlend = an
     "agent_workspace": str(plattform.desktop_dir() / "Agent-Arbeitsordner"),
     "agent_folders": [],
     "agent_confirm": True,
     "web_enabled": True,
-    "web_via_browser": True,  # mit eingerichtetem Browser geht das Modell nur über ihn ins Netz
-    "web_route": "direct",         # Suchen über: direct (DuckDuckGo direkt) | tor (über Tor, web.use_tor)
+    "web_via_browser": True,
+    "web_route": "direct",         # direct | tor
     "memory_enabled": True,
     "reminders_enabled": True,
     "screenshots_enabled": False,
-    "control_enabled": False,       # Programme bedienen (steuerung.py) – aus, bis der Nutzer es einschaltet
+    "control_enabled": False,       # steuerung.py
     "speech_model": speech.DEFAULT_MODEL,
-    "speech_language": "de",
-    "tts_voice": "",  # Stimme fürs Vorlesen; leer = passend zur Oberfläche
+    "speech_language": get_language(),
+    "tts_voice": "",  # leer = passend zur Oberfläche
     "tts_speed": "normal",         # slow | normal | fast
-    "tts_auto": False,             # jede Antwort gleich vorlesen (im Gesprächsmodus immer)
-    "audiobook_voice": hoerbuch.DEFAULT_VOICE,  # Stimme für hoerbuch_erstellen (hoerbuch.VOICES)
+    "tts_auto": False,
+    "audiobook_voice": hoerbuch.DEFAULT_VOICE,  # hoerbuch.VOICES
     "last_model": "",
-    "theme": "",                   # selbst gewähltes Design (themes.THEMES); leer = wie das System
+    "theme": "",                   # themes.THEMES; leer = wie das System
     "reduce_motion": False,
     # Teamwork
     "mode": "chat",
     "room_name": "",
     "room_ai": "",
-    "room_mode": "limited",  # Erlaubnis der eigenen KI im Teamwork: all | limited | strict
-    "client_id": "",               # Kennung dieser Installation (Wiederbeitritt nach Neustart)
-    # Rechenstation: Freigabe dieses PCs, gekoppelte Geräte und genutzte PCs (mit Schlüssel – config.json nie
-    # weitergeben)
+    "room_mode": "limited",  # all | limited | strict
+    "client_id": "",               # Kennung dieser Installation
+    # Rechenstation – mit Schlüsseln: config.json nie weitergeben
     "freigabe": {},
     "freigabe_geraete": {},
     "rechenstationen": [],
-    # Medien – Bilder und Videos (bilder.py, sdcpp.py, videos.py)
+    # Medien
     "image_model": sdcpp.DEFAULT_MODEL,
-    "image_format": "square",      # bilder.FORMATS
+    "image_format": "square",      # medien.FORMATS
     "image_count": 1,
-    "image_unload": "ask",         # Sprachmodell für Bilder und Videos entladen: ask (nachfragen) | auto
+    "image_unload": "ask",         # ask | auto: Sprachmodell für Bilder und Videos entladen
     "video_model": sdcpp.DEFAULT_VIDEO_MODEL,
-    "video_format": "landscape",   # sdcpp.VIDEO_MODELS[…]["sizes"]: landscape | portrait
-    "video_seconds": 3,            # Länge in Sekunden (sdcpp.video_lengths)
-    # Updates: beim Start fragen? „Nein danke“ → False bis zur nächsten Version (update_seen_version)
+    "video_format": "landscape",   # landscape | portrait
+    "video_seconds": 3,
+    # „Nein danke“ → False bis zur nächsten Version (update_seen_version)
     "update_prompt": True,
     "update_seen_version": "",
-    "upscale_model": "photo",      # hochskalieren.UPSCALERS: photo | art
+    "upscale_model": "photo",      # hochskalieren.UPSCALERS
     "upscale_factor": 4,           # hochskalieren.FACTORS
 }
 
@@ -90,19 +89,26 @@ def load_config() -> dict:
     cfg = json.loads(json.dumps(DEFAULTS))  # tiefe Kopie
     try:
         cfg.update(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+    except OSError:
         pass
+    except (TypeError, ValueError):  # z. B. ein Tippfehler von Hand: aufheben statt überschreiben
+        try:
+            CONFIG_FILE.replace(CONFIG_FILE.with_name("config.defekt.json"))
+        except OSError:
+            pass
     cfg["ui_language"] = resolve_language(cfg.get("ui_language"))
-    # Alte Einträge aus der Zeit mit LM Studio verwerfen
+    if cfg["system_prompt"] in SYSTEM_PROMPTS.values():  # nicht geändert: folgt der Oberfläche
+        cfg["system_prompt"] = SYSTEM_PROMPTS[cfg["ui_language"]]
+    # Einträge aus der Zeit mit LM Studio
     if ".lmstudio" in cfg["server_exe"].lower():
         cfg["server_exe"] = ""
     cfg["folders"] = [f for f in cfg["folders"] if ".lmstudio" not in f.lower() and not same_path(f, MODEL_DIR)]
     cfg["extra_models"] = [f for f in cfg["extra_models"] if ".lmstudio" not in f.lower()]
     cfg.pop("show_thinking", None)
-    cfg.pop("room_tools", None)  # veraltet (bis 28.10.2026): die KI im Raum hat immer alle Werkzeuge (room_mode)
+    cfg.pop("room_tools", None)
     if cfg.get("room_mode") not in ("all", "limited", "strict"):
         cfg["room_mode"] = DEFAULTS["room_mode"]
-    try:  # „auto“ (bis 27.10.2026 Standard) gibt es nicht mehr → Standardwert
+    try:  # „auto“ gibt es nicht mehr
         cfg["ctx"] = int(cfg["ctx"])
     except (TypeError, ValueError):
         cfg["ctx"] = DEFAULTS["ctx"]
@@ -110,4 +116,4 @@ def load_config() -> dict:
 
 
 def same_path(a, b) -> bool:
-    return Path(a) == Path(b)  # unter Windows ohne Groß-/Kleinschreibung, / und \ gleich
+    return Path(a) == Path(b)  # unter Windows ohne Groß-/Kleinschreibung

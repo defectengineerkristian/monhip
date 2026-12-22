@@ -126,7 +126,6 @@ class Runtime(unittest.TestCase):
         with mock.patch.object(sdcpp, "model_ready", return_value=True), \
                 mock.patch.object(sdcpp, "_free_port", return_value=54416), \
                 mock.patch.object(sdcpp, "_request", return_value={"state": "ready"}), \
-                mock.patch.object(backend, "_end_with_app", return_value=True), \
                 mock.patch.object(sdcpp.llamacpp, "detect_gpu", return_value=("amd", "AMD Radeon RX 9070 XT", None)), \
                 mock.patch.object(sdcpp.plattform, "popen", return_value=proc) as popen, \
                 mock.patch.object(rocm_runtime, "probe") as probe:
@@ -150,7 +149,6 @@ class Runtime(unittest.TestCase):
         with mock.patch.object(sdcpp, "model_ready", return_value=True), \
                 mock.patch.object(sdcpp, "_free_port", return_value=54416), \
                 mock.patch.object(sdcpp, "_request", return_value={"state": "ready"}), \
-                mock.patch.object(backend, "_end_with_app", return_value=True), \
                 mock.patch.object(sdcpp.llamacpp, "detect_gpu", return_value=("amd", "AMD Radeon RX 9070 XT", None)), \
                 mock.patch.object(sdcpp.plattform, "popen", return_value=proc) as popen, \
                 mock.patch.object(rocm_runtime, "probe", return_value="Windows 126"):

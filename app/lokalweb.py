@@ -10,16 +10,13 @@ import urllib.request
 from urllib.parse import urlsplit
 
 import web
+from fehler import ToolError
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 BLOCKED_PORTS = {47821, 47822}   # Teamwork und Rechenstation von Monhip selbst
 MAX_BODY = 2_000_000
 MAX_SHOW = 6000
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
-
-
-class LocalError(Exception):
-    pass
 
 
 def check_url(url: str) -> tuple[str, int]:
@@ -30,13 +27,13 @@ def check_url(url: str) -> tuple[str, int]:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if parts.scheme not in ("http", "https") or not (host in LOCAL_HOSTS or host.endswith(".localhost")):
-        raise LocalError("Nur Adressen auf diesem PC (localhost, 127.0.0.1) – für das Internet gibt es fetch_url.")
+        raise ToolError("Nur Adressen auf diesem PC (localhost, 127.0.0.1) – für das Internet gibt es fetch_url.")
     try:
         port = parts.port or (443 if parts.scheme == "https" else 80)
     except ValueError:
-        raise LocalError("Ungültiger Port in der Adresse.") from None
+        raise ToolError("Ungültiger Port in der Adresse.") from None
     if port in BLOCKED_PORTS:
-        raise LocalError(f"Port {port} gehört zu Monhip selbst.")
+        raise ToolError(f"Port {port} gehört zu Monhip selbst.")
     if host == "0.0.0.0":
         url = url.replace("0.0.0.0", "127.0.0.1", 1)
     return url, port
@@ -61,7 +58,7 @@ def _reachable(url: str) -> tuple[str, str | None]:
 def fetch(url: str, method: str = "GET", data: str | None = None, timeout: float = 15) -> str:
     method = (method or "GET").upper()
     if method not in METHODS:
-        raise LocalError(f"Methode {method} gibt es hier nicht ({', '.join(METHODS)}).")
+        raise ToolError(f"Methode {method} gibt es hier nicht ({', '.join(METHODS)}).")
     body, headers = None, {"User-Agent": "Monhip-Test", "Accept": "*/*"}
     if data not in (None, ""):
         body = str(data).encode("utf-8")
@@ -84,10 +81,10 @@ def fetch(url: str, method: str = "GET", data: str | None = None, timeout: float
         resp = e  # Fehlerseiten zeigen – gerade dort steht, was schiefgeht
     except urllib.error.URLError as e:
         reason = getattr(e, "reason", e)
-        raise LocalError(f"Keine Antwort von {url} ({reason}) – läuft der Server? prozess_ausgabe zeigt seine "
-                         "Ausgabe.") from None
+        raise ToolError(f"Keine Antwort von {url} ({reason}) – läuft der Server? prozess_ausgabe zeigt seine "
+                        "Ausgabe.") from None
     except (TimeoutError, OSError) as e:
-        raise LocalError(f"Keine Antwort von {url} innerhalb von {timeout:.0f} s ({e}).") from None
+        raise ToolError(f"Keine Antwort von {url} innerhalb von {timeout:.0f} s ({e}).") from None
     with resp:
         raw = resp.read(MAX_BODY + 1) if method != "HEAD" else b""
         ms = (time.monotonic() - t) * 1000

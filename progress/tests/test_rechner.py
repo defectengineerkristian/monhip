@@ -1,13 +1,19 @@
 """Tests für app/rechner.py: python -m unittest discover -s progress/tests -p test_rechner.py"""
-import importlib.util
+import sys
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
-spec = importlib.util.spec_from_file_location("rechner", Path(__file__).resolve().parents[2] / "app" / "rechner.py")
-r = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(r)
-r.TODAY = date(2026, 10, 27)  # ein Dienstag
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+import rechner as r  # noqa: E402
+from fehler import ToolError  # noqa: E402
+
+
+def setUpModule():
+    today = mock.patch.object(r, "TODAY", date(2026, 10, 27))  # ein Dienstag
+    today.start()
+    unittest.addModuleCleanup(today.stop)
 
 
 def result(expr: str) -> str:
@@ -19,7 +25,7 @@ def result(expr: str) -> str:
 def fails(expr: str, hint: str):
     try:
         r.rechnen(expr)
-    except r.RechenError as e:
+    except ToolError as e:
         assert hint in str(e), (expr, str(e))
         return
     raise AssertionError(f"kein Fehler bei {expr!r}")

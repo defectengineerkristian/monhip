@@ -8,16 +8,12 @@ import threading
 import time
 
 import plattform
-from backend import _end_with_app
+from fehler import ToolError
 
 MAX_RUNNING = 5
 KEEP_BYTES = 200_000    # so viel Ausgabe je Prozess bleibt im Speicher (das Ende)
 READ_CHARS = 4000       # prozess_ausgabe: höchstens so viel auf einmal (das Neueste)
 MAX_WAIT = 30
-
-
-class ProzessError(Exception):
-    """Fehler, den das Modell als verständlichen Satz bekommt (wie agent.ToolError)."""
 
 
 def _duration(seconds: float) -> str:
@@ -34,7 +30,6 @@ class Prozess:
         # eigene Prozessgruppe (stop beendet Unterprozesse mit); endet mit Monhip, auch nach einem Absturz
         self.proc = plattform.popen(argv, bound=True, group=True, cwd=cwd, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
-        _end_with_app(self.proc)
         self._buf = bytearray()
         self._dropped = 0       # so viele Bytes vom Anfang sind schon verworfen
         self._read = 0          # bis hierher hat das Modell gelesen (absolut)
@@ -114,8 +109,8 @@ _lock = threading.Lock()
 def start(argv: list[str], cwd, name: str, env: dict | None = None) -> Prozess:
     with _lock:
         if sum(p.running() for p in _procs.values()) >= MAX_RUNNING:
-            raise ProzessError(f"Es laufen schon {MAX_RUNNING} Hintergrund-Prozesse – erst einen mit "
-                               "prozess_stoppen beenden.")
+            raise ToolError(f"Es laufen schon {MAX_RUNNING} Hintergrund-Prozesse – erst einen mit "
+                            "prozess_stoppen beenden.")
         nr = max(_procs, default=0) + 1
         p = _procs[nr] = Prozess(nr, " ".join(str(name).split())[:60] or f"Prozess {nr}", argv, cwd, env)
     return p
@@ -125,7 +120,7 @@ def get(nr) -> Prozess:
     try:
         return _procs[int(str(nr).lstrip("#[").rstrip("]"))]
     except (KeyError, ValueError):
-        raise ProzessError(f"Einen Prozess [{nr}] gibt es nicht.\n{listing()}") from None
+        raise ToolError(f"Einen Prozess [{nr}] gibt es nicht.\n{listing()}") from None
 
 
 def items() -> list[Prozess]:

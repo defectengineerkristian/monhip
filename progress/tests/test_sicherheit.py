@@ -28,6 +28,8 @@ import images  # noqa: E402
 import plattform  # noqa: E402
 import teamwork_netz as room  # noqa: E402
 import web  # noqa: E402
+import dateien  # noqa: E402
+from fehler import ToolError  # noqa: E402
 
 
 def _raw(port: int, request: bytes) -> bytes:
@@ -132,7 +134,7 @@ class GuestPaths(unittest.TestCase):
                     {"kind": "file", "base": "../x", "files": [["../x", 1]]},
                     {"kind": "file", "base": "a.txt", "files": [["b.txt", 1]]},
                     {"kind": "?", "base": ".", "files": []}):
-            with self.assertRaises(agent.ToolError, msg=bad):
+            with self.assertRaises(ToolError, msg=bad):
                 tree(bad)
 
 
@@ -204,8 +206,6 @@ class _FakeLlama(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/tokenize":
             self._send(200, json.dumps({"tokens": list(range(len(body["content"].split())))}).encode())
-        elif not body.get("stream"):  # z. B. bilder.improve_prompt
-            self._send(200, json.dumps({"choices": [{"message": {"content": "„Ein Leuchtturm“"}}]}).encode())
         else:
             chunks = [{"choices": [{"delta": {"content": "Hal"}}]}, {"choices": [{"delta": {"content": "lo"}}]}]
             sse = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
@@ -234,9 +234,9 @@ class LocalModelServer(unittest.TestCase):
         self.assertEqual((text, calls), ("Hallo", []))
 
     def test_improve_prompt_uses_the_key(self):
-        import bilder  # „Beschreibung verbessern“ (v1.5) – ohne Schlüssel lehnte llama-server sie ab
+        import medien  # „Beschreibung verbessern“ (v1.5) – ohne Schlüssel lehnte llama-server sie ab
         with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}):
-            self.assertEqual(bilder.improve_prompt(self.url, "Leuchtturm"), "Ein Leuchtturm")
+            self.assertEqual(medien.improve_prompt(self.url, "Leuchtturm"), "Hallo")
 
     def test_image_server_requests_bypass_proxies(self):
         import sdcpp
@@ -266,10 +266,10 @@ class FileSearch(unittest.TestCase):
                 os.symlink(outside / "ordner", base / "linkordner", target_is_directory=True)
             except (OSError, NotImplementedError):
                 self.skipTest("Verknüpfungen lassen sich hier nicht anlegen")
-            found = agent.search_files(base, "*", "passwort")
+            found = dateien.search_files(base, "*", "passwort")
             self.assertIn("sub/a.txt:1: hier PASSWORT=gut", found)
             self.assertNotIn("xyz", found)
-            listing = agent.list_directory(base, 3)
+            listing = dateien.list_directory(base, 3)
             self.assertIn("[D] linkordner/", listing)
             self.assertNotIn("innen.txt", listing)  # Verknüpfungen auf Ordner werden nicht betreten
 
@@ -279,9 +279,9 @@ class FileSearch(unittest.TestCase):
             for rel in ("a.py", "x/b.py", "x/y/c.md", "node_modules/z.py", "x/.git/d.py", "Gross.PY"):
                 (base / rel).parent.mkdir(parents=True, exist_ok=True)
                 (base / rel).write_text("Zeile eins\nTreffer HIER\n" * 3)
-            out = agent.search_files(base, "*.py", title="T").splitlines()  # Reihenfolge wie im Dateisystem
+            out = dateien.search_files(base, "*.py", title="T").splitlines()  # Reihenfolge wie im Dateisystem
             self.assertEqual((out[0], sorted(out[1:])), ("Suche in T:", ["Gross.PY", "a.py", "x/b.py"]))
-            out = agent.search_files(base, "x/*", "treffer", title="T").splitlines()
+            out = dateien.search_files(base, "x/*", "treffer", title="T").splitlines()
             self.assertEqual(out[0], "Suche in T:")
             self.assertEqual(sorted(out[1:]), sorted([f"x/b.py:{i}: Treffer HIER" for i in (2, 4, 6)]
                                                       + [f"x/y/c.md:{i}: Treffer HIER" for i in (2, 4, 6)]))
@@ -290,9 +290,9 @@ class FileSearch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "riesig.log"
             with open(p, "wb") as f:
-                f.truncate(agent.TEXT_FILE_MAX + 1)
-            with self.assertRaises(agent.ToolError):
-                agent._read_text_file(p)
+                f.truncate(dateien.TEXT_FILE_MAX + 1)
+            with self.assertRaises(ToolError):
+                dateien.read_text(p)
 
 
 class DownloadChecksum(unittest.TestCase):
@@ -425,7 +425,7 @@ class GalleryFiles(unittest.TestCase):
 
 class GalleryLabels(unittest.TestCase):
     def test_short_finds_the_same_cut_as_before(self):
-        import bilder
+        import medien
 
         class Font:  # Zeichen unterschiedlich breit, wie in einer echten Schrift
             calls = 0
@@ -446,9 +446,9 @@ class GalleryLabels(unittest.TestCase):
         texts = ["", "kurz", "a cinematic photo of an old lighthouse " * 30, "x" * 2000, "Wort  mit   Lücken " * 9]
         for width in (1, 30, 152, 400):
             for text in texts:
-                self.assertEqual(bilder.short(text, font, width), old_short(text, font, width), (width, text[:20]))
+                self.assertEqual(medien.short(text, font, width), old_short(text, font, width), (width, text[:20]))
         Font.calls = 0
-        bilder.short("a cinematic photo of an old lighthouse " * 30, font, 152)
+        medien.short("a cinematic photo of an old lighthouse " * 30, font, 152)
         self.assertLess(Font.calls, 20)  # vorher über tausend Messungen
 
 

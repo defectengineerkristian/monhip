@@ -24,6 +24,7 @@ APP = Path(__file__).resolve().parents[2] / "app"
 sys.path.insert(0, str(APP))
 
 import plattform
+import werkzeugtexte
 
 LINUX = plattform.LINUX
 
@@ -354,13 +355,12 @@ class Downloads(unittest.TestCase):
 
     def test_library_dirs_include_old_cudart_subfolder(self):
         """Installationen von vor der Korrektur: CUDA-Laufzeit in cudart-…/ – kommt mit in LD_LIBRARY_PATH."""
-        import backend
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / "cudart-llama-b1").mkdir()
             (d / "cudart-llama-b1" / "libcudart.so.13").write_bytes(b"")
             (d / "leer").mkdir()
-            self.assertEqual(backend.library_dirs(d), [str(d), str(d / "cudart-llama-b1")])
+            self.assertEqual(plattform.library_dirs(d), [str(d), str(d / "cudart-llama-b1")])
 
     def test_zip_gets_executable_bit(self):
         import downloads
@@ -402,7 +402,7 @@ class LinuxMedia(unittest.TestCase):
         import images
         doc = images.read(self.photo(), self.dir / "vorschau.png", 100)
         self.assertEqual(doc.image, (800, 400))
-        self.assertEqual(images.png_size(self.dir / "vorschau.png"), (100, 50))
+        self.assertEqual(images.size(self.dir / "vorschau.png"), (100, 50))
 
     def test_bildwerk_with_pillow(self):
         if not importlib.util.find_spec("PIL"):
@@ -520,9 +520,9 @@ class Prompts(unittest.TestCase):
 
     def test_off_hint_without_window_control(self):
         import agent
-        self.assertEqual(agent.off_hint(True, False, True, can_control=False), "")
-        self.assertNotIn("Programme bedienen", agent.off_hint(False, False, True, can_control=False))
-        self.assertIn("Programme bedienen", agent.off_hint(True, False, True, can_control=True))
+        self.assertEqual(werkzeugtexte.off_hint(True, False, True, can_control=False), "")
+        self.assertNotIn("Programme bedienen", werkzeugtexte.off_hint(False, False, True, can_control=False))
+        self.assertIn("Programme bedienen", werkzeugtexte.off_hint(True, False, True, can_control=True))
 
     @unittest.skipUnless(LINUX, "nur Linux")
     def test_run_command_uses_bash_and_stops_children(self):

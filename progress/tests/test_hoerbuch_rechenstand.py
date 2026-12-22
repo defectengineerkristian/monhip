@@ -3,6 +3,7 @@ langer Chats (app/rechenstand.py) – ohne Netz, ohne Grafikkarte, ohne audio.cp
 python -m unittest discover -s progress/tests -p test_hoerbuch_rechenstand.py"""
 
 import json
+import queue
 import shutil
 import sys
 import tempfile
@@ -10,12 +11,14 @@ import threading
 import unittest
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import hoerbuch
 import hoerbuchtext as hbt
+import modelle
 import pdftext
 import rechenstand
 
@@ -190,7 +193,7 @@ class Render(unittest.TestCase):
     def test_render_writes_chapters_and_resumes(self):
         spoken, encoded = [], []
 
-        def speak(exe, model, voice, language, src, out, sizes, stop, done, total, on_progress, log):
+        def speak(exe, model, voice, language, src, out, sizes, stop, done, on_progress, log):
             for key in sorted(sizes):
                 write_wav(out / f"{key}.wav")
                 done += sizes[key]
@@ -198,13 +201,13 @@ class Render(unittest.TestCase):
             spoken.append(sorted(p.read_text(encoding="utf-8") for p in src.glob("*.txt")))
             return done
 
-        def encode(ffmpeg, wavs, silence, target, title, album, track, tracks, stop):
+        def encode(wavs, silence, target, title, album, track, tracks, stop):
             encoded.append((target.name, title, album, track, tracks, len(wavs)))
             target.write_bytes(b"mp3")
 
         progress = []
         with mock.patch.object(hoerbuch, "find_cli", return_value=self.dir / "cli"), \
-                mock.patch.object(hoerbuch, "find_ffmpeg", return_value=self.dir / "ffmpeg"), \
+                mock.patch.object(hoerbuch.ffmpeg, "find", return_value=self.dir / "ffmpeg"), \
                 mock.patch.object(hoerbuch, "model_path", return_value=self.model), \
                 mock.patch.object(hoerbuch, "_speak", side_effect=speak), \
                 mock.patch.object(hoerbuch, "_encode", side_effect=encode):
@@ -288,6 +291,64 @@ class ChatState(unittest.TestCase):
             self.assertEqual(rechenstand.save(server, "lang", 9000), 0)
         self.assertEqual(list(self.dir.iterdir()), [])
         self.assertEqual(rechenstand.save(server, "../böse", 9000), 0)
+
+    def app(self, **more):
+        server = FakeServer()
+        server.model = "m.gguf"
+        logs, flag = queue.Queue(), SimpleNamespace(get=lambda: True)
+        return SimpleNamespace(**{"server": server, "kv_var": flag, "events": logs, "chat_data": None, "_kv_chat": None,
+                                  "_kv_lock": threading.Lock(), "_ahead_stop": threading.Event(), "_ctx": (0, True),
+                                  "_kv_saving": None,
+                                  "_start_tokens": 0, "_start_saved": False, "ui": lambda fn, *a: logs.put(("ui", a)), "_kv_restored": None,
+                                  **more})
+
+    def enter(self, app, **how) -> tuple:
+        modelle.ModelleMixin._kv_enter(app, **how)
+        app._kv_restoring.join(5)
+        return app.events.get_nowait()
+
+    def test_common_start_of_all_chats(self):
+        app = self.app()
+        start = rechenstand.start_id(app.server)
+        with self.fake_save(9000):
+            modelle.ModelleMixin._kv_save(app, (start, 9000))
+            app.events.get_nowait()
+            self.assertEqual(self.enter(app, loaded=True)[0], "log")  # neuer Chat: wenigstens der Anfang
+            app.chat_data = {"id": "chat-1"}
+            self.assertEqual(self.enter(app, loaded=True)[0], "log")
+            rechenstand.save(app.server, "chat-1", 9000)
+            self.assertEqual(self.enter(app, loaded=True), ("ui", ("chat-1", 9000)))
+            stop = threading.Event()
+            stop.set()  # inzwischen abgeschickt: auf dem Platz liegt gleich ein Chat
+            modelle.ModelleMixin._kv_save(app, ("chat-2", 9000), stop)
+            self.assertFalse(rechenstand.files("chat-2")[0].exists())
+            app.server.last = {**app.server.last, "ctx": 4096}
+            newer = rechenstand.start_id(app.server)
+            rechenstand.save(app.server, newer, 9000)  # je Modell bleibt nur der neueste Anfang
+            self.assertEqual({p.stem for p in self.dir.glob("*.bin")}, {newer, "chat-1"})
+
+    def test_start_is_saved_when_reading_took_long_or_it_changed(self):
+        saved, go = [], threading.Event()
+        app = self.app(_kv_save=lambda pending, stop: saved.append(pending[1]))
+        for tokens, seconds in ((9000, 0.4), (9000, 12.0), (9000, 0.4), (9100, 2.0)):
+            modelle.ModelleMixin._kv_save_start(app, tokens, seconds, go)
+        self.assertEqual((saved, app._start_tokens), ([9000, 9100], 9100))
+
+    def test_state_belongs_to_one_model_file(self):
+        model = self.dir / "m.gguf"
+        model.write_bytes(b"alt")
+        last = {"model": model, "ctx": 8192, "fast": ["-ub", "1024", "--spec-type", "ngram-mod"]}
+        before = rechenstand.signature(last)
+        self.assertEqual(rechenstand.signature({**last, "fast": []}), before)
+        self.assertNotEqual(rechenstand.signature({**last, "fast": ["--spec-type", "draft-mtp,ngram-mod"]}), before)
+        model.write_bytes(b"neuer")
+        self.assertNotEqual(rechenstand.signature(last), before)
+
+    def test_only_chats_longer_than_the_start_are_kept(self):
+        app = self.app(_kv_chat="chat-1", _ctx=(10_500, True), _start_tokens=10_000)
+        self.assertIsNone(modelle.ModelleMixin._kv_pending(app))
+        app = self.app(_kv_chat="chat-1", _ctx=(14_500, True), _start_tokens=10_000)
+        self.assertEqual(modelle.ModelleMixin._kv_pending(app), ("chat-1", 14_500))
 
     def test_prune_keeps_the_newest(self):
         import os

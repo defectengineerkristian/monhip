@@ -5,9 +5,7 @@ import base64
 import re
 import zlib
 
-
-class PDFError(Exception):
-    pass
+from fehler import ToolError
 
 
 class Ref(tuple):
@@ -34,6 +32,8 @@ _TOKEN = re.compile(rb"""
   | (?P<op>[^\x00\t\n\x0c\r ()<>\[\]{}/%]+)
   | (?P<other>.)
 """, re.X | re.S)
+_STREAM = re.compile(rb"[\x00\t\n\x0c\r ]*stream(\r\n|\n|\r)?")
+_IMAGE_END = re.compile(rb"[\x00\t\n\x0c\r ]EI(?=[\x00\t\n\x0c\r ]|$)")
 _ESC = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}
 
 
@@ -171,7 +171,7 @@ class _CMap:
     """ToUnicode-Tabelle einer Schrift: Zeichencode (Bytes) → Text."""
 
     def __init__(self, data: bytes):
-        self.single: dict[bytes, str] = {}
+        self.single: dict[bytes, str | None] = {}
         self.ranges: list[tuple[bytes, bytes, object]] = []
         lengths = set()
         for block in re.findall(rb"begincodespacerange(.*?)endcodespacerange", data, re.S):
@@ -196,9 +196,12 @@ class _CMap:
             raw = b"\x00" + raw
         return raw.decode("utf-16-be", "replace")
 
-    def lookup(self, code: bytes):
-        if code in self.single:
-            return self.single[code]
+    def lookup(self, code: bytes) -> str | None:
+        if code not in self.single:
+            self.single[code] = self._from_ranges(code)
+        return self.single[code]
+
+    def _from_ranges(self, code: bytes) -> str | None:
         for lo, hi, target in self.ranges:
             if len(code) == len(lo) and lo <= code <= hi:
                 off = int.from_bytes(code, "big") - int.from_bytes(lo, "big")
@@ -264,9 +267,9 @@ NO_FONT = _Font(_Unreadable())
 class _Doc:
     def __init__(self, data: bytes):
         if not data.startswith(b"%PDF") and b"%PDF" not in data[:1024]:
-            raise PDFError("Das ist keine PDF-Datei.")
+            raise ToolError("Das ist keine PDF-Datei.")
         if re.search(rb"/Encrypt\s+(\d+\s+\d+\s+R|<<)", data):
-            raise PDFError("Die PDF ist verschlüsselt bzw. geschützt – ihr Text kann nicht gelesen werden.")
+            raise ToolError("Die PDF ist verschlüsselt bzw. geschützt – ihr Text kann nicht gelesen werden.")
         self.data = data
         self.offsets: dict[int, int] = {}
         for m in re.finditer(rb"(?<![0-9])(\d+)\s+(\d+)\s+obj\b", data):
@@ -299,7 +302,7 @@ class _Doc:
         if num in self.offsets:
             obj, pos = _parse(self.data, self.offsets[num])
             if isinstance(obj, dict):
-                m = re.compile(rb"[\x00\t\n\x0c\r ]*stream(\r\n|\n|\r)?").match(self.data, pos)
+                m = _STREAM.match(self.data, pos)
                 if m:
                     obj = Stream(obj, self._stream_raw(obj, m.end()))
         elif num in self.in_streams:
@@ -588,15 +591,15 @@ class _Doc:
                         if lines is not None:
                             line_start = len(out)
                 elif op == b"ID":  # Inline-Bild: Binärdaten bis „EI“ überspringen
-                    m = re.compile(rb"[\x00\t\n\x0c\r ]EI(?=[\x00\t\n\x0c\r ]|$)").search(data, pos)
+                    m = _IMAGE_END.search(data, pos)
                     pos = m.end() if m else n
                 stack.clear()
             elif kind == "arr" and val == b"[":
                 arr, pos = _parse(data, pos - 1)
                 stack.append(arr)
             elif kind == "dict" and val == b"<<":
-                d, pos = _parse(data, pos - 2)
-                stack.append(d)
+                attributes, pos = _parse(data, pos - 2)
+                stack.append(attributes)
             elif kind in ("str", "num", "name"):
                 stack.append(val)
             if len(stack) > 200:
@@ -678,7 +681,7 @@ def extract_lines(data: bytes, max_pages: int = 2000) -> list[list[tuple[str, fl
     doc = _Doc(data)
     pages = doc.pages()
     if not pages:
-        raise PDFError("In der PDF wurden keine Seiten gefunden (Datei beschädigt?).")
+        raise ToolError("In der PDF wurden keine Seiten gefunden (Datei beschädigt?).")
     out = []
     for page, res in pages[:max_pages]:
         try:
@@ -692,7 +695,7 @@ def extract(data: bytes, max_pages: int = 2000) -> tuple[str, int]:
     doc = _Doc(data)
     pages = doc.pages()
     if not pages:
-        raise PDFError("In der PDF wurden keine Seiten gefunden (Datei beschädigt?).")
+        raise ToolError("In der PDF wurden keine Seiten gefunden (Datei beschädigt?).")
     parts = []
     for i, (page, res) in enumerate(pages[:max_pages], start=1):
         try:

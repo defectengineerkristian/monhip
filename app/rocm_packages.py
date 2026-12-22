@@ -13,8 +13,8 @@ import urllib.request
 import zipfile
 
 import downloads
-from i18n import tr
 import rocm_runtime
+from i18n import tr
 
 INDEX = "https://stable.repo.amd.com/rocm/whl-next/"
 PACKAGES = ("rocm-sdk-core", "rocm-sdk-libraries", "rocm-sdk-device-gfx1201")

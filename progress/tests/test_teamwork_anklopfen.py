@@ -60,6 +60,13 @@ class Knocking(unittest.TestCase):
         rooms = room.discover(0.6, self.server.discovery_port, ["127.0.0.1"])
         self.assertEqual(rooms, [{"host": "127.0.0.1", "port": self.server.port, "room": "Testraum", "owner": "Anna"}])
 
+    def test_room_stays_findable_after_a_vanished_asker(self):
+        for _ in range(5):  # fragt und ist weg, bevor die Antwort kommt – Windows meldet das dem Antwortenden
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.sendto(room.DISCOVERY_MAGIC, ("127.0.0.1", self.server.discovery_port))
+        time.sleep(0.3)
+        self.test_search_finds_the_room()
+
     def test_admit_join_and_revoke(self):
         k = room.Knock("127.0.0.1", self.server.port, "Max", "Max-KI", "client-1")
         self.assertEqual(self.knocks[0]["code"], k.code)

@@ -9,6 +9,8 @@ import string
 import time
 from pathlib import Path
 
+from i18n import number
+
 TIME_LIMIT = 60            # Sekunden fürs Durchsuchen, danach Ergebnis als unvollständig markiert
 DUP_TIME_LIMIT = 60
 DUP_MIN = 1024 * 1024      # doppelte Dateien erst ab 1 MB (kleine lohnen nicht)
@@ -27,11 +29,13 @@ _KIND = {ext: kind for kind, exts in KINDS.items() for ext in exts}
 
 
 def size_text(n: float) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}".replace(".", ",")
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            break
         n /= 1024
-    return ""
+    else:
+        unit = "TB"
+    return f"{number(n, 0 if unit == 'B' else 1)} {unit}"
 
 
 def _mounts() -> list[str]:

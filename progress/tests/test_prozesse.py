@@ -1,6 +1,5 @@
 """Tests für app/prozesse.py mit kleinen Python-Programmen statt PowerShell:
 python -m unittest discover -s progress/tests -p test_prozesse.py"""
-import importlib.util
 import io
 import sys
 import tempfile
@@ -9,11 +8,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))  # prozesse importiert backend (Job-Objekt)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 import backend as pz_backend  # noqa: E402
-spec = importlib.util.spec_from_file_location("prozesse", Path(__file__).resolve().parents[2] / "app" / "prozesse.py")
-pz = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(pz)
+import prozesse as pz  # noqa: E402
+from fehler import ToolError  # noqa: E402
 cwd = tempfile.gettempdir()
 
 
@@ -76,13 +74,13 @@ class Prozesse(unittest.TestCase):
     def test_at_most_max_running(self):
         pz.MAX_RUNNING = 1
         w = pz.start(py("import time; time.sleep(30)"), cwd, "wartet")
-        with self.assertRaises(pz.ProzessError) as cm:
+        with self.assertRaises(ToolError) as cm:
             pz.start(py("pass"), cwd, "zu viel")
         assert "prozess_stoppen" in str(cm.exception)
         w.stop()
 
     def test_unknown_number_lists_processes(self):
-        with self.assertRaises(pz.ProzessError) as cm:
+        with self.assertRaises(ToolError) as cm:
             pz.get(99)
         assert "Hintergrund-Prozesse" in str(cm.exception)
 

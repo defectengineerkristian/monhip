@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import agent  # noqa: E402
 import backend  # noqa: E402
+import gitwork  # noqa: E402
+import werkzeugtexte  # noqa: E402
 
 
 def call(nr: int, name: str, **args) -> dict:
@@ -48,15 +50,15 @@ class GitOnlyWithRepository(unittest.TestCase):
 
     def test_without_repository_only_clone(self):
         a = agent.Agent(lambda *x: "yes", files=True, workspace=str(self.root), git=True)
-        self.assertFalse(agent.has_repo([self.root]))
+        self.assertFalse(gitwork.has_repo([self.root]))
         self.assertIn("git_clone", self.names(a))
         self.assertNotIn("git_status", self.names(a))
         self.assertNotIn("git_status →", a.system_prompt())
 
     def test_repository_below_or_above(self):
         (self.root / "Projekte" / "app" / ".git").mkdir(parents=True)
-        self.assertTrue(agent.has_repo([self.root]))
-        self.assertTrue(agent.has_repo([self.root / "Projekte" / "app" / "src"]))  # Arbeitsordner im Repository
+        self.assertTrue(gitwork.has_repo([self.root]))
+        self.assertTrue(gitwork.has_repo([self.root / "Projekte" / "app" / "src"]))  # Arbeitsordner im Repository
         a = agent.Agent(lambda *x: "yes", files=True, workspace=str(self.root), git=True)
         self.assertTrue({"git_status", "git_commit", "git_clone"} <= self.names(a))
         self.assertIn("git_status →", a.system_prompt())
@@ -64,13 +66,13 @@ class GitOnlyWithRepository(unittest.TestCase):
     def test_too_deep_or_skipped_folders_dont_count(self):
         (self.root / "a" / "b" / "c" / "d" / ".git").mkdir(parents=True)
         (self.root / "node_modules" / "x" / ".git").mkdir(parents=True)
-        self.assertFalse(agent.has_repo([self.root]))
+        self.assertFalse(gitwork.has_repo([self.root]))
 
     def test_too_many_folders_means_yes(self):
-        with mock.patch.object(agent, "REPO_SCAN_MAX", 3):
+        with mock.patch.object(gitwork, "REPO_SCAN_MAX", 3):
             for i in range(5):
                 (self.root / f"ordner{i}").mkdir()
-            self.assertTrue(agent.has_repo([self.root]))
+            self.assertTrue(gitwork.has_repo([self.root]))
 
 
 class ReadingToolsTogether(unittest.TestCase):
@@ -158,7 +160,7 @@ class SeveralCallsPerAnswer(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             base = f"http://127.0.0.1:{srv.server_address[1]}"
-            _text, calls, _ = backend.chat_turn(base, [{"role": "user", "content": "Hi"}], {}, agent.FILE_TOOLS,
+            _text, calls, _ = backend.chat_turn(base, [{"role": "user", "content": "Hi"}], {}, werkzeugtexte.FILE_TOOLS,
                                                 threading.Event(), lambda *e: None)
             self.assertIs(Recorder.bodies[-1]["parallel_tool_calls"], True)
             self.assertEqual([json.loads(c["function"]["arguments"])["path"] for c in calls], ["a", "b"])
@@ -169,6 +171,50 @@ class SeveralCallsPerAnswer(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class CutOff(unittest.TestCase):
+    """Die Antwort war zu lang („Max. Antwort-Tokens“) und bricht mitten im Aufruf ab."""
+
+    def test_arguments_become_valid_json(self):
+        full = json.dumps({"path": "a.html", "content": "<p>\\ „x“ \n</p>", "edits": [{"old": "ä"}, {"new": ["b", 1]}]})
+        for i in range(len(full)):
+            self.assertIsInstance(json.loads(backend.whole_args(full[:i])), dict, full[:i])
+        self.assertEqual(backend.whole_args(full), full)
+        self.assertEqual(json.loads(backend.whole_args('{"path": "a.html", "content": "<p>Hal'))["content"], "<p>Hal")
+        for raw in ("", "[1]", "x", '{"a": tru'):
+            self.assertEqual(backend.whole_args(raw), "{}")
+
+    def test_not_executed_but_still_sendable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = agent.Agent(lambda *x: "yes", files=True, workspace=tmp, confirm_actions=False)
+            broken = '{"path": "a.html", "content": "<p>Hal'
+            self.assertIn("mehrere Aufrufe", a.execute("write_file", broken))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        call = {"id": "c1", "type": "function", "function": {"name": "write_file", "arguments": broken}}
+        sent = backend._api_messages([{"role": "assistant", "content": "", "tool_calls": [call]}])
+        self.assertEqual(json.loads(sent[0]["tool_calls"][0]["function"]["arguments"])["content"], "<p>Hal")
+        self.assertEqual(call["function"]["arguments"], broken)
+
+    def test_a_cut_answer_says_so(self):
+        class Cut(Recorder):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.end_headers()
+                for c in ({"choices": [{"delta": {"content": "Es war"}}]},
+                          {"choices": [{"delta": {}, "finish_reason": "length"}], "timings": {"predicted_n": 50}}):
+                    self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        for most, word in ((50, "(50)"), (900, "Kontext"), (-1, "Kontext")):
+            seen = []
+            backend.chat_turn(f"http://127.0.0.1:{srv.server_port}", [], {"max_tokens": most}, None, threading.Event(),
+                              lambda *e: seen.append(e))
+            self.assertEqual([k for k, _ in seen], ["content", "info"])
+            self.assertIn(word, seen[-1][1])
 
 
 if __name__ == "__main__":

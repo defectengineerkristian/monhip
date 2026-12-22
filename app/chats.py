@@ -1,7 +1,5 @@
 """Chats als JSON-Dateien in chats/ des Datenordners (plattform.DATA_DIR)."""
 
-from i18n import tr
-
 import atexit
 import json
 import re
@@ -12,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import plattform
+from i18n import tr
 
 CHAT_DIR = plattform.DATA_DIR / "chats"
 IMAGE_DIR = CHAT_DIR / "bilder"  # angehängte Bilder: bilder/<chat-id>/<datei> (+ <datei>.vorschau.png)
@@ -32,9 +31,8 @@ def _file(chat_id: str) -> Path:
     return CHAT_DIR / f"{chat_id}.json"
 
 
-# Speichern im Hintergrund (save_soon): ein langer Chat braucht beim Schreiben spürbar Zeit, die Oberfläche soll dabei
-# nicht stocken. Je Chat wartet höchstens ein Stand (der neueste); geschrieben wird nur unter _write_lock, sodass
-# save, load, delete und flush nie mit dem Schreib-Thread durcheinanderkommen.
+# Speichern im Hintergrund (save_soon), weil ein langer Chat spürbar Zeit braucht. Je Chat wartet höchstens ein Stand (der
+# neueste); geschrieben wird nur unter _write_lock.
 _pending: dict[str, tuple[dict, object]] = {}  # Chat-ID → (Kopie zum Schreiben, on_error)
 _pending_lock = threading.Lock()
 _wake = threading.Event()
@@ -63,17 +61,13 @@ def _snapshot(chat: dict, touch: bool) -> dict:
 
 def _write(data: dict):
     CHAT_DIR.mkdir(exist_ok=True)
-    tmp = _file(data["id"]).with_suffix(".tmp")
-    # Stückweise (iterencode) statt json.dumps: ab Python 3.13 hielte json.dumps die Oberfläche für die ganze Dauer an
-    # (C-Encoder, auch mit indent) – so kommt der Tk-Thread zwischendurch dran. Die Datei ist dieselbe.
+    # iterencode statt json.dumps: ab Python 3.13 hielte json.dumps die Oberfläche für die ganze Dauer an
     text = "".join(json.JSONEncoder(indent=1, ensure_ascii=False).iterencode(data))
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(_file(data["id"]))
+    plattform.write_file(_file(data["id"]), text)
 
 
 def _write_pending(chat_id: str):
-    """Den wartenden Stand von chat_id schreiben (Aufrufer hält _write_lock); Fehler gehen an dessen on_error (darf
-    chats nicht aufrufen)."""
+    """Den wartenden Stand von chat_id schreiben (Aufrufer hält _write_lock)."""
     global _writing
     with _pending_lock:
         item = _pending.pop(chat_id, None)
@@ -83,7 +77,7 @@ def _write_pending(chat_id: str):
     data, on_error = item
     try:
         _write(data)
-    except Exception as e:  # z. B. Platte voll – der Schreib-Thread läuft weiter
+    except Exception as e:  # z. B. Platte voll
         if on_error:
             on_error(e)
     finally:
@@ -112,8 +106,8 @@ def _start_writer():
 
 
 def save_soon(chat: dict, touch: bool = True, on_error=None):
-    """Wie save, geschrieben wird aber im Hintergrund. Die Kopie entsteht sofort; list_all, load, exists und delete
-    sehen den neuen Stand gleich. on_error(fehler) kommt aus dem Schreib-Thread."""
+    """Wie save, aber im Hintergrund; list_all, load, exists und delete sehen den neuen Stand gleich. on_error(fehler)
+    kommt aus dem Schreib-Thread und darf chats nicht aufrufen."""
     data = _snapshot(chat, touch)
     with _pending_lock:
         _pending.pop(data["id"], None)  # neu einreihen: der älteste wartende Chat wird zuerst geschrieben
@@ -123,8 +117,7 @@ def save_soon(chat: dict, touch: bool = True, on_error=None):
 
 
 def save(chat: dict, touch: bool = True):
-    """Sofort schreiben (Fehler als OSError). touch=False (z.B. beim Umbenennen): Zeitstempel und damit die Sortierung
-    bleiben gleich."""
+    """Sofort schreiben (Fehler als OSError). touch=False: Zeitstempel und damit die Sortierung bleiben."""
     data = _snapshot(chat, touch)
     with _write_lock:
         with _pending_lock:
@@ -133,8 +126,7 @@ def save(chat: dict, touch: bool = True):
 
 
 def flush(chat_id: str | None = None):
-    """Wartende Stände jetzt schreiben (einen Chat oder alle, z. B. beim Beenden). Für einen Chat, der weder wartet
-    noch gerade geschrieben wird, sofort zurück – ein anderer, langer Chat hält dann nicht auf."""
+    """Wartende Stände jetzt schreiben: einen Chat oder alle."""
     with _pending_lock:
         if chat_id is not None and chat_id not in _pending and not (_writing and _writing[0] == chat_id):
             return
@@ -145,7 +137,7 @@ def flush(chat_id: str | None = None):
             _write_pending(cid)
 
 
-atexit.register(flush)  # der Schreib-Thread endet mit dem Programm – was noch wartet, nicht verlieren
+atexit.register(flush)
 
 
 def load(chat_id: str) -> dict | None:
@@ -165,8 +157,7 @@ def delete(chat_id: str):
 
 
 def store_image(chat_id: str, src: Path, thumb: Path | None = None) -> str:
-    """Kopiert ein angehängtes Bild (samt Vorschau) zum Chat, damit es auch ohne Original ans Modell geht. → Pfad
-    relativ zu IMAGE_DIR."""
+    """Kopiert ein angehängtes Bild (samt Vorschau) zum Chat. → Pfad relativ zu IMAGE_DIR"""
     folder = IMAGE_DIR / chat_id
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{secrets.token_hex(3)}-{src.name}"
@@ -200,7 +191,7 @@ def _meta(f: Path) -> dict:
     with open(f, "rb") as fh:
         head = fh.read(2048).decode("utf-8", "ignore").split('"messages"')[0]
     found = {k: json.loads(v) for k, v in _HEAD.findall(head)}
-    expert = '"experte":' in head  # Experten-Chat (Experten-Modus)
+    expert = '"experte":' in head
     if "id" not in found or "updated" not in found:
         c = json.loads(f.read_text(encoding="utf-8"))
         found = {k: c.get(k, "") for k in ("id", "title", "updated")}
@@ -210,7 +201,7 @@ def _meta(f: Path) -> dict:
 
 
 def _unwritten() -> dict[str, dict]:
-    """Stände, die noch nicht in ihrer Datei stehen (wartend oder gerade im Schreiben) → {Chat-ID: Eintrag}."""
+    """Stände, die noch nicht in ihrer Datei stehen → {Chat-ID: Eintrag}."""
     with _pending_lock:
         items = [(cid, d) for cid, (d, _e) in _pending.items()]
         if _writing and _writing[0] not in _pending:  # ein wartender Stand ist neuer
@@ -221,7 +212,7 @@ def _unwritten() -> dict[str, dict]:
 
 def list_all() -> list[dict]:
     """Alle Chats (id, title, updated), neueste zuerst."""
-    waiting = _unwritten()  # vor dem Lesen der Dateien: was danach fertig geschrieben wird, steht dann in der Datei
+    waiting = _unwritten()  # vor dem Lesen der Dateien, sonst fehlt ein dazwischen geschriebener Chat
     out, seen = [], set()
     for f in CHAT_DIR.glob("*.json") if CHAT_DIR.is_dir() else []:
         try:
@@ -236,7 +227,6 @@ def list_all() -> list[dict]:
         out.append(cached[1])
     for gone in set(_index) - seen:
         del _index[gone]
-    # noch nicht geschrieben: schon mit neuem Titel und Zeitstempel zeigen
     out = [c for c in out if c["id"] not in waiting] + list(waiting.values())
     return sorted(out, key=lambda c: c["updated"], reverse=True)
 

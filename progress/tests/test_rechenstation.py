@@ -5,21 +5,27 @@ llama-server. python -m unittest discover -s progress/tests -p test_rechenstatio
 
 import http.client
 import json
+import queue
+import shutil
 import socket
 import struct
 import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import backend
 import rechenstand
+import rechenstation
 import rechenstation_netz as net
 
 _direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -82,8 +88,6 @@ class FakeLlama(BaseHTTPRequestHandler):
                     return
             self._chunk(b"data: [DONE]\n\n")
             self.wfile.write(b"0\r\n\r\n")
-        elif self.path == "/v1/chat/completions":
-            self._json(200, {"choices": [{"message": {"content": "Kurzer Titel"}}]})
         else:
             self._json(404, {"error": {"message": "unbekannt"}})
 
@@ -237,7 +241,7 @@ class Station(StationBase):
     def test_other_model_calls_through_relay(self):
         base = self.relay()
         self.assertEqual(backend.count_tokens(base, "abc"), 3)
-        self.assertEqual(backend.thinking_title(base, "nachgedacht"), "Kurzer Titel")
+        self.assertEqual(backend.thinking_title(base, "nachgedacht"), "Hallo Welt")
         req = urllib.request.Request(base + "/props", headers=backend._auth())
         with _direct.open(req, timeout=10) as r:
             self.assertEqual(json.load(r)["default_generation_settings"]["n_ctx"], 8192)
@@ -414,19 +418,21 @@ class Search(unittest.TestCase):
         self.assertEqual(net.probe("127.0.0.1", srv.port)["sid"], "fedcba9876543210")
 
 
-if __name__ == "__main__":
-    unittest.main()
+SUMMARY = "- Bisher ging es um Obst."
 
 
 class ScriptedLlama(FakeLlama):
-    """Wie FakeLlama, aber je nach Stand des Verlaufs: erst Datei anlegen, dann schicken, dann fertig."""
+    """Wie FakeLlama, aber je nach Stand des Verlaufs: erst Datei anlegen, dann schicken, dann fertig; fasst auch
+    zusammen."""
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
         FakeLlama.seen.append(("POST", self.path, dict(self.headers), body))
         tools = sum(1 for m in body.get("messages", []) if m.get("role") == "tool")
-        if tools == 0:
+        if "tools" not in body:
+            delta = {"content": SUMMARY}
+        elif tools == 0:
             delta = {"tool_calls": [{"index": 0, "id": "a", "function": {
                 "name": "write_file", "arguments": json.dumps({"path": "bericht.txt", "content": "Hallo vom Gerät"})}}]}
         elif tools == 1:
@@ -471,64 +477,84 @@ class RemoteWork(StationBase):
         big = "Ergebnis " * 5000
         link.call("POST", "/api/bericht", {"ereignisse": [{"typ": "text", "text": big}, "kein Ereignis"]})
         self.assertEqual(got, [(st["geraet"], [{"typ": "text", "text": big}])])
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "bericht.txt"
             p.write_bytes(b"Hallo " * 3000)
             self.assertEqual(link.send_file(p, "../../bericht.txt")["name"], "bericht.txt")  # ohne Pfad
         self.assertEqual(files, [(st["geraet"], "bericht.txt", b"Hallo " * 3000)])
 
-    def test_whole_remote_task(self):
-        import queue
-        import tempfile
-        import types
-        from unittest import mock
-
-        import rechenstation
+    def start_worker(self, **cfg):
+        """Das Gerät wartet auf Aufträge, der PC bestätigt jede Rückfrage. → (Worker, Gerät, Arbeitsordner)"""
         self.llama.RequestHandlerClass = ScriptedLlama
         st = dict(self.pair(), fernarbeit=True)
-        dev = st["geraet"]
-        ws = Path(tempfile.mkdtemp())
-        self.addCleanup(__import__("shutil").rmtree, ws, True)
+        dev, ws = st["geraet"], Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, ws, True)
         app = types.SimpleNamespace(
             cfg={"agent_enabled": True, "agent_commands": False, "agent_workspace": str(ws), "agent_folders": [],
                  "web_enabled": False, "screenshots_enabled": False, "control_enabled": False, "tool_groups": {},
                  "git_enabled": False, "system_prompt": "Test.", "temperature": 0.2, "max_tokens": 256,
-                 "presence_penalty": 0},
+                 "presence_penalty": 0, **cfg},
             server=types.SimpleNamespace(model=None), events=queue.Queue(), ui=lambda fn, *a: None,
             refresh_chat_list=lambda: None, _screenshot_from_worker=None)
         owner = types.SimpleNamespace(app=app, find=lambda sid: st if sid == st["sid"] else None,
                                       _banner=lambda sid, text: None)
-        events, files, done = [], [], threading.Event()
+        self.events, self.files, self.done = [], [], threading.Event()
 
         def on_report(d, evs):
             for e in evs:
-                events.append(e)
+                self.events.append(e)
                 if e.get("typ") == "frage":  # am PC bestätigen
                     self.srv.send(d, {"typ": "antwort", "frage": e["frage"], "wahl": "yes"})
                 if e.get("typ") == "fertig":
-                    done.set()
+                    self.done.set()
 
         self.srv.on_report = on_report
-        self.srv.on_file = lambda d, name, data: files.append((name, data))
+        self.srv.on_file = lambda d, name, data: self.files.append((name, data))
+        patch = mock.patch.object(rechenstation.chats, "save")
+        self.save = patch.start()
+        self.addCleanup(patch.stop)
         worker = rechenstation.RemoteWorker(owner, st["sid"])
-        with mock.patch.object(rechenstation.chats, "save") as save:
-            worker.start()
-            self.addCleanup(worker.stop)
-            deadline = time.time() + 10
-            while self.srv.ready(dev) is None and time.time() < deadline:
-                time.sleep(0.05)
-            self.assertTrue(self.srv.send(dev, {"typ": "aufgabe", "id": "j1", "text": "Lege bericht.txt an"}))
-            self.assertTrue(done.wait(30), events)
-        self.assertEqual((ws / "bericht.txt").read_text(encoding="utf-8"), "Hallo vom Gerät")  # hier, auf dem Gerät
-        self.assertEqual(files, [("bericht.txt", "Hallo vom Gerät".encode())])                 # … und beim PC
-        titles = [e["titel"] for e in events if e.get("typ") == "frage"]
-        self.assertEqual(len(titles), 2)  # Datei anlegen und schicken – beides am PC bestätigt
-        self.assertIn("Fertig.", "".join(e.get("text", "") for e in events if e.get("typ") == "text"))
-        self.assertEqual([e["fehler"] for e in events if e.get("typ") == "fertig"], [""])
-        self.assertTrue(save.called)  # Verlauf auch am Gerät in der Chatliste
-        self.assertEqual([m["role"] for m in worker.history][:2], ["user", "assistant"])
-        # der Auftrag nutzt das Modell des PCs: dessen Schlüssel, kein fester Platz
+        worker.start()
+        self.addCleanup(worker.stop)
+        deadline = time.time() + 10
+        while self.srv.ready(dev) is None and time.time() < deadline:
+            time.sleep(0.05)
+        return worker, dev, ws
+
+    def run_task(self, dev: str) -> list[dict]:
+        """Auftrag erledigen lassen → die Chat-Anfragen ans Modell des PCs."""
+        self.assertTrue(self.srv.send(dev, {"typ": "aufgabe", "id": "j1", "text": "Lege bericht.txt an"}))
+        self.assertTrue(self.done.wait(30), self.events)
+        self.assertEqual([e["fehler"] for e in self.events if e.get("typ") == "fertig"], [""])
         chat = [s for s in FakeLlama.seen if s[1] == "/v1/chat/completions"]
-        self.assertEqual(len(chat), 3)
-        self.assertTrue(all(s[2].get("Authorization") == "Bearer geheim" for s in chat))
+        self.assertTrue(all(s[2].get("Authorization") == "Bearer geheim" for s in chat))  # dessen Schlüssel
+        return [s[3] for s in chat]
+
+    def test_whole_remote_task(self):
+        worker, dev, ws = self.start_worker()
+        self.assertEqual(len(self.run_task(dev)), 3)
+        self.assertEqual((ws / "bericht.txt").read_text(encoding="utf-8"), "Hallo vom Gerät")  # hier, auf dem Gerät
+        self.assertEqual(self.files, [("bericht.txt", "Hallo vom Gerät".encode())])            # … und beim PC
+        titles = [e["titel"] for e in self.events if e.get("typ") == "frage"]
+        self.assertEqual(len(titles), 2)  # Datei anlegen und schicken – beides am PC bestätigt
+        self.assertIn("Fertig.", "".join(e.get("text", "") for e in self.events if e.get("typ") == "text"))
+        self.assertTrue(self.save.called)  # Verlauf auch am Gerät in der Chatliste
+        self.assertEqual([m["role"] for m in worker.history][:2], ["user", "assistant"])
+
+    def test_long_history_is_summarized_and_thinking_limited(self):
+        worker, dev, _ws = self.start_worker(think_limit="short")
+        worker.history = [{"role": role, "content": "Äpfel " * 1500} for role in ("user", "assistant") * 3]
+        bodies = self.run_task(dev)
+        self.assertNotIn("tools", bodies[0])  # erst zusammenfassen
+        turns = [b for b in bodies if "tools" in b]
+        self.assertEqual(len(turns), 3)
+        self.assertEqual(worker.history[6]["_summary_before"], SUMMARY)
+        for body in turns:
+            self.assertEqual([m["role"] for m in body["messages"][:2]], ["system", "user"])
+            self.assertIn(SUMMARY, body["messages"][0]["content"])
+            self.assertNotIn("Äpfel Äpfel", json.dumps(body["messages"], ensure_ascii=False))
+            self.assertEqual(body["thinking_budget_tokens"], 256 * 2 // 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

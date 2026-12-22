@@ -2,8 +2,6 @@
 sie nutzt – genau den Text, den das Modell bekommt. Gebaut aus den Werkzeugaufrufen (live bzw. aus dem Verlauf);
 die parse_*-Funktionen lesen deren feste Ergebnisformate zurück."""
 
-from i18n import tr
-
 import base64
 import json
 import re
@@ -20,6 +18,7 @@ from tkinter import ttk
 import experte
 import icons
 import plattform
+from i18n import tr
 from themes import FAMILY, mix_hex
 
 WIDTH = 400               # Breite der Seitenleiste (Pixel bei 100 %)
@@ -115,12 +114,6 @@ def citation_pattern(files: list[str]) -> tuple[re.Pattern, dict] | None:
     pattern = re.compile(rf"(?<![\w/\\])(?P<name>{alts})(?![\w])(?P<page>[^\n]{{0,30}}?\b(?:Seiten?|S\.|Abschnitte?|"
                          rf"p\.|pages?)\s*(?P<nr>\d+))?", re.I)
     return pattern, names
-
-
-def tk_index(base: str, text: str, offset: int) -> str:
-    """Tk-Index von Zeichen offset in text ab base – Tk 8.6 zählt Emojis doppelt."""
-    extra = sum(1 for ch in text[:offset] if ord(ch) > 0xFFFF) if tk.TkVersion < 9 else 0
-    return f"{base}+{offset + extra}c"
 
 
 # ---------------------------------------------------------------- Seitenleiste

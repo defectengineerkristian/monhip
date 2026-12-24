@@ -193,7 +193,7 @@ def _magick_input(path) -> str:
 def _with_magick(path, target, max_w, max_h, turn, quality) -> tuple[int, int]:
     magick = plattform.which("magick", "convert")
     if not magick:
-        raise ValueError("Für Bilder braucht Monhip unter Linux Pillow (Paket python3-pil) oder ImageMagick.")
+        raise ValueError("Für Bilder ist unter Linux Pillow (Paket python3-pil) oder ImageMagick nötig.")
     suffix = target.suffix.lower()
     options = (["-background", "white", "-flatten"] if suffix in _OPAQUE else []) + (
         ["-quality", str(quality)] if _CODERS[suffix] == "jpeg" else [])

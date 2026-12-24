@@ -86,7 +86,7 @@ TOR_PORTS = (9150, 9050)  # Tor Browser (solange er offen ist), Tor als Dienst
 TOR_TIMEOUT = 60  # Tor baut Verbindungen über drei Rechner auf – länger warten
 TOR_CHECK_SECS = 30       # so lange gilt ein gefundener Tor-Port, bevor wieder gesucht wird
 TOR_MISSING = ("Tor ist nicht erreichbar – der Tor Browser muss geöffnet sein (oder Tor als Dienst laufen). In dieser "
-               "Einstellung sucht Monhip ohne Tor nicht.")
+               "Einstellung wird ohne Tor nicht gesucht.")
 _SOCKS_ERRORS = {1: "Fehler in Tor", 2: "nicht erlaubt", 3: "Netz nicht erreichbar", 4: "Rechner nicht erreichbar",
                  5: "Verbindung abgelehnt", 6: "Zeit abgelaufen", 7: "Befehl unbekannt", 8: "Adressart unbekannt"}
 _tor = {"on": False, "port": None, "checked": 0.0, "own": None}  # own: Port von Monhips eigenem Tor (tor.py)

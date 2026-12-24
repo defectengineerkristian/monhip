@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import agent
+import anweisungen
 import checkpoints
 import images
 import memory
@@ -67,6 +68,23 @@ class ToolSmoke(unittest.TestCase):
         out = worker.execute(tool, json.dumps(args))
         self.assertTrue(werkzeugtexte.result_ok(out), f"{tool}: {out}")
         return out
+
+    def test_model_texts_do_not_name_the_app(self):
+        """Stünde „Monhip“ in Anweisungen oder Werkzeugen, hielte sich das Modell selbst dafür."""
+        texts = {n: v for n, v in vars(werkzeugtexte).items() if n.endswith(("_PROMPT", "_TOOLS", "_NOTE"))}
+        texts.update(off=werkzeugtexte.off_hint(False, False, False, can_control=True), hint=anweisungen.HINT)
+        self.assertGreater(len(texts), 30)
+        for name, value in texts.items():
+            self.assertNotIn("monhip", str(value).lower(), name)
+
+    def test_project_rules_in_subfolder(self):
+        (self.ws / "projekt").mkdir()
+        for folder in (self.ws, self.ws / "projekt"):
+            (folder / "MONHIP.md").write_text("Regeln", encoding="utf-8")
+        a = self.agent()
+        self.assertIn("Projekt-Anweisungen", self.run_tool(a, "list_directory", path="projekt"))
+        # die des freigegebenen Ordners stehen schon im System-Prompt
+        self.assertNotIn("Projekt-Anweisungen", self.run_tool(a, "list_directory", path="."))
 
     def test_files(self):
         a = self.agent()

@@ -147,7 +147,7 @@ def find(spec) -> dict:
             raise ToolError(f"Fenster id {hwnd} gibt es nicht mehr – fenster_liste neu aufrufen.")
         info = _info(hwnd)
         if info["pid"] == os.getpid():
-            raise ToolError("Monhip selbst kann nicht bedient werden.")
+            raise ToolError("Diese App selbst kann nicht bedient werden.")
         return info
     wins = windows()
     low = text.lower()
@@ -167,7 +167,7 @@ def find(spec) -> dict:
 def check_allowed(win: dict):
     exe, title = win["exe"].lower(), win["title"].lower()
     if win["pid"] == os.getpid():
-        raise ToolError("Monhip selbst kann nicht bedient werden.")
+        raise ToolError("Diese App selbst kann nicht bedient werden.")
     if exe in BLOCKED_EXE or (exe == "applicationframehost.exe" and any(t in title for t in BLOCKED_TITLES)):
         raise ToolError(f"„{win['title']}“ ({win['exe']}) darf nicht bedient werden – Konsolen, Explorer, "
                         "Einstellungen, Task-Manager und Anmeldefenster sind gesperrt (Befehle gehen nur über "

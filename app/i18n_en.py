@@ -787,7 +787,7 @@ ENGLISH = {
     'Die Aufnahme konnte nicht starten: {0}\n\nIst ein Mikrofon angeschlossen und in den Systemeinstellungen als Eingang gewählt?': 'Recording could not start: {0}\n\nIs a microphone connected and selected as the input in the system settings?',
     '{0} fehlt – bitte installieren (Paket {1}).': '{0} is missing – please install it (package {1}).',
     'Das Bildschirmfoto konnte nicht aufgenommen werden – dafür braucht es eines dieser Programme: {0}.': 'The screenshot could not be taken – it needs one of these programs: {0}.',
-    'Für Bilder braucht Monhip unter Linux Pillow (Paket python3-pil) oder ImageMagick.': 'On Linux, Monhip needs Pillow (package python3-pil) or ImageMagick for images.',
+    'Für Bilder ist unter Linux Pillow (Paket python3-pil) oder ImageMagick nötig.': 'On Linux, images require Pillow (package python3-pil) or ImageMagick.',
     'Keine passende Schrift gefunden (Noto Sans, Liberation Sans oder DejaVu Sans).': 'No suitable font found (Noto Sans, Liberation Sans or DejaVu Sans).',
     'ein System- oder Programmordner': 'a system or program folder',
     'wl-copy oder xclip fehlt – bitte installieren (Paket wl-clipboard bzw. xclip).': 'wl-copy or xclip is missing – please install it (package wl-clipboard or xclip).',

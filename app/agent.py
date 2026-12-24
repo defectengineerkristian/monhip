@@ -360,7 +360,8 @@ class Agent:
         root = self._path(path)
         if not root.is_dir():
             raise NotADirectoryError(f"{root} ist kein Ordner.")
-        return dateien.list_directory(root, depth)
+        # die Anweisungen der freigegebenen Ordner selbst stehen schon im System-Prompt
+        return dateien.list_directory(root, depth) + ("" if root in self.roots else anweisungen.list_note(root))
 
     def tool_read_file(self, path, start_line=1, end_line=None):
         p = self._path(path)

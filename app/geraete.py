@@ -359,6 +359,6 @@ def report(art: str = "alle", roots=(), serial_tool: bool = False) -> str:
                      else f"\n{TITLES[s]}: keine gefunden")
     if serial_tool and (art in ("alle", "seriell")) and found.get("seriell"):
         parts.append("\nSerielle Anschlüsse sprichst du mit dem Werkzeug seriell an.")
-    parts.append("\nTreiber installieren und Bluetooth-Geräte koppeln kann Monhip nicht – das macht der Nutzer in den "
+    parts.append("\nTreiber installieren und Bluetooth-Geräte koppeln geht damit nicht – das macht der Nutzer in den "
                  "Systemeinstellungen.")
     return "\n".join(parts)

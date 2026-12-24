@@ -33,7 +33,7 @@ def check_url(url: str) -> tuple[str, int]:
     except ValueError:
         raise ToolError("Ungültiger Port in der Adresse.") from None
     if port in BLOCKED_PORTS:
-        raise ToolError(f"Port {port} gehört zu Monhip selbst.")
+        raise ToolError(f"Port {port} gehört zu dieser App selbst.")
     if host == "0.0.0.0":
         url = url.replace("0.0.0.0", "127.0.0.1", 1)
     return url, port

@@ -6,8 +6,9 @@ NAMES = ("MONHIP.md", "AGENTS.md", "CLAUDE.md")  # je Ordner gilt die erste vorh
 MAX_CHARS = 6000                                  # je Datei, der Rest bleibt mit read_file lesbar
 TOTAL_CHARS = 12_000                              # alle Dateien zusammen (kleine Modelle haben wenig Kontext)
 
-HINT = ("In Unterordnern (z. B. Repositorys) liest du vorhandene MONHIP.md, AGENTS.md oder CLAUDE.md mit read_file, "
-        "bevor du etwas änderst, und hältst dich daran.")
+# ohne MONHIP.md: sonst hält sich das Modell für „Monhip“ – list_note() nennt die Datei, wenn es sie gibt
+HINT = ("In Unterordnern (z. B. Repositorys) liest du vorhandene Projekt-Anweisungen (z. B. AGENTS.md oder CLAUDE.md) "
+        "mit read_file, bevor du etwas änderst, und hältst dich daran.")
 
 
 def find(folder: Path) -> Path | None:
@@ -16,6 +17,12 @@ def find(folder: Path) -> Path | None:
         if p.is_file():
             return p
     return None
+
+
+def list_note(folder: Path) -> str:
+    """Zusatz zur Ordneransicht: Hier liegen Projekt-Anweisungen."""
+    p = find(folder)
+    return f"\n\nProjekt-Anweisungen für diesen Ordner: {p.name} – vor Änderungen mit read_file lesen." if p else ""
 
 
 def prompt_block(folders) -> str:

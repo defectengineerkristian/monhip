@@ -93,7 +93,7 @@ class Design(unittest.TestCase):
             root.update()
             self.assertEqual(errors, [])
             self.assertEqual(konfig.load_config()["theme"], theme)
-            for tag in ("p", "td", "card_author"):
+            for tag in ("p", "td"):
                 self.assertEqual(str(v.t.tag_cget(tag, "background")), pal["surface"])
             self.assertEqual(str(v.t.cget("background")), pal["bg"])
             self.assertTrue(app.send_btn.cget("image"))
@@ -139,7 +139,8 @@ class Design(unittest.TestCase):
             spoken, undone = [], []
             v.footer("Original", 3.2, lambda: undone.append(1), spoken.append)
             root.update()
-            self.assertIn("Monhip\nEine Antwort\n", v.t.get("1.0", "end"))
+            self.assertIn("\nEine Antwort\n", v.t.get("1.0", "end"))
+            self.assertNotIn("Monhip", v.t.get("1.0", "end"))  # kein Titel über der Antwort
             self.assertEqual(len(v.cards_ui.buttons), 3)
             self.assertEqual(v.link_matches(re.compile("Antwort"), "1.0", lambda m: None, {"p"}), 1)
             self.assertEqual(v.t.get(*v.t.tag_ranges("link")), "Antwort")
@@ -167,7 +168,9 @@ class Design(unittest.TestCase):
             select("day")
             v.md_append("| Monhip | 5 |\n")
             v.md_finish()
-            self.assertEqual(v.t.get("1.0", "end").count("Monhip\n"), 1)
+            edges = [name.split("#")[0] for _, name, _ in v.t.dump("1.0", "end", image=True)]
+            for kind in ("start", "end"):  # eine Karte mit einem oberen und einem unteren Rand
+                self.assertEqual(edges.count(str(v.cards_ui.edges[kind])), 1, kind)
             self.assertIn("Monhip\t5", v.t.get("1.0", "end"))
             tag = next(t for t in v.t.tag_names() if t.startswith("tbl:"))
             stop = int(str(root.tk.splitlist(v.t.tag_cget(tag, "tabs"))[0]))

@@ -64,6 +64,12 @@ class ProjektAnweisungen(unittest.TestCase):
         block = anw.prompt_block([a, b])
         assert "Monhip-Regeln" in block and "Weitere Anweisungen in" in block and "zeile" not in block
 
+    def test_list_note(self):
+        """In Unterordnern weist die Ordneransicht auf die Anweisungen hin."""
+        assert anw.list_note(self.tmp) == ""
+        (self.tmp / "MONHIP.md").write_text("Regeln", encoding="utf-8")
+        assert "MONHIP.md" in anw.list_note(self.tmp)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -150,7 +150,7 @@ class Layout:
 
 
 class AnswerCards:
-    """Karten um die Antworten im Einzelchat: runder Rand, Name und Knöpfe direkt im Textfeld des Verlaufs."""
+    """Karten um die Antworten im Einzelchat: runder Rand und Knöpfe direkt im Textfeld des Verlaufs."""
 
     def __init__(self, view):
         self.view, self.t = view, view.t
@@ -161,7 +161,6 @@ class AnswerCards:
         s, T = view._s, self.t.tag_configure
         inset = view.inset = s(20)
         T("card_edge", font=view.f_hair, wrap="none")
-        T("card_author", font=view.f_small_b, lmargin1=inset, spacing3=s(9))
         T("card_actions", font=view.f_tiny, spacing1=s(8), spacing3=s(9), spacing2=s(4))
         for tag in TEXT_TAGS:
             margin = inset + (s(18) if tag == "quote" else 0)
@@ -181,7 +180,6 @@ class AnswerCards:
             return
         self.pal, self.width = pal, None
         T, paper = self.t.tag_configure, pal["surface"]
-        T("card_author", foreground=pal["fg"], background=paper, lmargincolor=paper)
         T("card_actions", foreground=pal["muted"])
         for tag in TEXT_TAGS:
             T(tag, background=paper, lmargincolor=paper, rmargincolor=paper)
@@ -211,14 +209,12 @@ class AnswerCards:
             self.edges[kind].configure(data=png(width, r, strip), format="png")
 
     def edge(self, kind):
-        """Oberer Rand mit Namen („start“) bzw. unterer Rand („end“) einer Karte an der Schreibstelle."""
+        """Oberer („start“) bzw. unterer Rand („end“) einer Karte an der Schreibstelle."""
         t, at = self.t, self.view._at
         begin = t.index(at)
         t.image_create(at, image=self.edges[kind])
         t.insert(at, "\n", "card_edge")
         t.tag_add("card_edge", begin, at)
-        if kind == "start":
-            t.insert(at, "Monhip\n", "card_author")
 
     def actions(self, raw, tps, undo, speak):
         t, at = self.t, self.view._at

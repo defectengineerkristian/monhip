@@ -179,8 +179,8 @@ CONTROL_TOOLS = [  # Programme bedienen: nur mit Bildverständnis und eigenem H�
 ]
 
 SCREEN_TOOLS = [
-    _tool("take_screenshot", "Bildschirmfoto des Hauptbildschirms, wird dir gezeigt. Monhip fragt den Nutzer "
-          "selbst – frag nicht zusätzlich im Chat nach."),
+    _tool("take_screenshot", "Bildschirmfoto des Hauptbildschirms, wird dir gezeigt. Der Nutzer wird dabei "
+          "automatisch gefragt – frag nicht zusätzlich im Chat nach."),
 ]
 
 MEMORY_TOOLS = [
@@ -262,7 +262,7 @@ EXPERT_TOOLS = [  # ausgewerteter Dokumentenordner
 ]
 EXPERT_START_TOOLS = [
     _tool("ordner_auswerten", "Macht diesen Chat zum Experten für einen Ordner mit vielen Dokumenten (Experten-Modus): "
-          "Monhip wertet alle Dokumente darin im Hintergrund aus – das kann bei vielen Dateien Stunden dauern – und "
+          "Alle Dokumente darin werden im Hintergrund ausgewertet – das kann bei vielen Dateien Stunden dauern –, "
           "danach kannst du darin suchen. Nur für Ordner in den freigegebenen Ordnern.", optional=("schwerpunkt",),
           ordner=PATH, schwerpunkt={"type": "string", "description": "worauf jede Zusammenfassung besonders "
                                                                      "achten soll, z. B. 'Kündigungsfristen'"}),
@@ -618,7 +618,7 @@ CALC_PROMPT = (
 PLAN_PROMPT = "Bei Aufgaben mit mehr als drei Schritten zuerst plan_setzen, nach jedem Schritt aktualisieren."
 
 CHECKPOINT_PROMPT = (
-    "Vor jeder Datei-Änderung sichert Monhip den alten Stand (ein Checkpoint je Antwort); rückgängig mit "
+    "Vor jeder Datei-Änderung wird der alte Stand automatisch gesichert (ein Checkpoint je Antwort); rückgängig mit "
     "checkpoint_zurueck.")
 
 ORGANIZE_PROMPT = (
@@ -645,8 +645,8 @@ LOCALWEB_PROMPT = "Eigene Webserver auf diesem PC (localhost) prüfst du mit web
 SYSTEM_PROMPT = ("Fragen zu diesem PC (installierte Programme, Autostart, was ihn bremst, Fehler, Abstürze): "
                  "system_ansehen bzw. systemprotokoll – statt eigener Befehle.")
 AUDIOBOOK_PROMPT = ("Hörbuch, Vorlesen oder Audio aus einer PDF: IMMER hoerbuch_erstellen – keine eigenen Skripte, keine "
-                    "Pakete installieren, keine Online-Stimmen. Ruf es gleich ohne vorschau auf: Monhip zeigt dem Nutzer "
-                    "vor dem Erzeugen selbst Kapitel, Dauer und Ordner zur Bestätigung. vorschau=true nur, wenn er "
+                    "Pakete installieren, keine Online-Stimmen. Ruf es gleich ohne vorschau auf: Der Nutzer sieht vor "
+                    "dem Erzeugen ohnehin Kapitel, Dauer und Ordner und bestätigt sie. vorschau=true nur, wenn er "
                     "ausdrücklich erst eine Übersicht möchte.")
 
 PROCESS_PROMPT = (
@@ -690,8 +690,8 @@ SCREEN_PROMPT = (
 
 # Nie im Teamwork – andere könnten sonst den Bildschirm sehen oder den Rechner bedienen
 ROOM_SCREEN_PROMPT = (
-    "Bildschirmfotos und Programme bedienen (Tastatur/Maus) gibt es im Teamwork nicht, nur im normalen Chat von "
-    "Monhip. Bittet dich jemand darum, sag das kurz.")
+    "Bildschirmfotos und Programme bedienen (Tastatur/Maus) gibt es im Teamwork nicht, nur im normalen Chat. "
+    "Bittet dich jemand darum, sag das kurz.")
 
 
 def off_hint(screenshots: bool, control: bool, vision: bool, can_control: bool = plattform.CAN_CONTROL) -> str:
@@ -709,7 +709,7 @@ def off_hint(screenshots: bool, control: bool, vision: bool, can_control: bool =
     if not vision:
         how.append("ein Modell mit Bildverständnis laden (mmproj-Datei neben dem Modell, Einstellungen → Modelle → "
                    "„Bildverständnis laden“)")
-    return (f"In Monhip gerade nicht verfügbar: {' und '.join(off)}. Bittet der Nutzer darum, sag ihm kurz, dass "
+    return (f"In dieser App gerade nicht verfügbar: {' und '.join(off)}. Bittet der Nutzer darum, sag ihm kurz, dass "
             f"er dafür {' und '.join(how)} muss – behaupte nicht, das ginge grundsätzlich nicht.")
 
 MEMORY_PROMPT = (

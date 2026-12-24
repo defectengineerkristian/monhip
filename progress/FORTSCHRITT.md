@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.0
+## v0.1.1
 - 24.12.2026: Neues dunkles Design „Mint“ (Einstellungen → Darstellung): fast schwarzes Blaugrau mit Mintgrün.
 - 24.12.2026: Klickt man in den Chat, erscheint kein farbiger Rahmen mehr darum.
 - 24.12.2026: Die Kontextanzeige unter der Eingabe ist wieder ganz zu sehen; sie war unten abgeschnitten.

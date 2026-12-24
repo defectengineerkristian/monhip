@@ -61,7 +61,7 @@ from themes import FAMILY, ThemeManager, mix_hex, start_key
 from werkzeugtexte import describe_call, format_args, result_ok
 from widgets import EditMenu, LevelSlider, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
-VERSION = "0.1.0"  # daran erkennt das Update ein neues Release
+VERSION = "0.1.1"  # daran erkennt das Update ein neues Release
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
 MAX_ATTACHMENTS = 10
 NOTIFY_AFTER = 15  # Sekunden: was schneller fertig ist, meldet sich nicht

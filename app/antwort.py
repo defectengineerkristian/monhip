@@ -10,19 +10,20 @@ from pathlib import Path
 import browser
 import chats
 import context
+import denkstufen
 import dialogs
 import experte
 import rechenstand
 import web
 from agent import Agent, run_conversation
-from backend import chat_turn, end_thinking, think_params, thinking_title
+from backend import chat_turn, end_thinking, thinking_title
 from context import TIME_FMT, TIME_NOTE, tool_budget, with_time
 from i18n import error_text, number, tr
 from konfig import DEFAULTS
 from werkzeugtexte import describe_call, format_args, off_hint, result_ok
 from widgets import precise_timer
 
-
+THINK_SETTLE_MS = 700  # so lange steht der Denkregler still, bevor das Modell neu einliest
 
 
 class AntwortMixin:
@@ -178,7 +179,35 @@ class AntwortMixin:
         presence = float(self.presence_var.get().replace(",", ".") or 0)
         if presence:
             params["presence_penalty"] = presence
-        return {**params, **think_params(self._think_limit(), params["max_tokens"])}
+        return {**params, **denkstufen.params(self._think_level(), params["max_tokens"])}
+
+    # ---------------------------------------------------------------- Denkregler
+
+    def _think_level(self) -> str:
+        return denkstufen.chosen(self.cfg, self.server.thinking)
+
+    def set_think_level(self, level: str):
+        """Regler bewegt: gilt ab der nächsten Antwort."""
+        if level not in self.server.thinking.levels:  # das Modell ist gerade entladen, z. B. für ein Bild
+            return
+        denkstufen.remember(self.cfg, self.server.thinking, level)
+        self.save_config()
+        self._show_think()
+        self._ahead = None
+        self._ahead_stop.set()
+        if self._think_job:
+            self.root.after_cancel(self._think_job)
+        self._think_job = self.root.after(THINK_SETTLE_MS, self._think_settled)
+
+    def _think_settled(self):
+        """Der Regler steht: schon mit der neuen Stufe einlesen, damit die nächste Antwort nicht darauf wartet."""
+        self._think_job = None
+        if self.busy or self.room.ai_busy or self.expert_job or not self.server.is_running():
+            return
+        if self.server.thinking.own and not self.history:
+            self._start_saved = False
+            self._kv_enter(loaded=True)  # den Anfang mit dieser Stufe gibt es vielleicht schon
+        self.read_ahead()
 
     def _make_agent(self) -> Agent | None:
         """Werkzeuge nach den aktuellen Einstellungen."""
@@ -262,7 +291,7 @@ class AntwortMixin:
         params = {**params, "max_tokens": 1}
         if self.kv_var.get():
             params["id_slot"] = rechenstand.SLOT
-        start_only = self.kv_var.get() and not self.history
+        start = self._start_id() if self.kv_var.get() and not self.history else None
 
         def work():
             self._wait_restored()
@@ -275,8 +304,8 @@ class AntwortMixin:
                 return
             seconds = time.monotonic() - started
             self.events.put(("log", tr('Anfang der nächsten Anfrage schon eingelesen ({0} s).\n', number(seconds))))
-            if start_only and used:
-                self._kv_save_start(used[-1], seconds, stop)
+            if start and used:
+                self._kv_save_start(start, used[-1], seconds, stop)
 
         self.background(work)
 

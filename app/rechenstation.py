@@ -13,13 +13,14 @@ from tkinter import ttk
 import backend
 import chats
 import context
+import denkstufen
 import dialogs
 import icons
 import plattform
 import rechenstation_netz as net
 import teamwork_netz as room
 from agent import Agent, run_conversation
-from backend import find_mmproj, model_name, model_size, think_params
+from backend import find_mmproj, model_name, model_size
 from context import TIME_FMT, TIME_NOTE, tool_budget, with_time
 from i18n import error_text, tr
 from konfig import DEFAULTS
@@ -120,7 +121,7 @@ class Rechenstation:
         if not path:
             return None
         return {"id": net.model_id(path), "name": model_name(path), "vision": bool(srv.vision),
-                "n_ctx": int(srv.n_ctx or 0)}
+                "n_ctx": int(srv.n_ctx or 0), **denkstufen.to_info(srv.thinking)}
 
     def _models(self) -> list[dict]:
         """Was ein Gerät laden lassen darf (Server-Thread: ohne Tk)."""
@@ -425,7 +426,7 @@ class Rechenstation:
             n_ctx = int(info.get("n_ctx") or 0) or None
         except (TypeError, ValueError):
             n_ctx = None
-        self.app.server.connect_remote(relay, model, bool(info.get("vision")), n_ctx)
+        self.app.server.connect_remote(relay, model, bool(info.get("vision")), n_ctx, denkstufen.from_info(info))
 
     # ================================================================ Fernarbeit am PC (dieses Gerät steuern)
 
@@ -947,9 +948,10 @@ class RemoteWorker:
                 agent.system_prompt()) if part)
             self.history.append({"role": "user", "content": text, "_time": datetime.now().strftime(TIME_FMT)})
             max_tokens, n_ctx = _number(cfg, "max_tokens", int), int(info.get("n_ctx") or DEFAULTS["ctx"])
+            level = denkstufen.chosen(cfg, denkstufen.from_info(info))
             params = {"temperature": _number(cfg, "temperature", float), "max_tokens": max_tokens,
                       "presence_penalty": _number(cfg, "presence_penalty", float),
-                      **think_params(str(cfg.get("think_limit")), max_tokens)}
+                      **denkstufen.params(level, max_tokens)}
 
             def report(kind, data):
                 if kind == "compressed":

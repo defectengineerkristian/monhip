@@ -1,6 +1,7 @@
 """Rechenstand auf der Platte: Nach Neustart oder Modellwechsel geht ein langer Chat weiter, ohne dass das Modell den
 Verlauf neu einliest (llama-server --slot-save-path, /slots/0?action=save|restore, samt der „context checkpoints“
-hybrider Modelle). Ebenso je Modell der Anfang, den alle Chats gemeinsam haben: Werkzeuge und Anweisungen (start_id).
+hybrider Modelle). Ebenso je Modell und Denkstufe der Anfang, den alle Chats gemeinsam haben: Werkzeuge und
+Anweisungen (start_id).
 
 Der Chat im Hauptfenster läuft fest auf Platz SLOT. Gespeichert wird beim Verlassen eines langen Chats, geladen beim
 Öffnen bzw. nach dem Modellladen – nur bei gleichem Modell und Kontext. Je Chat <id>.bin und <id>.json, zusammen
@@ -53,8 +54,15 @@ def signature(last: dict | None) -> dict:
             "mtp": any("draft-mtp" in part for part in last.get("fast") or [])}
 
 
-def start_id(server) -> str:
-    return START + hashlib.sha1(json.dumps(signature(server.last), sort_keys=True).encode()).hexdigest()[:12]
+def start_id(server, level: str = "") -> str:
+    """level: Denkstufe, wenn sie im Prompt steht und nicht die Vorgabe ist."""
+    key = json.dumps(signature(server.last), sort_keys=True) + level
+    return START + hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def _fits(info: dict, server) -> bool:
+    """Passt ein gespeicherter Stand zum laufenden Modell?"""
+    return all(info.get(k) == v for k, v in signature(server.last).items())
 
 
 def _slot_action(base_url: str, auth_headers: dict, action: str, chat_id: str, timeout: float = 120) -> dict:
@@ -82,9 +90,10 @@ def save(server, chat_id: str, tokens: int) -> int:
     if n < tokens // 2:  # auf dem Platz lag nicht (mehr) dieser Chat
         erase(chat_id)
         return 0
-    if chat_id.startswith(START):  # je Modell nur der neueste Anfang
+    if chat_id.startswith(START):  # Anfänge dieses Modells von früheren Einstellungen; die anderer Denkstufen bleiben
         for meta in DIR.glob(START + "*.json"):
-            if meta.stem != chat_id and _read(meta).get("model") == str(server.last["model"]):
+            info = _read(meta)
+            if meta.stem != chat_id and info.get("model") == str(server.last["model"]) and not _fits(info, server):
                 erase(meta.stem)
     files(chat_id)[1].write_text(json.dumps({**signature(server.last), "tokens": n,
                                              "saved": datetime.now().isoformat(timespec="seconds")}),
@@ -102,11 +111,11 @@ def restore(server, chat_id: str) -> int:
     data, meta = files(chat_id)
     if not data.is_file() or not meta.is_file():
         return 0
-    info, wanted = _read(meta), signature(server.last)
+    info = _read(meta)
     if not info:
         erase(chat_id)
         return 0
-    if any(info.get(k) != v for k, v in wanted.items()):
+    if not _fits(info, server):
         return 0  # anderes Modell oder anderer Kontext – bleibt liegen
     try:
         res = _slot_action(server.base_url, backend._auth(), "restore", chat_id)

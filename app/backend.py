@@ -15,9 +15,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import denkstufen
 import images
 import plattform
 import startoptionen
+from denkstufen import NO_THINKING
 from i18n import tr
 
 
@@ -202,13 +204,14 @@ class LlamaServer(ManagedServer):
         self.model: Path | None = None
         self.vision = False  # Modell versteht Bilder (mit mmproj geladen, laut /props)
         self.n_ctx: int | None = None  # tatsächlicher Kontext je Anfrage (laut /props)
+        self.thinking = denkstufen.Thinking()  # welche Denkstufen das Modell kennt
         self.last: dict | None = None  # womit zuletzt gestartet wurde (restart)
         self.slot_dir: Path | None = None  # für den Rechenstand langer Chats (rechenstand.py)
         # rechenstation_netz.Relay: das Modell läuft auf einem anderen Rechner und wirkt hier wie ein lokaler Server
         self.remote = None
 
     def _forget(self):
-        self.model, self.vision, self.n_ctx = None, False, None
+        self.model, self.vision, self.n_ctx, self.thinking = None, False, None, denkstufen.Thinking()
 
     def is_running(self) -> bool:
         relay = self.remote
@@ -220,7 +223,7 @@ class LlamaServer(ManagedServer):
         """Belegt das Sprachmodell hier Grafikspeicher? Nicht bei einer Rechenstation."""
         return self.remote is None and super().is_running()
 
-    def connect_remote(self, relay, model, vision: bool, n_ctx: int | None):
+    def connect_remote(self, relay, model, vision: bool, n_ctx: int | None, thinking=denkstufen.UNKNOWN):
         """Modell einer Rechenstation nutzen; ein eigener llama-server wird beendet. Kein Rechenstand, kein
         restart()."""
         with self._start_lock:
@@ -228,7 +231,7 @@ class LlamaServer(ManagedServer):
             relay.start()
             with self._lock:
                 self.remote, self.port = relay, relay.port
-                self.model, self.vision, self.n_ctx = model, vision, n_ctx
+                self.model, self.vision, self.n_ctx, self.thinking = model, vision, n_ctx, thinking
                 self.last = None
 
     def stop(self, proc: subprocess.Popen | None = None):
@@ -310,10 +313,10 @@ class LlamaServer(ManagedServer):
             except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
                 ready = False
             if ready:
-                vision, n_ctx = self._props(ctx, url)
+                (vision, n_ctx), thinking = self._props(ctx, url), self._thinking(url)
                 with self._lock:
                     if self.proc is proc:
-                        self.model, self.vision, self.n_ctx = model, vision, n_ctx
+                        self.model, self.vision, self.n_ctx, self.thinking = model, vision, n_ctx, thinking
                         return
                 continue  # gerade entladen bzw. ersetzt – oben wird abgebrochen
             time.sleep(0.2)
@@ -340,6 +343,21 @@ class LlamaServer(ManagedServer):
         n_ctx = (props.get("default_generation_settings") or {}).get("n_ctx")
         vision = bool((props.get("modalities") or {}).get("vision"))
         return vision, int(n_ctx) if isinstance(n_ctx, int) and n_ctx > 0 else ctx
+
+    def _thinking(self, url: str) -> denkstufen.Thinking:
+        """Welche Denkstufen kennt das geladene Modell?"""
+        def ask(path, key, body=None):
+            req = urllib.request.Request(url + path, data=json.dumps(body).encode("utf-8") if body else None,
+                                         headers=_auth({"Content-Type": "application/json"}))
+            try:
+                with _local.open(req, timeout=5) as r:
+                    return json.load(r).get(key)
+            except (OSError, ValueError, AttributeError):
+                return None
+
+        messages = [{"role": "user", "content": "Hallo"}]
+        return denkstufen.detect(lambda **extra: ask("/apply-template", "prompt", {"messages": messages, **extra}),
+                                 str(ask("/props", "chat_template")))
 
 
 # ---------------------------------------------------------------- Chat-API
@@ -501,27 +519,6 @@ def _cancel_on(stop: threading.Event, conn: http.client.HTTPConnection):
         done.set()
 
 
-NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
-# „Denken“: so viele Tokens darf das Modell je Antwort überlegen
-THINK_LIMITS = {"short": 1024, "normal": 8192}
-THINK_END = "\n\nGenug überlegt – jetzt kommt die Antwort.\n"
-
-
-def think_params(limit: str, max_tokens: int) -> dict:
-    """Zusätze zur Anfrage für „Denken“ (konfig: think_limit). Ein Drittel von max_tokens bleibt immer für die
-    Antwort."""
-    if limit == "off":
-        return dict(NO_THINKING)
-    params = {"reasoning_control": True}  # erlaubt end_thinking
-    if limit == "short":  # damit das Modell sich selbst kurz fasst, statt an der Grenze abzubrechen
-        params["reasoning_effort"] = "low"
-    if limit in THINK_LIMITS:
-        budget = THINK_LIMITS[limit]
-        params["thinking_budget_tokens"] = min(budget, max_tokens * 2 // 3) if max_tokens > 0 else budget
-        params["reasoning_budget_message"] = THINK_END
-    return params
-
-
 def without_thoughts(text: str) -> str:
     """Nur die Antwort. Qwen4 schreibt seine Gedanken auch bei abgeschaltetem Denken manchmal davor – ohne „<think>“."""
     return re.sub(r"(?s)^.*</think>|<think>.*", "", text).strip()
@@ -571,7 +568,7 @@ def chat_turn(base_url: str, messages: list, params: dict, tools: list | None,
                 full = _context_full(resp.status, body)
                 if full:
                     raise full
-                if "reasoning_effort" in params and re.search("reasoning.effort", body):  # „low“ kennt dieses Modell nicht
+                if "reasoning_effort" in params and re.search("reasoning.effort", body):  # kennt das Modell nicht
                     params = {k: v for k, v in params.items() if k != "reasoning_effort"}
                     return chat_turn(base_url, messages, params, tools, stop, on_event)
                 raise RuntimeError(f"HTTP {resp.status}: {_error_message(body)[:500]}")

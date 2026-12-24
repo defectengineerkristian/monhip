@@ -27,7 +27,8 @@ DEFAULTS = {
     "max_tokens": 8192,            # Denken und Antwort zusammen
     # gegen Denkschleifen bei Qwen
     "presence_penalty": 1.5,
-    "think_limit": "normal",       # off | short | normal | none (backend.think_params)
+    "think_levels": {},            # Denkregler: Stufen eines Modells → gewählte (denkstufen.chosen)
+    "think_limit": "normal",       # bis v0.1.0: off | short | normal | none; gilt, solange nichts gewählt ist
     "extra_args": "",
     "vision": True,
     "image_tokens": 2048,

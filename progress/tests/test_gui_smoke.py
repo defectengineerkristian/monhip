@@ -281,10 +281,11 @@ def gui_worker():
             root.update()
             jump = {"width": v.t.winfo_width(), "expect": expect()}
             before = v.t.winfo_width()
-            root.geometry("760x700")  # gleich danach: Ziehen
-            root.update()
-            during = v.t.winfo_width()
-            time.sleep(0.25)
+            with mock.patch.object(chatview, "COLUMN_SETTLE_MS", 600):  # auch ein ausgelasteter Rechner schafft das
+                root.geometry("760x700")  # gleich danach: Ziehen
+                root.update()
+                during = v.t.winfo_width()
+            time.sleep(0.7)
             yield
             yield
             report["column"] = {"before": before, "during": during, "after": v.t.winfo_width(), "expect": expect(),

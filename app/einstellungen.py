@@ -23,7 +23,7 @@ import spracherkennung as speech
 import tor
 import web
 from i18n import LANGUAGES as UI_LANGUAGES, tr, tr_in
-from konfig import DEFAULTS, same_path
+from konfig import same_path
 from modelle import custom_server_label
 from themes import FAMILY, label_to_key, THEMES
 from werkzeugtexte import TOOL_GROUPS
@@ -36,11 +36,6 @@ SETTINGS_PAD = 12  # Rand um die Reiter
 def route_labels() -> dict[str, str]:
     """Einstellung „Suchen über“ (web_route)."""
     return {"direct": tr('DuckDuckGo (direkt)'), "tor": tr('DuckDuckGo über Tor (anonym)')}
-
-
-def think_labels() -> dict[str, str]:
-    """Einstellung „Denken“ (think_limit)."""
-    return {"off": tr('aus'), "short": tr('kurz'), "normal": tr('normal'), "none": tr('unbegrenzt')}
 
 
 class EinstellungenMixin:
@@ -164,15 +159,6 @@ class EinstellungenMixin:
                 ttk.Label(t, text=hint, style="Muted.TLabel", wraplength=round(380 * self.ui_scale)).grid(
                     row=r, column=2, sticky="w", padx=(10, 0), pady=(3, 0))
         r = 7 + len(rows)
-        ttk.Label(t, text=tr('Denken')).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=(3, 0))
-        labels = think_labels()
-        self.think_var = tk.StringVar(value=labels.get(self.cfg["think_limit"], labels["normal"]))
-        combo = ttk.Combobox(t, textvariable=self.think_var, values=list(labels.values()), state="readonly", width=20)
-        combo.grid(row=r, column=1, sticky="w", pady=(3, 0))
-        self.theme.register_combo(combo)
-        ttk.Label(t, text=tr('wie lange das Modell vor einer Antwort überlegen darf'), style="Muted.TLabel",
-                  wraplength=round(380 * self.ui_scale)).grid(row=r, column=2, sticky="w", padx=(10, 0), pady=(3, 0))
-        r += 1
         ttk.Checkbutton(t, text=tr('Bildverständnis laden (mmproj-Datei im Ordner des Modells, ca. 1 GB Grafikspeicher)'),
                         variable=self.vision_var).grid(row=r, column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.compress_var = tk.BooleanVar(value=self.cfg["auto_compress"])
@@ -705,9 +691,6 @@ class EinstellungenMixin:
         self.settings_win.withdraw()
         self._ahead = None  # andere Werkzeuge oder Anweisungen: beim nächsten Tippen neu einlesen
 
-    def _think_limit(self) -> str:
-        return next((k for k, v in think_labels().items() if v == self.think_var.get()), DEFAULTS["think_limit"])
-
     def _motion_changed(self):
         self.theme.reduce_motion = self.motion_var.get() or plattform.system_reduces_motion()
         for view in (self.view, self.room_view):
@@ -764,7 +747,6 @@ class EinstellungenMixin:
             "temperature": self.temp_var.get(),
             "max_tokens": self.maxtok_var.get(),
             "presence_penalty": self.presence_var.get(),
-            "think_limit": self._think_limit(),
             "system_prompt": self.sys_text.get("1.0", tk.END).strip(),
             "think_titles": self.think_title_var.get(),
             "notify_done": self.notify_var.get(),

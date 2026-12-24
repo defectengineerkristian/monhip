@@ -9,7 +9,7 @@ import icons
 from chatview import MAX_COLUMN
 from i18n import number, tr
 from icons import png
-from themes import FAMILY, mix, pixels, rgb
+from themes import FAMILY, mix, mix_hex, pixels, rgb
 from widgets import bind_wheel
 
 TEXT_TAGS = ("p", "li", "quote", "gap", "md_h1", "md_h2", "md_h3", "th", "td")  # auf der Karte
@@ -51,8 +51,9 @@ def _send_png(size, stop, under, colors, glyph, shade=None):
 
 
 def name_button(button, label, colors):
-    """Sprechender ttk-Text auch bei compound=image. Hinweis bei Fokus oder Maus; colors() → (Fläche, Schrift)."""
-    if button.cget("image"):
+    """Sprechender ttk-Text auch bei compound=image. Hinweis bei Fokus oder Maus; colors() → (Fläche, Schrift). label
+    darf eine Funktion sein, die den Hinweis liefert."""
+    if not callable(label) and button.cget("image"):
         button.configure(text=label)
     tip = timer = None
 
@@ -72,9 +73,9 @@ def name_button(button, label, colors):
             return
         tip = tk.Toplevel(button)
         tip.overrideredirect(True)
-        text = button.cget("text") if button.cget("image") else label
+        text = label() if callable(label) else button.cget("image") and button.cget("text") or label
         paper, ink = colors()
-        tk.Label(tip, text=text or label, bg=paper, fg=ink, font=(FAMILY, 9), padx=8, pady=4).pack()
+        tk.Label(tip, text=text, bg=paper, fg=ink, font=(FAMILY, 9), padx=8, pady=4, justify=tk.LEFT).pack()
         tip.update_idletasks()
         x = button.winfo_rootx() + (button.winfo_width() - tip.winfo_reqwidth()) // 2
         y = button.winfo_rooty() - tip.winfo_reqheight() - 5
@@ -87,7 +88,7 @@ def name_button(button, label, colors):
         hide(e)
         timer = button.after(500, show)
 
-    for event in ("<Enter>", "<FocusIn>"):
+    for event in ("<Enter>", "<FocusIn>", "<<Hover>>"):
         button.bind(event, schedule, add="+")
     for event in ("<Leave>", "<FocusOut>", "<ButtonPress>", "<Unmap>", "<Escape>"):
         button.bind(event, hide, add="+")
@@ -106,6 +107,7 @@ class Layout:
                            (app.mic_btn, tr("Diktieren")), (app.talk_btn, tr("Gesprächsmodus")),
                            (app.send_btn, tr("Senden"))):
             name_button(btn, label, lambda: self.pal["look"]["tip"])
+        name_button(app.think_bar, app.think_hint, lambda: self.pal["look"]["tip"])
         app.main_content.bind("<Configure>", lambda e: self.align(e.width), add="+")
 
     def send_image(self, stop):
@@ -143,6 +145,8 @@ class Layout:
     def apply(self, pal):
         a = self.app
         a.mode_switch.configure(highlightcolor=pal["look"]["focus"], highlightbackground=pal["sidebar"])
+        a.think_bar.set_colors(bg=pal["surface"], track=mix_hex(pal["surface"], pal["muted"], 0.45),
+                               accent=pal["accent"], fg=pal["fg"], muted=pal["muted"])
         if self.pal is not pal:
             self.pal = pal
             _keep, self.send_images = self.send_images, {}  # leben, bis der Knopf ein neues Bild hat (sonst Tk-Fehler)

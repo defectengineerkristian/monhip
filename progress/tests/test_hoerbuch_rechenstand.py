@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
+import denkstufen
 import hoerbuch
 import hoerbuchtext as hbt
 import modelle
@@ -300,7 +301,7 @@ class ChatState(unittest.TestCase):
                                   "_kv_lock": threading.Lock(), "_ahead_stop": threading.Event(), "_ctx": (0, True),
                                   "_kv_saving": None,
                                   "_start_tokens": 0, "_start_saved": False, "ui": lambda fn, *a: logs.put(("ui", a)), "_kv_restored": None,
-                                  **more})
+                                  "_start_id": lambda: rechenstand.start_id(server), **more})
 
     def enter(self, app, **how) -> tuple:
         modelle.ModelleMixin._kv_enter(app, **how)
@@ -324,14 +325,27 @@ class ChatState(unittest.TestCase):
             self.assertFalse(rechenstand.files("chat-2")[0].exists())
             app.server.last = {**app.server.last, "ctx": 4096}
             newer = rechenstand.start_id(app.server)
-            rechenstand.save(app.server, newer, 9000)  # je Modell bleibt nur der neueste Anfang
+            rechenstand.save(app.server, newer, 9000)  # je Modell bleibt nur der neueste Anfang …
             self.assertEqual({p.stem for p in self.dir.glob("*.bin")}, {newer, "chat-1"})
+            low = rechenstand.start_id(app.server, "low")
+            rechenstand.save(app.server, low, 9000)  # … je Denkstufe
+            self.assertEqual({p.stem for p in self.dir.glob("*.bin")}, {newer, low, "chat-1"})
+
+    def test_start_depends_on_the_models_own_levels(self):
+        levels = ("off", "low", "high")
+        for thinking, level, name in ((denkstufen.Thinking(levels, "high"), "low", "low"),
+                                      (denkstufen.Thinking(levels, "high"), "high", ""),  # die Vorgabe
+                                      (denkstufen.UNKNOWN, "short", "")):  # Grenzen stehen nicht im Prompt
+            server = FakeServer()
+            server.thinking = thinking
+            app = SimpleNamespace(server=server, _think_level=lambda level=level: level)
+            self.assertEqual(modelle.ModelleMixin._start_id(app), rechenstand.start_id(server, name))
 
     def test_start_is_saved_when_reading_took_long_or_it_changed(self):
         saved, go = [], threading.Event()
         app = self.app(_kv_save=lambda pending, stop: saved.append(pending[1]))
         for tokens, seconds in ((9000, 0.4), (9000, 12.0), (9000, 0.4), (9100, 2.0)):
-            modelle.ModelleMixin._kv_save_start(app, tokens, seconds, go)
+            modelle.ModelleMixin._kv_save_start(app, "anfang-1", tokens, seconds, go)
         self.assertEqual((saved, app._start_tokens), ([9000, 9100], 9100))
 
     def test_state_belongs_to_one_model_file(self):

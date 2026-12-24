@@ -522,12 +522,17 @@ class ModelleMixin:
             if n:
                 self.events.put(("log", tr('Rechenstand gespeichert ({0} Tokens).\n', n)))
 
-    def _kv_save_start(self, tokens: int, seconds: float, stop: threading.Event):
+    def _start_id(self) -> str:
+        """Kennung des Anfangs, den alle Chats gemeinsam haben. Eigene Denkstufen eines Modells stehen mit darin."""
+        thinking, level = self.server.thinking, self._think_level()
+        return rechenstand.start_id(self.server, level if thinking.own and level != thinking.default else "")
+
+    def _kv_save_start(self, start: str, tokens: int, seconds: float, stop: threading.Event):
         """Den Anfang aller Chats speichern, wenn er lange zum Einlesen brauchte oder der gespeicherte veraltet ist."""
         self._start_tokens = tokens
         if seconds > (1 if self._start_saved else rechenstand.START_SECONDS):
             self._start_saved = True
-            self._kv_save((rechenstand.start_id(self.server), tokens), stop)
+            self._kv_save((start, tokens), stop)
 
     def _kv_leave(self):
         """Der Chat wird verlassen: seinen Rechenstand im Hintergrund speichern."""
@@ -544,14 +549,14 @@ class ModelleMixin:
                 or (chat_id and self._kv_chat == chat_id)):
             return
 
-        saving = self._kv_saving
+        saving, common = self._kv_saving, self._start_id() if loaded else None
 
         def work():
             if saving:  # erst den Stand des verlassenen Chats sichern
                 saving.join()
             with self._kv_lock:
                 n = rechenstand.restore(server, chat_id)
-                start = rechenstand.restore(server, rechenstand.start_id(server)) if loaded and not n else 0
+                start = rechenstand.restore(server, common) if common and not n else 0
             if n:
                 self.ui(self._kv_restored, chat_id, n)
             elif start:

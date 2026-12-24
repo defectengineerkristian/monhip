@@ -157,6 +157,7 @@ class Start(unittest.TestCase):
         self.addCleanup(startoptionen._failed.clear)
         with mock.patch.object(server, "_spawn", side_effect=spawn), \
                 mock.patch.object(server, "_props", return_value=(False, 8192)), \
+                mock.patch.object(server, "_thinking"), \
                 mock.patch.object(backend._local, "open"), \
                 mock.patch.object(startoptionen, "choose", side_effect=choose):
             backend._local.open.return_value.__enter__.return_value.status = 200

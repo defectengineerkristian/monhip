@@ -23,6 +23,7 @@ import chatlayout
 import chats
 import checkpoints
 import context
+import denkstufen
 import dialogs
 import documents
 import experte
@@ -58,7 +59,7 @@ from sprache import SpracheMixin
 from teamwork import RoomMode
 from themes import FAMILY, ThemeManager, mix_hex, start_key
 from werkzeugtexte import describe_call, format_args, result_ok
-from widgets import EditMenu, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
+from widgets import EditMenu, LevelSlider, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
 VERSION = "0.1.0"  # daran erkennt das Update ein neues Release
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
@@ -114,6 +115,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._ahead: tuple | None = None    # wofür read_ahead zuletzt lief
         self._ahead_stop = threading.Event()
         self._title_stop = threading.Event()
+        self._think_job = None              # nach dem Bewegen des Denkreglers
         self.servers = llamacpp.find_llama_servers()
         self._downloads: dict[str, threading.Event] = {}  # laufende Downloads → Abbruch-Signal
         self.recorder = speech.Recorder()
@@ -385,6 +387,10 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.talk_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_talk,
                                    **icons.only("headset", size=18))
         self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+        # Denkregler, links neben „Senden“ (_show_think)
+        self.think_bar = LevelSlider(inp, tr('Denken'), self.set_think_level, self.ui_scale, denkstufen.OFF)
+        self.think_bar.bind("<Button-1>", lambda e: self.input.focus_set(), add="+")
+        inp.bind("<Configure>", lambda e: self._fit_think(), add="+")
         # Anhänge und Zitat
         self.attach_bar = ttk.Frame(main, padding=(0, 6, 0, 6))
 
@@ -1198,8 +1204,29 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         m.configure(height=max(w.winfo_reqheight() for w in m.winfo_children()) + 2 * METER_PAD)
         m.pack_propagate(False)
 
+    def _show_think(self):
+        """Denkregler: die Stufen des geladenen Modells. Ohne Modell, oder wenn es nicht denkt, ist er nicht da."""
+        levels = self.server.thinking.levels if self.server.model else ()
+        self.think_bar.set_levels([(level, denkstufen.label(level)) for level in levels],
+                                  self._think_level() if levels else None, animate=not self.theme.reduce_motion)
+        self._fit_think()
+
+    def _fit_think(self):
+        """Der Regler bekommt den Platz, den die Knöpfe übrig lassen."""
+        bar, s = self.think_bar, self.ui_scale
+        taken = sum(b.winfo_reqwidth() for b in (self.send_btn, self.attach_btn, self.mic_btn, self.talk_btn))
+        if not bar.fit(self._inp_frame.winfo_width() - taken - 80 * s):
+            bar.pack_forget()
+        elif not bar.winfo_manager():
+            bar.pack(side=tk.RIGHT, padx=(round(6 * s), round(14 * s)), after=self.send_btn)
+
+    def think_hint(self) -> str:
+        bar = self.think_bar
+        return denkstufen.hint(bar.hover or bar.value, self.server.thinking.own)
+
     def _draw_meter(self):
         """„Kontext 9.800 / 16.384 · 60 %“ mit Balken; im Teamwork der eigenen KI."""
+        self._show_think()
         c = self.ctx_bar
         c.delete("all")
         bg = self.theme.pal["bg"]

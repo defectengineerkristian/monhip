@@ -1,4 +1,5 @@
-"""Eigene Bedienelemente: Felder mit Scrollbalken, abgerundete Rechtecke, ModeSwitch, PopupMenu, EditMenu."""
+"""Eigene Bedienelemente: Felder mit Scrollbalken, abgerundete Rechtecke, ModeSwitch, LevelSlider, PopupMenu,
+EditMenu."""
 
 import ctypes
 import math
@@ -309,6 +310,158 @@ class ModeSwitch(tk.Canvas):
         if key != self.hover:
             self.hover = key
             self._redraw()
+
+
+class LevelSlider(tk.Canvas):
+    """Regler mit festen Stufen: Beschriftung, Bahn mit einem Punkt je Stufe und der Name der Stufe – unter der Maus der
+    Name jener, auf die sie zeigt. command(Stufe) meldet eine andere Wahl."""
+
+    def __init__(self, master, caption: str, command, scale: float = 1.0, quiet: tuple[str, ...] = ()):
+        super().__init__(master, width=1, height=round(30 * scale), highlightthickness=0, borderwidth=0, takefocus=True)
+        self.s, self.caption, self.command = scale, caption, command
+        self.quiet = quiet  # Stufen mit grauem Griff („aus“)
+        self.items: list[tuple[str, str]] = []  # (Stufe, Name)
+        self.value: str | None = None
+        self.hover: str | None = None
+        self.col = {"bg": "#30302e", "track": "#57544d", "accent": "#d97757", "fg": "#ece9e1", "muted": "#9d998e"}
+        self.font = tkfont.Font(root=self, family=FAMILY, size=9)
+        self._show = (True, True)  # Beschriftung, Name
+        self._pos = 0.0            # Griff, gemessen in Stufen
+        self._anim = None
+        self._drag = False
+        self._cache: dict = {}
+        self.bind("<Button-1>", self._press)
+        self.bind("<B1-Motion>", lambda e: self._drag and self._choose(self._nearest(e.x)))
+        self.bind("<Motion>", lambda e: self._set_hover(self._at(e.x)))
+        self.bind("<Leave>", lambda e: self._set_hover(None))
+        for keys, step in ((("<Left>", "<Down>"), -1), (("<Right>", "<Up>"), 1)):
+            for key in keys:
+                self.bind(key, lambda e, step=step: self._choose(self._index() + step))
+        for event in ("<FocusIn>", "<FocusOut>"):
+            self.bind(event, lambda e: self._redraw())
+
+    # ------------------------------------------------------------ Außen
+
+    def set_colors(self, **colors):
+        self.col.update(colors)
+        self._cache.clear()
+        self.configure(background=self.col["bg"])
+        self._redraw()
+
+    def set_levels(self, items: list[tuple[str, str]], value: str | None, animate: bool = True):
+        """Stufen und die gewählte; ohne Stufen bleibt der Regler leer."""
+        if items != self.items:
+            self.items, self.hover, animate = items, None, False
+        elif value == self.value:
+            return
+        self.value = value
+        if not animate or not self.winfo_ismapped():
+            self._pos = self._index()
+            self._redraw()
+        elif self._anim is None:
+            self._glide()
+
+    def fit(self, space: float) -> bool:
+        """Dem Platz anpassen: Erst fällt die Beschriftung weg, dann der Name. False: auch das ist noch zu breit."""
+        for show in ((True, True), (False, True), (False, False)) if self.items else ():
+            width = round(self._measure(show)[2])
+            if width <= space:
+                if (show, width) != (self._show, int(self.cget("width"))):
+                    self._show = show
+                    self.configure(width=width)
+                    self._redraw()
+                return True
+        return False
+
+    # ------------------------------------------------------------ Aufteilung & Zeichnen
+
+    def _index(self) -> int:
+        return next((i for i, (key, _) in enumerate(self.items) if key == self.value), 0)
+
+    def _measure(self, show: tuple[bool, bool]) -> tuple[float, float, float]:
+        """(Mitte des ersten Punkts, Abstand der Punkte, Breite des Ganzen)."""
+        s, (caption, name) = self.s, show
+        first = 10 * s + (self.font.measure(self.caption) + 6 * s if caption else 0)
+        width = first + 26 * s * (len(self.items) - 1) + 10 * s
+        if name:
+            width += 6 * s + max(self.font.measure(text) for _, text in self.items)
+        return first, 26 * s, width
+
+    def _glide(self):
+        """Der Griff gleitet zur gewählten Stufe und bremst dabei ab."""
+        goal = self._index()
+        self._pos += (goal - self._pos) * 0.35
+        if abs(goal - self._pos) < 0.02:
+            self._pos, self._anim = goal, None
+        else:
+            self._anim = self.after(14, self._glide)
+        self._redraw()
+
+    def _redraw(self):
+        self.delete("all")
+        if not self.items:
+            return
+        s, c, y = self.s, self.col, int(self.cget("height")) / 2
+        first, step, width = self._measure(self._show)
+        knob, end = first + self._pos * step, first + step * (len(self.items) - 1)
+        shown = self.hover or self.value
+        accent = c["muted"] if self.value in self.quiet else c["accent"]
+
+        def circle(x, r, color):
+            rounded(self, self._cache, x - r, y - r, 2 * r, 2 * r, round(r), color, c["bg"])
+
+        clear = 10 * s  # so weit um den Griff bleibt die Bahn frei
+        for a, b, color in ((first, knob - clear, accent), (knob + clear, end, c["track"])):
+            if b > a:
+                self.create_rectangle(round(a), round(y - s), round(b), round(y + s), fill=color, outline="")
+        for i, (key, _) in enumerate(self.items):
+            x = first + i * step
+            if abs(x - knob) > clear:
+                circle(x, 3 * s, c["fg"] if key == self.hover else accent if x < knob else c["track"])
+        if str(self.tk.call("focus")) == str(self):  # focus_get() scheitert, solange eine Auswahlliste offen ist
+            circle(knob, 10 * s, mix_hex(c["bg"], accent, 0.35))
+        circle(knob, 7 * s, accent)
+        if self._show[0]:
+            self.create_text(0, y, text=self.caption, anchor="w", fill=c["muted"], font=self.font)
+        if self._show[1]:
+            self.create_text(end + 16 * s, y, text=dict(self.items)[shown], anchor="w", font=self.font,
+                             fill=c["fg"] if shown == self.value else c["muted"])
+
+    # ------------------------------------------------------------ Maus & Tasten
+
+    def _nearest(self, x: float) -> int:
+        first, step, _width = self._measure(self._show)
+        return round((x - first) / step)
+
+    def _at(self, x: float) -> int | None:
+        """Punkt bei x oder None neben der Bahn."""
+        if not self.items:
+            return None
+        first, step, _width = self._measure(self._show)
+        reach = 13 * self.s
+        return self._nearest(x) if first - reach <= x <= first + step * (len(self.items) - 1) + reach else None
+
+    def _press(self, e):
+        at = self._at(e.x)
+        self._drag = at is not None
+        if self._drag:
+            self._choose(at)
+
+    def _choose(self, index: int):
+        if self.items:
+            key = self.items[max(0, min(len(self.items) - 1, index))][0]
+            if key != self.value:
+                self.hover = None
+                self.command(key)
+        return "break"
+
+    def _set_hover(self, index: int | None):
+        key = None if index is None else self.items[max(0, min(len(self.items) - 1, index))][0]
+        if key != self.hover:
+            self.hover = key
+            self.configure(cursor="hand2" if key else "")
+            self._redraw()
+            self.event_generate("<<Hover>>")
 
 
 def _work_area(x: int, y: int, widget: tk.Misc) -> tuple[int, int, int, int]:

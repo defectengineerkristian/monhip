@@ -20,6 +20,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 - 24.12.2026: Klickt man in den Chat, erscheint kein farbiger Rahmen mehr darum.
 - 24.12.2026: Die Kontextanzeige unter der Eingabe ist wieder ganz zu sehen; sie war unten abgeschnitten.
 - 24.12.2026: Über den Antworten steht kein Name mehr, und das Modell stellt sich nicht mehr als „Monhip“ vor.
+- 24.12.2026: Regler „Denken“ neben dem Senden-Knopf (statt in den Einstellungen): Er bietet die Denkstufen an, die das
+  geladene Modell wirklich kennt.
 
 ## v0.1.0
 - 22.12.2026: Um den runden Senden-Knopf erscheint kein Kasten mehr, nur noch der Kreis.

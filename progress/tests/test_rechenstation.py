@@ -24,6 +24,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import backend
+import denkstufen
 import rechenstand
 import rechenstation
 import rechenstation_netz as net
@@ -554,6 +555,19 @@ class RemoteWork(StationBase):
             self.assertIn(SUMMARY, body["messages"][0]["content"])
             self.assertNotIn("Äpfel Äpfel", json.dumps(body["messages"], ensure_ascii=False))
             self.assertEqual(body["thinking_budget_tokens"], 256 * 2 // 3)
+
+    def test_levels_of_the_pcs_model_are_used(self):
+        info = {**self.srv.loaded(), "stufen": ["off", "low", "high"], "stufe": "high"}
+        self.srv.loaded = lambda: info
+        _worker, dev, _ws = self.start_worker(think_levels={"off low high": "low"})
+        self.assertEqual({b.get("reasoning_effort") for b in self.run_task(dev)}, {"low"})
+
+    def test_station_names_the_levels_of_its_model(self):
+        server = types.SimpleNamespace(uses_gpu=lambda: True, model=Path("m.gguf"), vision=False, n_ctx=8192,
+                                       thinking=denkstufen.Thinking(("off", "low"), "low"))
+        station = types.SimpleNamespace(app=types.SimpleNamespace(server=server), _local=lambda: server.model)
+        info = rechenstation.Rechenstation._loaded(station)
+        self.assertEqual(denkstufen.from_info(info), server.thinking)
 
 
 if __name__ == "__main__":

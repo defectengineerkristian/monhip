@@ -14,10 +14,9 @@ from widgets import bind_wheel
 
 TEXT_TAGS = ("p", "li", "quote", "gap", "md_h1", "md_h2", "md_h3", "th", "td")  # auf der Karte
 RULE_TAGS = ("hr", "trule", "trule_soft")
-TIP = ("#3b3a36", "#ece9e1")  # Hinweise an den Knöpfen: Fläche und Schrift
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=12)
 def _send_png(size, stop, under, colors, glyph, shade=None):
     """Runder Senden-Knopf mit Pfeil bzw. Stopp, kantengeglättet. shade: dunkler bei Fokus."""
     paper, white = rgb(under), rgb(glyph)
@@ -51,8 +50,8 @@ def _send_png(size, stop, under, colors, glyph, shade=None):
     return png(size, size, pixels(size, size, pixel))
 
 
-def name_button(button, label):
-    """Sprechender ttk-Text auch bei compound=image. Hinweis bei Tastaturfokus oder Maus."""
+def name_button(button, label, colors):
+    """Sprechender ttk-Text auch bei compound=image. Hinweis bei Fokus oder Maus; colors() → (Fläche, Schrift)."""
     if button.cget("image"):
         button.configure(text=label)
     tip = timer = None
@@ -74,7 +73,8 @@ def name_button(button, label):
         tip = tk.Toplevel(button)
         tip.overrideredirect(True)
         text = button.cget("text") if button.cget("image") else label
-        tk.Label(tip, text=text or label, bg=TIP[0], fg=TIP[1], font=(FAMILY, 9), padx=8, pady=4).pack()
+        paper, ink = colors()
+        tk.Label(tip, text=text or label, bg=paper, fg=ink, font=(FAMILY, 9), padx=8, pady=4).pack()
         tip.update_idletasks()
         x = button.winfo_rootx() + (button.winfo_width() - tip.winfo_reqwidth()) // 2
         y = button.winfo_rooty() - tip.winfo_reqheight() - 5
@@ -105,7 +105,7 @@ class Layout:
                            (app.browser_btn, tr("Browser")), (app.attach_btn, tr("Dateien anhängen")),
                            (app.mic_btn, tr("Diktieren")), (app.talk_btn, tr("Gesprächsmodus")),
                            (app.send_btn, tr("Senden"))):
-            name_button(btn, label)
+            name_button(btn, label, lambda: self.pal["look"]["tip"])
         app.main_content.bind("<Configure>", lambda e: self.align(e.width), add="+")
 
     def send_image(self, stop):
@@ -142,7 +142,6 @@ class Layout:
 
     def apply(self, pal):
         a = self.app
-        a.chat.configure(highlightthickness=1, highlightbackground=pal["bg"])
         a.mode_switch.configure(highlightcolor=pal["look"]["focus"], highlightbackground=pal["sidebar"])
         if self.pal is not pal:
             self.pal = pal
@@ -195,7 +194,7 @@ class AnswerCards:
             return
         t, s = self.t, self.view._s
         t.tag_configure("placeholder", spacing1=max(s(18), (t.winfo_height() - s(110)) // 2))  # leerer Chat: mittig
-        width = self.view._area_width() + 4 - 2 * int(t.cget("highlightthickness"))
+        width = self.view._area_width() + 4
         if self.width == width:
             return
         self.width = width

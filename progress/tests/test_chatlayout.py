@@ -1,4 +1,4 @@
-"""Night und Day müssen lesbar sein und sich mitten im Chat umschalten lassen, ohne den Verlauf zu ändern."""
+"""Alle Designs müssen lesbar sein und sich mitten im Chat umschalten lassen, ohne den Verlauf zu ändern."""
 
 import os
 import re
@@ -26,7 +26,7 @@ class Design(unittest.TestCase):
             lower, higher = sorted((luminance(a), luminance(b)))
             return (higher + .05) / (lower + .05)
 
-        self.assertEqual([p["label"] for p in THEMES.values()], ["Night", "Day"])
+        self.assertEqual([p["label"] for p in THEMES.values()], ["Night", "Day", "Mint"])
         night = THEMES["dark"]
         for key, p in THEMES.items():
             c, look = p["chat"], p["look"]
@@ -41,6 +41,7 @@ class Design(unittest.TestCase):
                                       (look, look["tint_hover"][0], "label"), (look, look["hover"][0], "label")]:
                 for role in roles.split():
                     self.assertGreaterEqual(contrast(colors[role], bg), 4.5, (key, bg, role))
+            self.assertGreaterEqual(contrast(*look["tip"]), 4.5, key)
             for color in look["send"]:  # Pfeil im Senden-Knopf: für Grafiken genügt 3
                 self.assertGreaterEqual(contrast(look["glyph"], color), 3, (key, color))
 
@@ -100,6 +101,13 @@ class Design(unittest.TestCase):
             self.assertNotIn("border", str(style.layout(name)))  # nur der Kreis, auch unter der Maus und mit Fokus
             for state in ([], ["active"], ["focus"], ["pressed", "active"]):
                 self.assertEqual(style.lookup(name, "background", state), pal["surface"])
+            self.assertEqual(int(str(v.t.cget("highlightthickness"))), 0)  # kein Rahmen, wenn man in den Chat klickt
+            app.ctx_text.set("Kontext ≈ 10.239 / 262.144  ·  4 %")
+            root.update()
+            row = [w for w in app._meter.winfo_children() if w.winfo_ismapped()]
+            self.assertTrue(row)
+            for w in row:  # Kontextanzeige unter der Eingabe in voller Höhe
+                self.assertGreaterEqual(w.winfo_height(), w.winfo_reqheight(), str(w))
 
         try:
             app.save_config()  # ohne eigene Wahl merkt sich Monhip kein Design
@@ -140,7 +148,7 @@ class Design(unittest.TestCase):
             self.assertEqual(v.t.clipboard_get(), "Original")
             self.assertEqual((spoken, undone), (["Original"], [1]))
             before = v.t.get("1.0", "end")
-            for theme in ("dark", "day", "dark"):
+            for theme in ("mint", "day", "dark"):
                 select(theme)
                 app.set_mode("room")
                 self.assertFalse(app.talk_btn.winfo_manager())

@@ -634,9 +634,9 @@ class ChatView:
         lines = sum(1 + len(ln) // max(1, width) for ln in text.split("\n"))
         box = tk.Text(frame, wrap="word", font=self.f_base, undo=True, width=width, height=max(2, min(lines, 12)),
                       relief="flat", borderwidth=0, padx=s(12), pady=s(9), background=col["code_hdr"],
-                      foreground=col["fg"], insertbackground=col["fg"], selectbackground=col["accent"],
-                      selectforeground="#ffffff", highlightthickness=1, highlightbackground=col["rule"],
-                      highlightcolor=col["accent"])
+                      foreground=col["fg"], insertbackground=col["fg"], selectbackground=self.pal["select_bg"],
+                      selectforeground=self.pal["select_fg"], highlightthickness=1,
+                      highlightbackground=col["rule"], highlightcolor=col["accent"])
         box.insert("1.0", text)
         box.pack(fill=tk.X)
         bar = tk.Frame(frame, background=self.bg)
@@ -848,10 +848,11 @@ class ChatView:
                 tx, ty = bx + pad, by + pad + img.height() + s(6)
             else:
                 ext = (f.get("name", "").rsplit(".", 1)[-1].upper() if "." in f.get("name", "") else tr("DATEI"))[:4]
-                color = BADGE_COLORS.get(ext, self.col["accent"])
+                known = BADGE_COLORS.get(ext)
+                color, ink = (known, "#ffffff") if known else (self.col["accent"], self.pal["look"]["glyph"])
                 self._rounded(c, bx + pad, by + (h - badge) // 2, badge, badge, s(7), color, tags=(tag,),
                               under=self.col["code_hdr"])
-                c.create_text(bx + pad + badge // 2, by + h // 2, text=ext, fill="#ffffff", font=self.f_label,
+                c.create_text(bx + pad + badge // 2, by + h // 2, text=ext, fill=ink, font=self.f_label,
                               tags=(tag,))
                 tx, ty = bx + pad + badge + s(10), by + (h - line1 - line2) // 2
             c.create_text(tx, ty, text=name, anchor="nw", fill=self.col["fg"], font=self.f_small_b, tags=(tag,))

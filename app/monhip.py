@@ -66,6 +66,7 @@ MAX_ATTACHMENTS = 10
 NOTIFY_AFTER = 15  # Sekunden: was schneller fertig ist, meldet sich nicht
 STACK_SETTLE_MS = 300  # so lange nach dem Ziehen am Fenster kommen die verdeckten Bereiche zurück …
 STACK_STARTUP_MS = 1500  # … bzw. nach dem Start
+METER_PAD = 6  # Abstand über und unter der Kontextanzeige
 
 
 def _ico_png(path: Path) -> str:
@@ -341,7 +342,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         ttk.Separator(main).pack(side=tk.TOP, fill=tk.X)
 
         # ---- Eingabe (zuerst gepackt, damit sie beim Verkleinern sichtbar bleibt)
-        meter = ttk.Frame(main, padding=(0, 6, 0, 6))  # Kontextanzeige
+        meter = ttk.Frame(main, padding=(0, METER_PAD))  # Kontextanzeige
         meter.pack(side=tk.BOTTOM, fill=tk.X)
         self._meter = meter
         self.ctx_bar = tk.Canvas(meter, width=round(64 * self.ui_scale), height=max(4, round(5 * self.ui_scale)),
@@ -1194,7 +1195,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         """Feste Höhe: änderte sie sich beim Bereichswechsel, vermäße Tk den ganzen Verlauf neu."""
         m = self._meter
         m.update_idletasks()
-        m.configure(height=max(w.winfo_reqheight() for w in m.winfo_children()) + 6)  # + Innenabstand unten
+        m.configure(height=max(w.winfo_reqheight() for w in m.winfo_children()) + 2 * METER_PAD)
         m.pack_propagate(False)
 
     def _draw_meter(self):

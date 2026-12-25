@@ -187,15 +187,12 @@ class Rechenstation:
             w.grid(row=r, column=1, sticky="w", pady=4)
         ttk.Checkbutton(body, text=tr('Geräte dürfen Modelle laden und wechseln'), variable=switch_var).grid(
             row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        note = {"verbunden": "",
-                "nicht verbunden": tr('Tailscale nicht verbunden – nur im Heimnetz erreichbar.'),
-                "": tr('Tailscale nicht installiert – nur im Heimnetz erreichbar.')}[room.tailscale_status(addrs)]
-        note = (note + "\n" if note else "") + tr(
-            'Die Inhalte gehen unverschlüsselt durchs Netz – im Heimnetz und über ein VPN (z. B. Tailscale oder das '
-            'VPN deines Routers) ist das in Ordnung. Ohne VPN geht es danach links mit „Ohne VPN erreichbar machen“, '
-            'dann verschlüsselt.')
-        ttk.Label(body, text=note, style="Muted.TLabel", wraplength=wrap).grid(row=6, column=0, columnspan=2,
-                                                                             sticky="w", pady=(10, 0))
+        direct_var = app.room.direct_option(body, 6, bool(f.get("direkt")), addrs, tr(
+            'Ein neues Gerät koppelst du von unterwegs mit „Kopplungscode kopieren“ links in der Leiste.'))
+        ttk.Label(body, text=tr(
+            'Im Heimnetz und über ein VPN (z. B. Tailscale oder das VPN deines Routers) gehen die Inhalte '
+            'unverschlüsselt durchs Netz – dort ist das in Ordnung.'), style="Muted.TLabel", wraplength=wrap).grid(
+            row=8, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         def ok(_e=None):
             name = net.clean_name(name_var.get())
@@ -211,12 +208,15 @@ class Rechenstation:
             except ValueError:
                 dialogs.showerror(tr('Modell freigeben'), tr('Der Port muss eine Zahl sein.'), parent=win)
                 return
-            f.update(name=name, bind=addr_var.get().split()[0], port=port, wechseln=bool(switch_var.get()))
+            f.update(name=name, bind=addr_var.get().split()[0], port=port, wechseln=bool(switch_var.get()),
+                     direkt=bool(direct_var.get()))
+            if not f["direkt"]:
+                f["direkt_code"] = ""  # verschickte Kopplungscodes gelten nicht mehr
             win.destroy()
             self.start_sharing()
 
         bf = ttk.Frame(body)
-        bf.grid(row=7, column=0, columnspan=2, sticky="e", pady=(14, 0))
+        bf.grid(row=9, column=0, columnspan=2, sticky="e", pady=(14, 0))
         ttk.Button(bf, text=tr('Freigeben'), style="Accent.TButton", command=ok).pack(side=tk.LEFT)
         ttk.Button(bf, text=tr('Abbrechen'), command=win.destroy).pack(side=tk.LEFT, padx=(6, 0))
         win.bind("<Return>", ok)

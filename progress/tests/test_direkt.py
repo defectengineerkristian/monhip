@@ -714,6 +714,31 @@ def gui_worker():
     def labels() -> list[str]:
         return [str(w.cget("text")) for w in widgets(app.room.panel) if w.winfo_class() in ("TLabel", "TButton")]
 
+    def answer(opened, title, button, switch=False) -> list:
+        """Fenster öffnen, das auf eine Antwort wartet; darin das Häkchen umschalten und einen Knopf drücken.
+        → [(Häkchen, wird PeerJS erklärt?)] beim Öffnen und danach."""
+        seen = []
+
+        def act():
+            win = next(w for w in root.winfo_children() if w.winfo_class() == "Toplevel" and w.title() == title)
+            box = next(w for w in widgets(win) if w.winfo_class() == "TCheckbutton" and "VPN" in w.cget("text"))
+
+            def look():
+                shown_labels = [w for w in widgets(win) if w.winfo_class() == "TLabel" and w.grid_info()]
+                seen.append((box.instate(["selected"]), any("PeerJS" in str(w.cget("text")) for w in shown_labels)))
+            try:
+                look()
+                if switch:
+                    box.invoke()
+                    look()
+                press(button, win)
+            finally:
+                if win.winfo_exists():
+                    win.destroy()
+        root.after(50, act)
+        opened()
+        return seen
+
     def find_window():
         app.room.dialog_find()
         return next(w for w in root.winfo_children()
@@ -727,7 +752,7 @@ def gui_worker():
         return bool(condition())
 
     app.set_mode("room")
-    teamwork.RoomMode.show_invite = lambda self: None
+    show_invite, teamwork.RoomMode.show_invite = app.room.show_invite, lambda self: None
     app.room.create("Projekt", "127.0.0.1", 0, room.new_key())
     until(lambda: app.room.connected)
     before = room.parse_invite(app.room.invite_code())["direct"]
@@ -743,11 +768,34 @@ def gui_worker():
     press("Direktverbindung beenden")
     report["beendet"] = (room.parse_invite(app.room.invite_code())["direct"], app.cfg["room_hosted"]["direkt"])
     app.room.shutdown()
+
+    room.local_addresses, room.DEFAULT_PORT = lambda: [("127.0.0.1", "Heimnetz")], 0
+    new_room = app.room.dialog_create, "Raum erstellen"
+    report["Raum: Häkchen"] = answer(*new_room, "Raum erstellen", switch=True)
+    until(lambda: app.room.connected)
+    ident = room.parse_invite(app.room.invite_code())["direct"]
+    report["Raum: damit erreichbar"] = bool(ident) and ident == app.cfg["room_hosted"]["direkt_id"]
+    show_invite()
+    invitation = next(w for w in root.winfo_children() if w.winfo_class() == "Toplevel" and w.title() == "Einladung")
+    report["Einladung nennt es"] = any("auch ohne VPN beitreten" in str(w.cget("text")) for w in widgets(invitation)
+                                       if w.winfo_class() == "TLabel")
+    invitation.destroy()
+    app.room.shutdown()
+    report["Raum: gemerkt"] = answer(*new_room, "Abbrechen")
+    missing, direkt.missing = direkt.missing, lambda: "Fehlt hier."
+    report["Raum: geht hier nicht"] = answer(*new_room, "Abbrechen", switch=True), shown.pop()
+    direkt.missing = missing
     app.room.refresh_panel()
 
-    app.cfg["freigabe"].update(name="PC-Test", bind="127.0.0.1")
-    app.cfg["freigabe"]["port"] = Local.dead_port(None)
-    app.station.start_sharing()
+    share = app.cfg["freigabe"]
+    share.update(name="PC-Test", bind="127.0.0.1", port=Local.dead_port(None))
+    report["Freigabe: Häkchen"] = answer(app.station.share_dialog, "Modell freigeben", "Freigeben", switch=True)
+    report["Freigabe: damit erreichbar"] = (until(lambda: "bereit" in labels()), share["direkt"],
+                                            bool(direkt.SECRET_RE.fullmatch(share["direkt_code"])))
+    app.station.stop_sharing()
+    share["port"] = Local.dead_port(None)                           # der alte schließt noch
+    report["Freigabe: abgewählt"] = answer(app.station.share_dialog, "Modell freigeben", "Freigeben", switch=True)
+    report["Freigabe: danach"] = share["direkt"], share["direkt_code"], app.station.server.direct is None
     until(lambda: "Ohne VPN erreichbar machen" in labels())
     press("Ohne VPN erreichbar machen")
     report["Freigabe"] = until(lambda: "bereit" in labels())
@@ -789,6 +837,10 @@ class Window(unittest.TestCase):
         self.assertTrue(lines, result.stdout + result.stderr)
         self.assertEqual(json.loads(lines[-1][7:]), {
             "Raum": True, "Einladung": ["", True, True], "wieder offen": True, "beendet": ["", False],
+            "Raum: Häkchen": [[False, False], [True, True]], "Raum: damit erreichbar": True, "Einladung nennt es": True,
+            "Raum: gemerkt": [[True, True]], "Raum: geht hier nicht": [[[False, False], [False, False]], "Fehlt hier."],
+            "Freigabe: Häkchen": [[False, False], [True, True]], "Freigabe: damit erreichbar": [True, True, True],
+            "Freigabe: abgewählt": [[True, True], [False, False]], "Freigabe: danach": [False, "", True],
             "Freigabe": True, "gefunden": ["PC-Test|Direktverbindung"], "gekoppelt": [["PC-Test", True]],
             "Code danach": True, "Code gilt nicht mehr": True, "PeerJS erwähnt": 2, "Fehler": []}, result.stderr)
 

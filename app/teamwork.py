@@ -1049,8 +1049,9 @@ class RoomMode:
 
     # ================================================================ Dialoge
 
-    def _form(self, title: str, fields: list[tuple], ok_text: str, note: str = "") -> dict | None:
-        """fields: (Schlüssel, Beschriftung, Wert, Optionen|None)."""
+    def _form(self, title: str, fields: list[tuple], ok_text: str, note: str = "",
+              direct: tuple[bool, list] | None = None) -> dict | None:
+        """fields: (Schlüssel, Beschriftung, Wert, Optionen|None); direct: (gesetzt, Adressen) für direct_option."""
         app = self.app
         win = dialogs.window(title, app.root)
         body = ttk.Frame(win, padding=18)
@@ -1068,17 +1069,20 @@ class RoomMode:
             w.grid(row=i, column=1, sticky="ew", pady=4)
             vars_[key] = var
             first = first or w
-        result = {}
+        result, row = {}, len(fields) + 1
+        direct_var = self.direct_option(body, row, *direct) if direct else None
 
         def ok(_e=None):
             result.update({k: v.get().strip() for k, v in vars_.items()})
+            if direct_var is not None:
+                result["direct"] = direct_var.get()
             win.destroy()
 
         if note:
             ttk.Label(body, text=note, style="Muted.TLabel", wraplength=round(420 * app.ui_scale)).grid(
-                row=len(fields) + 1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+                row=row + 2, column=0, columnspan=2, sticky="w", pady=(8, 0))
         bf = ttk.Frame(body)
-        bf.grid(row=len(fields) + 2, column=0, columnspan=2, sticky="e", pady=(14, 0))
+        bf.grid(row=row + 3, column=0, columnspan=2, sticky="e", pady=(14, 0))
         ttk.Button(bf, text=ok_text, style="Accent.TButton", command=ok).pack(side=tk.LEFT)
         ttk.Button(bf, text=tr('Abbrechen'), command=win.destroy).pack(side=tk.LEFT, padx=(6, 0))
         win.bind("<Return>", ok)
@@ -1108,17 +1112,13 @@ class RoomMode:
         name, ai = self._default_names()
         addrs = room.local_addresses()
         options = [f"{ip}  ({tr(kind)})" for ip, kind in addrs] + [tr('0.0.0.0  (alle Netzwerke)'), tr('127.0.0.1  (nur dieser PC – Test)')]
-        note = {"verbunden": "",
-                "nicht verbunden": tr('Tailscale nicht verbunden – nur im Heimnetz erreichbar.'),
-                "": tr('Tailscale nicht installiert – nur im Heimnetz erreichbar.')}[room.tailscale_status(addrs)]
-        if note:
-            note += " " + tr('Im offenen Raum geht es auch ohne VPN: links „Ohne VPN erreichbar machen“.')
+        direct = bool((self.app.cfg.get("room_hosted") or {}).get("direkt"))  # wie beim letzten Raum
         res = self._form(tr('Raum erstellen'), [
             ("room", tr('Name des Raums'), tr('Raum von {0}', name), None),
             ("name", tr('Dein Name'), name, None),
             ("ai", tr('Name deiner KI'), ai, None),
             ("addr", tr('Erreichbar über'), options[0], options),
-            ("port", "Port", str(room.DEFAULT_PORT), None)], tr('Raum erstellen'), note)
+            ("port", "Port", str(room.DEFAULT_PORT), None)], tr('Raum erstellen'), direct=(direct, addrs))
         if not res or not self._check_names(res["name"], res["ai"]):
             return
         try:
@@ -1126,7 +1126,8 @@ class RoomMode:
         except ValueError:
             dialogs.showerror("Teamwork", tr('Der Port muss eine Zahl sein.'), parent=self.app.root)
             return
-        self.create(res["room"][:40] or tr('Raum'), res["addr"].split()[0], port, room.new_key())
+        self.create(res["room"][:40] or tr('Raum'), res["addr"].split()[0], port, room.new_key(),
+                    direct=res["direct"])
 
     def dialog_join(self):
         name, ai = self._default_names()
@@ -1143,12 +1144,13 @@ class RoomMode:
         body = ttk.Frame(win, padding=18)
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text=tr('Raum „{0}“ ist offen', self.info['room']), style="Title.TLabel").pack(anchor="w")
+        reach = tr('Sie brauchen Monhip ab v0.1.2 und können auch ohne VPN beitreten.') if (
+            self.server and self.server.direct) else tr(
+            'Sie brauchen Monhip mit Teamwork und müssen deinen Rechner erreichen können: im Heimnetz, über ein VPN '
+            'wie Tailscale oder ohne VPN mit „Ohne VPN erreichbar machen“ links in der Leiste.')
         ttk.Label(body, text=tr(
-            'Mit „Kopieren“ landet der Einladungscode in der Zwischenablage – schick ihn deinen Freunden, z. B. per'
-            ' Messenger. Sie brauchen Monhip mit Teamwork und müssen deinen Rechner erreichen können: im Heimnetz, '
-            'über ein VPN wie Tailscale oder ohne VPN mit „Ohne VPN erreichbar machen“ links in der Leiste.'),
-                  wraplength=round(470 * app.ui_scale),
-                  ).pack(anchor="w", pady=(6, 10))
+            'Mit „Kopieren“ landet der Einladungscode in der Zwischenablage – schick ihn deinen Freunden, z. B. per '
+            'Messenger. {0}', reach), wraplength=round(470 * app.ui_scale)).pack(anchor="w", pady=(6, 10))
         ttk.Label(body, text=tr(
             'Adresse: {0}:{1}  ·  Der Code enthält den Raum-Schlüssel – nur an Leute geben, die mitmachen sollen.',
             self.info['host'],
@@ -1401,6 +1403,32 @@ class RoomMode:
             self.app.root.clipboard_append(self.invite_code())
 
     # ================================================================ Direktverbindung (Gastgeber)
+
+    def direct_option(self, body: ttk.Frame, row: int, on: bool, addrs: list, more: str = "") -> tk.BooleanVar:
+        """Häkchen „Auch ohne VPN erreichbar“ für „Raum erstellen“ und „Modell freigeben“. In der Zeile darunter steht,
+        was dabei passiert – ohne Häkchen der Stand von Tailscale."""
+        var = tk.BooleanVar(value=on and not direkt.missing())
+        body.update_idletasks()
+        hint = ttk.Label(body, style="Muted.TLabel", wraplength=body.winfo_reqwidth() - 36)  # ohne die Ränder (je 18)
+        off = {"verbunden": "",
+               "nicht verbunden": tr('Tailscale nicht verbunden – nur im Heimnetz erreichbar.'),
+               "": tr('Tailscale nicht installiert – nur im Heimnetz erreichbar.')}[room.tailscale_status(addrs)]
+
+        def show():
+            if var.get() and direkt.missing():
+                var.set(False)
+                dialogs.showerror(tr('Direktverbindung'), error_text(direkt.missing()), parent=body)
+            text = f"{direkt.how_it_works(self.app.cfg.get('web_route') == 'tor')} {more}".strip() if var.get() else off
+            hint.configure(text=text)
+            if text:
+                hint.grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            else:
+                hint.grid_remove()
+
+        ttk.Checkbutton(body, text=tr('Auch ohne VPN erreichbar'), variable=var, command=show).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        show()
+        return var
 
     def toggle_direct(self):
         server, hosted = self.server, self.app.cfg.get("room_hosted")

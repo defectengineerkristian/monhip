@@ -232,7 +232,10 @@ class AntwortMixin:
                      # über Tor nie: dieser Browser ginge direkt ins Netz
                      browser=self.browser_tools if web_access and browser.available() and not tor else None,
                      browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net,
-                     devices=dev, system_info=sysinfo)
+                     devices=dev, system_info=sysinfo, attached=self._attached_files)
+
+    def _attached_files(self) -> dict[str, str]:
+        return {f["name"]: f["path"] for m in list(self.history) for f in m.get("_files") or [] if f.get("path")}
 
     def _system_prompt(self, agent: Agent | None) -> str:
         system = self.sys_text.get("1.0", tk.END).strip() + "\n\n" + TIME_NOTE
@@ -331,6 +334,8 @@ class AntwortMixin:
         url = {"base": window.base_url}  # anderer Port, wenn das Sprachmodell nach einem Hörbuch neu lädt
         if agent and "hoerbuch_erstellen" in agent._allowed:
             agent.audiobook_fn = self._audiobook_job(window, url, self._audiobook_voice())
+        if agent:
+            agent.progress = lambda text: put("progress", text)
 
         def work():
             self._wait_restored()
@@ -469,7 +474,7 @@ class AntwortMixin:
         elif kind == "compress":
             view.hide_pending()
             view.show_pending(tr('Fasse ältere Unterhaltung zusammen …'))
-        elif kind == "progress":  # langes Werkzeug (Hörbuch)
+        elif kind == "progress":  # langes Werkzeug (Hörbuch, Decompiler)
             view.hide_pending()
             view.show_pending(data)
         elif kind == "compressed":

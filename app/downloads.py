@@ -2,6 +2,7 @@
 
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -86,8 +87,9 @@ def _range_start(value: str | None) -> int | None:
 def download(url: str, dest: Path, progress, cancel, done: int = 0, total: int = 0, sha256: str | None = None,
              resume: bool = False) -> int:
     """Lädt url nach dest; progress(erledigt, gesamt) höchstens alle 0,2 s, done/total zählen über mehrere Dateien.
-    → neuer Stand von done. sha256: wird beim Laden geprüft (RuntimeError, wenn sie nicht passt). Fehlende Bytes am
-    Ende → ConnectionError (sonst sähe die Datei fertig aus). resume: angefangene .part-Datei fortsetzen."""
+    → neuer Stand von done. sha256: wird beim Laden geprüft (RuntimeError, wenn sie nicht passt), auch als SHA-512.
+    Fehlende Bytes am Ende → ConnectionError (sonst sähe die Datei fertig aus). resume: angefangene .part-Datei
+    fortsetzen."""
     last = 0.0
     have = dest.stat().st_size if resume and dest.is_file() else 0
     headers = {**UA, "Range": f"bytes={have}-"} if have else UA
@@ -104,7 +106,7 @@ def download(url: str, dest: Path, progress, cancel, done: int = 0, total: int =
         length = r.headers.get("Content-Length")
         expected = int(length) if length and length.isdigit() and not r.headers.get("Content-Encoding") else None
         total = total or (start + expected if expected is not None else 0)
-        check = hashlib.sha256() if sha256 else None
+        check = hashlib.new("sha512" if len(sha256) == 128 else "sha256") if sha256 else None
         if check and start:  # den schon geladenen Teil mitrechnen
             with open(dest, "rb") as f:
                 while chunk := f.read(1 << 20):
@@ -178,10 +180,25 @@ def fetch_files(files: list[tuple[str, Path]], progress, cancel) -> int:
     return done
 
 
+def _deb_files(archive: Path) -> io.BytesIO:
+    """Dateien eines .deb als tar: Es ist ein ar-Archiv – vor jedem Teil stehen 60 Bytes mit Name und Größe."""
+    with open(archive, "rb") as f:
+        if f.read(8) != b"!<arch>\n":
+            raise RuntimeError(f"{archive.name} ist kein .deb-Paket.")
+        while len(head := f.read(60)) == 60:
+            size = int(head[48:58])
+            if head.startswith(b"data.tar"):
+                return io.BytesIO(f.read(size))
+            f.seek(size + size % 2, 1)
+    raise RuntimeError(f"In {archive.name} fehlen die Dateien.")
+
+
 def extract(archive: Path, dest: Path):
-    """Zip oder tar.gz nach dest entpacken; tar behält Ausführrechte und Verknüpfungen, Filter „data“ bleibt in dest."""
-    if archive.name.endswith((".tar.gz", ".tgz", ".tar.xz")):
-        with tarfile.open(archive) as t:
+    """Zip, tar.gz oder .deb nach dest entpacken; tar behält Ausführrechte und Verknüpfungen, Filter „data“ bleibt in
+    dest."""
+    if archive.name.endswith((".tar.gz", ".tgz", ".tar.xz", ".deb")):
+        deb = _deb_files(archive) if archive.suffix == ".deb" else None
+        with tarfile.open(None if deb else archive, fileobj=deb) as t:
             if hasattr(tarfile, "data_filter"):
                 t.extractall(dest, filter="data")
             else:  # Python vor 3.11.4

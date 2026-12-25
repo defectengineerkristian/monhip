@@ -1,6 +1,7 @@
 """Tests für app/startoptionen.py (Startoptionen fürs Tempo) und den Start von llama-server in app/backend.py – ohne
 Modell und ohne Grafikkarte: python -m unittest discover -s progress/tests -p test_startoptionen.py"""
 
+import io
 import sys
 import tempfile
 import threading
@@ -19,6 +20,8 @@ HELP = """-ub,   --ubatch-size N    physical maximum batch size
 -cram, --cache-ram N
 --spec-type none,draft-simple,draft-mtp,ngram-mod,ngram-cache
 --spec-draft-n-max N      number of tokens to draft
+--mmproj-offload, --no-mmproj-offload
+--op-offload, --no-op-offload
 """
 AHEAD = ["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2"]
 FROM_TEXT = ["--spec-type", "ngram-mod"]
@@ -41,6 +44,7 @@ class Choose(unittest.TestCase):
         self.ahead = model(self.dir, "a.gguf", "blk.40.nextn.eh_proj.weight")
         self.experts = model(self.dir, "e.gguf", "blk.40.nextn.eh_proj.weight", experts=128)
         self.fit = "-c 8192 -ngl -1"
+        self.need = {}  # Schichten auf der Karte → Zeile von llama-fit-params
         self.addCleanup(startoptionen._failed.clear)
 
     def choose(self, model, size, extra="", ngl="auto", text=HELP, build=13079, free=15000, ram=64, mmproj=None,
@@ -50,6 +54,8 @@ class Choose(unittest.TestCase):
         def ask(exe, *args, **_kw):
             if "--list-devices" in args:
                 return f"  CUDA0: Karte (16283 MiB, {free} MiB free)\n" if free else "Available devices:\n"
+            if "-fitp" in args:
+                return f"log\n{self.need.get(args[args.index('-ngl') + 1], '')}\nHost 47232 0 560 \n"
             return "log\n" + self.fit + "\n"
 
         with mock.patch.object(startoptionen, "abilities", return_value=(text, build)), \
@@ -106,6 +112,31 @@ class Choose(unittest.TestCase):
         self.assertEqual(self.choose(self.plain, 5, build=9250, mmproj=mmproj)[0], ["-fitt", "1027"])
         self.assertEqual(self.choose(self.plain, 5, build=9251, mmproj=mmproj)[0], ["-fitt", "1024"])
 
+    def test_image_part_leaves_the_card_before_the_memory_overflows(self):
+        """Modell mit Experten, das riesige Puffer anlegt, sobald Schichten nicht auf die Karte passen (NemoChonk)."""
+        mmproj = self.dir / "mmproj.gguf"
+        mmproj.write_bytes(b"x" * 3 * 2 ** 20)
+        self.need = {"999": "CUDA0 8086 2614 3017 ", "0": "CUDA0 0 0 34096 "}  # 13717, mit Bildern 13721 MiB
+
+        def basic(free, mmproj=mmproj, extra="", path=self.experts, text=HELP, build=13705):
+            out = self.choose(path, 57, extra, free=free, mmproj=mmproj, text=text, build=build)[0]
+            return [option for option in out if "offload" in option]
+
+        self.assertEqual(basic(15002), [])
+        self.assertEqual(basic(15000), ["--no-mmproj-offload"])
+        self.assertEqual(basic(15000, mmproj=None), [])
+        self.assertEqual(basic(14990), ["--no-mmproj-offload", "--no-op-offload"])
+        self.assertEqual(basic(14990, mmproj=None), ["--no-op-offload"])
+        self.assertEqual(basic(14990, extra="--mmproj-offload"), [])
+        self.assertEqual(basic(14990, path=self.plain), [])       # ohne Experten passen eben weniger Schichten darauf
+        self.assertEqual(basic(14990, text=HELP.replace("--no-", "--kein-")), [])
+        self.assertEqual(basic(15000, build=9250), ["--no-mmproj-offload"])
+        self.assertIn("1024", self.choose(self.experts, 57, free=15000, mmproj=mmproj, build=9250)[0])
+        self.need["0"] = "CUDA0 0 0 1586 "                        # läuft nicht über (Qwen4): alles wie gehabt
+        self.assertEqual(basic(14990), [])
+        self.need = {}                                            # die Engine nennt keinen Bedarf
+        self.assertEqual(basic(14990), [])
+
     def test_less_cache_when_memory_is_short(self):
         self.assertEqual(self.choose(self.plain, 5, ram=16, free=0)[0][2:], ["--cache-ram", "2560"])
         self.assertEqual(self.choose(self.plain, 57, ram=64)[0][2:], ["--cache-ram", "7500"])
@@ -141,12 +172,12 @@ class Choose(unittest.TestCase):
 class Start(unittest.TestCase):
     """LlamaServer.start: stürzt die Engine mit den zusätzlichen Optionen ab, startet sie noch einmal ohne."""
 
-    def run_start(self, codes, fast):
+    def run_start(self, codes, fast, output=b""):
         starts, log = [], []
         server = backend.LlamaServer(log.append)
 
         def spawn(args, exe, env):
-            proc = mock.Mock(monhip_bound=True, returncode=codes[len(starts)], stdout=mock.MagicMock())
+            proc = mock.Mock(monhip_bound=True, returncode=codes[len(starts)], stdout=io.BytesIO(output))
             proc.poll.return_value = codes[len(starts)]
             starts.append(args)
             return proc
@@ -158,6 +189,7 @@ class Start(unittest.TestCase):
         with mock.patch.object(server, "_spawn", side_effect=spawn), \
                 mock.patch.object(server, "_props", return_value=(False, 8192)), \
                 mock.patch.object(server, "_thinking"), \
+                mock.patch.object(backend.plattform, "release_memory") as self.released, \
                 mock.patch.object(backend._local, "open"), \
                 mock.patch.object(startoptionen, "choose", side_effect=choose):
             backend._local.open.return_value.__enter__.return_value.status = 200
@@ -172,6 +204,7 @@ class Start(unittest.TestCase):
         self.assertEqual(["--spec-type" in args for args in self.starts], [True, False])
         self.assertIn("--spec-type draft-mtp", self.log)
         self.assertEqual((server.model, server.last["fast"]), (Path("m.gguf"), []))
+        self.assertEqual(self.released.call_count, 1)  # nach dem Laden gibt Windows ungenutzten Speicher frei
 
     def test_error_when_it_fails_without_them_too(self):
         with self.assertRaisesRegex(RuntimeError, "Server beendet"):
@@ -180,6 +213,24 @@ class Start(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_start([1], [])
         self.assertEqual(len(self.starts), 1)
+
+    def test_engine_too_old_for_the_model(self):
+        """Kennt llama.cpp die Modellart nicht, sagt die Meldung das – ohne zweiten Versuch."""
+        import i18n
+        for line, name in ((b"E llama_model_load: error loading model: unknown model architecture: 'neu'", "neu"),
+                           (b"error loading model vocabulary: unknown pre-tokenizer type: 'neu-1.5'", "neu-1.5"),
+                           (b"clip_init: unknown projector type: neu_v\n", "neu_v")):
+            with mock.patch.object(startoptionen, "abilities", return_value=("", 13079)), \
+                    self.assertRaises(RuntimeError) as error:
+                self.run_start([1], ["-ub", "1024"], b"los\n" + line + b"\nEnde\n")
+            text = str(error.exception)
+            self.assertEqual(text, f"llama.cpp b13079 kennt diese Modellart („{name}“) noch nicht – dafür braucht es "
+                                   "eine neuere Version.")
+            self.assertEqual(len(self.starts), 1)
+            self.assertIn(line.decode(), self.log)
+            with mock.patch.object(i18n, "_language", "en"):
+                self.assertIn(f"llama.cpp b13079 does not know this type of model (“{name}”)", i18n.error_text(text))
+        self.assertEqual(self.run_start([None], []).unknown, "")  # der nächste Start beginnt ohne den alten Befund
 
 
 if __name__ == "__main__":

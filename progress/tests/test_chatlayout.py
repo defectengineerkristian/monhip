@@ -13,18 +13,20 @@ APP = Path(__file__).resolve().parents[2] / "app"
 sys.path.insert(0, str(APP))
 
 
+def luminance(color):
+    rgb = [int(color[n:n + 2], 16) / 255 for n in (1, 3, 5)]
+    return sum(weight * (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4)
+               for weight, v in zip((.2126, .7152, .0722), rgb))
+
+
+def contrast(a, b):
+    lower, higher = sorted((luminance(a), luminance(b)))
+    return (higher + .05) / (lower + .05)
+
+
 class Design(unittest.TestCase):
     def test_text_contrast(self):
         from themes import THEMES
-
-        def luminance(color):
-            rgb = [int(color[n:n + 2], 16) / 255 for n in (1, 3, 5)]
-            return sum(weight * (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4)
-                       for weight, v in zip((.2126, .7152, .0722), rgb))
-
-        def contrast(a, b):
-            lower, higher = sorted((luminance(a), luminance(b)))
-            return (higher + .05) / (lower + .05)
 
         self.assertEqual([p["label"] for p in THEMES.values()], ["Night", "Day", "Mint"])
         night = THEMES["dark"]
@@ -145,10 +147,11 @@ class Design(unittest.TestCase):
             self.assertEqual(len(v.cards_ui.buttons), 3)
             self.assertEqual(v.link_matches(re.compile("Antwort"), "1.0", lambda m: None, {"p"}), 1)
             self.assertEqual(v.t.get(*v.t.tag_ranges("link")), "Antwort")
-            for button in v.cards_ui.buttons:
-                button.invoke()
-            self.assertEqual(v.t.clipboard_get(), "Original")
-            self.assertEqual((spoken, undone), (["Original"], [1]))
+            copied = []
+            with mock.patch.object(v, "_copy", copied.append):  # die echte Zwischenablage nutzt evtl. ein anderer Test
+                for button in v.cards_ui.buttons:
+                    button.invoke()
+            self.assertEqual((copied, spoken, undone), (["Original"], ["Original"], [1]))
             before = v.t.get("1.0", "end")
             for theme in ("mint", "day", "dark"):
                 select(theme)
@@ -180,9 +183,30 @@ class Design(unittest.TestCase):
             self.assertTrue(v.t.tag_ranges("gap_out"))
             self.assertEqual(str(v.t.tag_cget("gap_out", "background")), "")
             self.check_think_slider(app, root)
+            self.check_loaded(app, root)
             self.assertEqual(errors, [])
         finally:
             app.on_close()
+
+    def check_loaded(self, app, root):
+        """Oben steht das geladene Modell; der Kontext nur unter der Eingabe."""
+        import threading
+        from i18n import tr
+        app.server.model, app.server.vision, app.server.n_ctx = Path("Modell-Q8_0.gguf"), True, 262144
+        app._loaded(app.server.model, threading.Event(), None)
+        root.update()
+        self.assertEqual(app.status_var.get(), tr('Geladen: {0}', "Modell-Q8_0") + tr('  ·  versteht Bilder'))
+        self.assertIn("262.144", app.ctx_text.get())
+        # llama.cpp zu alt für das Modell: gleich nach einer neueren Version suchen
+        for unknown, answer, running, asked, searched in (("neu", True, {}, 1, 1), ("neu", False, {}, 1, 0),
+                                                          ("neu", True, {str(app.srv_btn): None}, 1, 0),
+                                                          ("", True, {}, 0, 0)):
+            app.server.unknown = unknown
+            with mock.patch("dialogs.askyesno", return_value=answer) as ask, \
+                    mock.patch("dialogs.showerror") as failed, mock.patch.object(app, "open_settings"), \
+                    mock.patch.object(app, "_downloads", running), mock.patch.object(app, "download_server") as search:
+                app._loaded(Path("Modell.gguf"), threading.Event(), "Fehlertext")
+            self.assertEqual((ask.call_count, search.call_count, failed.call_count), (asked, searched, 1 - asked))
 
     def check_think_slider(self, app, root):
         """„Denken“ neben „Senden“: die Stufen des geladenen Modells."""

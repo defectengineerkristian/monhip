@@ -1010,7 +1010,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                                                        "*.csv *.json *.html *.htm *.xml *.log *.png *.jpg *.jpeg *.bmp "
                                                        "*.gif *.wav *.mp3 *.flac *.ogg"),
                        (tr('Bilder'), "*.png *.jpg *.jpeg *.bmp *.gif"), ("Audio", "*.wav *.mp3 *.flac *.ogg"),
-                       (tr('Alle Dateien'), "*.*")])
+                       (tr('Programme'), "*.exe *.dll"), (tr('Alle Dateien'), "*.*")])
         self.add_attachments(files)
 
     def add_attachments(self, paths):

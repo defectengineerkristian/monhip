@@ -15,6 +15,22 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.1.1
+- 24.12.2026: Text in gesendeten Nachrichten lässt sich mit der Maus markieren und kopieren, und in den Antworten ist
+  Markiertes wieder farbig zu sehen – auch über mehrere Nachrichten hinweg.
+- 24.12.2026: Die Zeile oben nennt nach dem Laden den Kontext nicht mehr; er steht schon unter der Eingabe.
+- 24.12.2026: Ist das installierte llama.cpp zu alt für ein Modell, sagt Monhip das und sucht auf Wunsch gleich nach
+  einer neueren Version.
+- 25.12.2026: Große Modelle mit großem Bildteil füllen nicht mehr den ganzen Arbeitsspeicher: Passt der Bildteil nicht
+  mehr mit auf die Grafikkarte, rechnet er im Arbeitsspeicher.
+- 25.12.2026: Unter Windows belegen geladene Modelle weniger Arbeitsspeicher: Was schon auf der Grafikkarte liegt,
+  bleibt nicht mehr zusätzlich darin (unter Linux war das schon so).
+- 25.12.2026: Teamwork und Rechenstation gehen auch ohne VPN: „Ohne VPN erreichbar machen“ verbindet die Rechner direkt
+  und verschlüsselt übers Internet; von unterwegs koppelt man sich mit einem Kopplungscode.
+- 25.12.2026: Das Modell kann Programme (EXE, DLL und andere) untersuchen und in Quelltext zurückübersetzen, ohne sie
+  zu starten. Den Decompiler lädt Monhip beim ersten Mal nach Rückfrage.
+- 25.12.2026: „Stopp“ wirkt mit einer Rechenstation auch dann sofort, wenn ihr Modell gerade noch liest.
+
 ## v0.1.1
 - 24.12.2026: Neues dunkles Design „Mint“ (Einstellungen → Darstellung): fast schwarzes Blaugrau mit Mintgrün.
 - 24.12.2026: Klickt man in den Chat, erscheint kein farbiger Rahmen mehr darum.

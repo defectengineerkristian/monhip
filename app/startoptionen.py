@@ -11,6 +11,8 @@ from pathlib import Path
 import plattform
 
 MARGIN_MIB = 1024          # so viel Grafikspeicher bleibt frei (wie llama.cpp)
+SLOTS_MIB = 256            # für mehrere Chats braucht llama-server so viel mehr, als llama-fit-params nennt
+IMAGE_BUFFER = 1.35        # Bildverständnis samt Puffern, gemessen an der Größe seiner Datei
 STEP_BYTES = 10            # so viel Grafikspeicher kostet ein Rechenschritt je Token Kontext und Token im Schritt
 MTP_TOKENS = 2             # so viele Tokens sagt die Schicht im Modell höchstens voraus (mehr rechnet öfter umsonst)
 CACHE_RAM_MIB = 8192       # Vorgabe von llama.cpp für den Zwischenspeicher früherer Chats
@@ -22,6 +24,7 @@ _PLACEMENT = {"-ngl", "--gpu-layers", "--n-gpu-layers", "-ot", "--override-tenso
               "--n-cpu-moe", "-ncffn", "--n-cpu-ffn", "-fit", "--fit", "-dev", "--device", "-ts", "--tensor-split",
               "-sm", "--split-mode", "-nkvo", "--no-kv-offload"}
 _BATCH = {"-ub", "--ubatch-size", "-b", "--batch-size"}
+_RELIEF = {"--mmproj-offload", "--no-mmproj-offload", "-mmdev", "--mmproj-device", "--op-offload", "--no-op-offload"}
 _DRAFT = ("--spec-", "--draft", "-md", "--model-draft", "-hfd", "--mtp")
 _EXPERTS = re.compile(rb"\.expert_count\x04\0\0\0(?!\0\0\0\0)")  # Eintrag in der GGUF-Datei: uint32, nicht 0
 _failed: dict[tuple[str, str], int] = {}  # (Engine, Modell) → gescheiterte Starts
@@ -85,25 +88,45 @@ def _free_mib(exe) -> int:
     return sum(map(int, re.findall(r"\(\d+ MiB, (\d+) MiB free\)", _ask(exe, "--list-devices"))))
 
 
+def _plan(exe, model: Path, ctx: int, *args: str) -> str:
+    """Ausgabe von llama-fit-params, das Kontext und Puffer genau mitrechnet; „“, wenn es fehlt."""
+    tool = Path(exe).with_name(plattform.exe("llama-fit-params"))
+    return _ask(tool, "-m", str(model), "-c", str(ctx), *args) if tool.is_file() else ""
+
+
 def is_split(exe, model: Path, size: int, ctx: int, free: int, reserve: int) -> bool:
     """Passt das Modell nur zum Teil auf die Grafikkarte? size = Gewichte in Bytes; free, reserve in MiB."""
     if not free:
         return False
     if size / 2 ** 20 > free - reserve:
         return True
-    tool = Path(exe).with_name(plattform.exe("llama-fit-params"))  # rechnet Kontext und Puffer genau mit
-    if not tool.is_file():
-        return False
-    placed = re.search(r"^-c \d+ .*$", _ask(tool, "-m", str(model), "-c", str(ctx), "-fitt", str(reserve)), re.M)
+    placed = re.search(r"^-c \d+ .*$", _plan(exe, model, ctx, "-fitt", str(reserve)), re.M)
     return bool(placed) and not re.search(r"-ngl (-1|all|auto)\s*$", placed.group())
 
 
-def margin(build: int, mmproj: Path | None) -> int:
-    """Reserve auf der Grafikkarte in MiB; ältere Fassungen rechnen das Bildverständnis (mmproj) nicht mit."""
+def demand(exe, model: Path, ctx: int, step: int, layers: int = 999) -> int:
+    """Grafikspeicher in MiB, wenn so viele Schichten auf der Karte liegen, ihre Experten aber im Arbeitsspeicher;
+    0: unbekannt."""
+    out = _plan(exe, model, ctx, *(["-ub", str(step)] if step else []), "-ngl", str(layers), "-cmoe", "-fitp", "on")
+    rows = re.findall(r"^(?!Host )\S+ (\d+) (\d+) (\d+)\s*$", out, re.M)
+    return sum(int(mib) for row in rows for mib in row)
+
+
+def relief(exe, model: Path, ctx: int, step: int, free: int, image: int) -> list[str]:
+    """Manche Modelle mit Experten legen riesige Puffer an, sobald nicht alle ihre Schichten auf die Karte passen – der
+    Speicher läuft über. Davor weicht das Bildverständnis (image) in den Arbeitsspeicher aus, notfalls auch das Rechnen
+    mit den Experten. Alles in MiB."""
+    need, room = demand(exe, model, ctx, step), free - MARGIN_MIB - SLOTS_MIB
+    if not need or need + image * IMAGE_BUFFER <= room or demand(exe, model, ctx, step, 0) <= free:
+        return []
+    return (["--no-mmproj-offload"] if image else []) + (["--no-op-offload"] if need > room else [])
+
+
+def _mib(path: Path | None) -> int:
     try:
-        return MARGIN_MIB + (mmproj.stat().st_size // 2 ** 20 if mmproj and build < MMPROJ_COUNTED else 0)
+        return path.stat().st_size // 2 ** 20 if path else 0
     except OSError:
-        return MARGIN_MIB
+        return 0
 
 
 def cache_ram(size: int, on_card: int, ram: int) -> int:
@@ -118,8 +141,17 @@ def choose(exe, parts: list[Path], size: int, ctx: int, ngl: str, extra: str,
     die Karte passt, und Vorhersage von Tokens – aus dem bisherigen Text und durch eine Schicht im Modell (MTP)."""
     text, build = abilities(exe)
     own = {part.split("=", 1)[0] for part in split(extra)}
-    reserve, free = margin(build, mmproj), _free_mib(exe)
-    basic, steps = [], []
+    free, image, (ahead, experts) = _free_mib(exe), _mib(mmproj), traits(parts)
+    reserve = MARGIN_MIB + (image if build < MMPROJ_COUNTED else 0)
+    automatic = _knows(text, "-fitt") and ngl.strip().lower() in ("", "auto") and not own & _PLACEMENT
+    partly = not plattform.MAC and (is_split(exe, parts[0], size, ctx, free, reserve) if automatic else
+                                    size / 2 ** 20 > free)
+    step = step_size(ctx, free) if automatic and partly and not own & _BATCH else 0
+    basic, steps = [], ["-ub", str(step)] if step else []
+    if automatic and partly and experts and not own & _RELIEF:
+        basic = [option for option in relief(exe, parts[0], ctx, step, free, image) if _knows(text, option)]
+        if "--no-mmproj-offload" in basic:
+            reserve, size = MARGIN_MIB, size + image * 2 ** 20
     if _knows(text, "-fitt") and not own & {"-fitt", "--fit-target"}:
         basic += ["-fitt", str(reserve)]
     ram = plattform.memory()[0]
@@ -127,14 +159,8 @@ def choose(exe, parts: list[Path], size: int, ctx: int, ngl: str, extra: str,
         limit = cache_ram(size, max(0, free - reserve), ram)
         if limit < CACHE_RAM_MIB:
             basic += ["--cache-ram", str(limit)]
-    automatic = _knows(text, "-fitt") and ngl.strip().lower() in ("", "auto") and not own & _PLACEMENT
-    partly = not plattform.MAC and (is_split(exe, parts[0], size, ctx, free, reserve) if automatic else
-                                    size / 2 ** 20 > free)
-    if automatic and partly and not own & _BATCH and (step := step_size(ctx, free)):
-        steps = ["-ub", str(step)]
     kinds = []
     if not any(part.startswith(_DRAFT) for part in own):
-        ahead, experts = traits(parts)
         # Liegen Experten im Arbeitsspeicher, braucht jedes Token andere: Vorhersagen prüfen dauert dort länger als rechnen
         if ahead and _knows(text, "draft-mtp") and not (experts and not plattform.MAC and (partly or not free)):
             kinds.append(["draft-mtp"])

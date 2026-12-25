@@ -18,6 +18,7 @@ import bildwerk
 import browser
 import checkpoints
 import dateien
+import dekompiler
 import documents
 import filedrop
 import geraete
@@ -31,6 +32,7 @@ import ordnen
 import pdfsatz
 import pdfwerk
 import plattform
+import programmblick
 import projektvorlagen as projects
 import prozesse
 import quelltext
@@ -95,7 +97,7 @@ class Agent:
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
                  audiobook: bool = False, network: bool = False, send_file=None, videos: str = "",
-                 devices: bool = False, system_info: bool = False):
+                 devices: bool = False, system_info: bool = False, attached=None):
         self.confirm = confirm              # confirm(titel, text) → "yes" | "no" | "all", blockiert bis zur Antwort
         self.groups = {g: bool((groups or {}).get(g, True)) for g in texte.TOOL_GROUPS}
         # Teamwork: always_ask=False („Alles erlauben“) fragt auch in _ask_always nicht, ask_every („Strikt“) vor jeder
@@ -117,6 +119,8 @@ class Agent:
         self.video_fn = None
         # audiobook_fn(pdf, kapitel, seiten, ziel, vorschau, ok)
         self.audiobook_fn = None
+        self.attached = attached            # attached() → {Name: Pfad} der im Chat angehängten Dateien
+        self.progress = lambda text: None   # zeigt im Chat, was ein langes Werkzeug gerade macht
         # expert = experte.Library des Chats; expert_start(ordner, schwerpunkt) macht ihn zum Experten-Chat
         self.expert, self.expert_start = expert, expert_start
         self.notes = notes                  # notes(text) → Meldung
@@ -168,6 +172,7 @@ class Agent:
             (devices and g["devices"] and commands, texte.SERIAL_TOOLS),
             (commands and g["dev"], texte.DEV_TOOLS),
             (system_info and g["system"], texte.SYSTEM_TOOLS),
+            (files and g["programs"], texte.PROGRAM_TOOLS),
             (commands, texte.CMD_TOOLS),
             (commands and g["processes"], texte.PROCESS_TOOLS),
             ((files or commands) and g["plan"], texte.PLAN_TOOLS),
@@ -239,6 +244,7 @@ class Agent:
         add("python_umgebung", texte.VENV_PROMPT)
         add("webserver_pruefen", texte.LOCALWEB_PROMPT)
         add("system_ansehen", texte.SYSTEM_PROMPT)
+        add("programm_ansehen", texte.PROGRAM_PROMPT)
         if self.memory:
             add(True, texte.MEMORY_PROMPT.format(notes=memory.prompt_block()))
         if self.reminders:
@@ -1190,6 +1196,49 @@ class Agent:
 
     def tool_systemprotokoll(self, stunden=48):
         return systemblick.log_report(int(stunden or 48))
+
+    def _program(self, raw) -> Path:
+        """Programm aus einem freigegebenen Ordner oder dem Chat (Anhänge nennt das Modell nur beim Namen)."""
+        name = str(raw or "").strip().strip('"')
+        attached = self.attached().get(name) if self.attached else None
+        path = Path(attached) if attached else self._path(name)
+        if not path.exists():
+            raise FileNotFoundError(f"{path} gibt es nicht.")
+        return path
+
+    def tool_programm_ansehen(self, path, suche=""):
+        return programmblick.report(self._program(path), str(suche or ""))
+
+    def tool_programm_dekompilieren(self, path, name="", suche="", ziel="", start=1):
+        given = self._program(path)
+        if given.is_dir():
+            raise ToolError("Das ist ein Ordner – programm_ansehen zeigt, welche Programme darin liegen.")
+        src, note = dekompiler.source(given), ""
+        if src != given:
+            try:
+                self._path(str(src))
+            except PermissionError:
+                raise ToolError(f"Der eigentliche Code steckt in {src.name} neben dem Programm. Bitte den Nutzer, "
+                                "diese Datei anzuhängen oder den Ordner freizugeben.") from None
+            note = f"(Code aus {src.name})\n"
+        target = self._path(ziel) if ziel else None
+        if target and target.exists() and (not target.is_dir() or any(target.iterdir())):
+            raise ToolError(f"{target} ist schon belegt – bitte einen neuen Ordner nennen.")
+        tool = dekompiler.needed(src)
+        if tool and not dekompiler.find(tool):  # wird erst bei Bedarf geladen
+            plan = dekompiler.plan(tool)
+            if not self._ask_always(tr('Decompiler herunterladen?'), dekompiler.question(plan)):
+                return "Vom Nutzer abgelehnt."
+            dekompiler.install(plan, lambda done, total: self.progress(
+                tr('Decompiler wird heruntergeladen: {0} %', done * 100 // max(1, total))),
+                self.stop or threading.Event())
+        if target:
+            if not self._ok(tr('Quelltext speichern?'), f"{src}\n→ {target}"):
+                return "Vom Nutzer abgelehnt."
+            self._sichern(target)
+            return note + dekompiler.export(src, target, str(suche or ""), self.stop, self.progress)
+        return note + dekompiler.decompile(src, str(name or ""), str(suche or ""), int(start or 1), self.stop,
+                                           self.progress)
 
     def tool_code_gliederung(self, path="."):
         return quelltext.outline(self._path(path), dateien.SKIP_DIRS)

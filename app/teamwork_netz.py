@@ -25,6 +25,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import direkt
 import plattform
 import teamwork_projekt as projekt
 
@@ -44,6 +45,8 @@ MAX_TASKS = 200                   # offene Aufgaben je Raum
 KEEP_DONE = 100                   # erledigte bleiben in der Liste
 STATUS_MAX = 120                  # Zeichen für den Teamstand einer KI
 SOCKET_TIMEOUT = 60               # Sekunden ohne Daten auf einer Verbindung
+REACH_TIMEOUT = 1.5               # Sekunden für Heimnetz und VPN, dann kommt die Direktverbindung dran
+DIRECT = "Direktverbindung"       # steht dort, wo sonst die Adresse des Fragenden steht
 MAX_CONNECTIONS = 128
 MAX_PENDING_UPLOADS = 4  # gleichzeitig, bevor die Signatur geprüft ist
 UPLOAD_WAIT = 30                  # Sekunden bis zu einem freien Platz
@@ -125,6 +128,10 @@ class _LimitedHTTPServer(ThreadingHTTPServer):
         finally:
             self._slots.release()
 
+    def adopt(self, sock: socket.socket):
+        """Eine Verbindung, die durch die Direktverbindung kam."""
+        self.process_request(sock, (DIRECT, 0))
+
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], OSError):  # Verbindung getrennt
             return
@@ -193,11 +200,13 @@ def valid_file_id(fid) -> bool:
     return isinstance(fid, str) and bool(FILE_ID_RE.fullmatch(fid))
 
 
-def make_invite(host: str, port: int, key: str, room: str, guest: str = "") -> str:
-    """Einladungscode; guest: Kennung eines eigenen Schlüssels nach dem Anklopfen."""
+def make_invite(host: str, port: int, key: str, room: str, guest: str = "", direct: str = "") -> str:
+    """Einladungscode; guest: Kennung eines eigenen Schlüssels nach dem Anklopfen, direct: die der Direktverbindung."""
     d = {"v": PROTOCOL, "h": host, "p": port, "k": key, "r": room}
     if guest:
         d["g"] = guest
+    if direct:
+        d["d"] = direct
     data = json.dumps(d, separators=(",", ":"))
     return "MSRAUM-" + base64.urlsafe_b64encode(data.encode()).decode().rstrip("=")
 
@@ -209,9 +218,10 @@ def parse_invite(code: str) -> dict:
     raw = code[7:] + "=" * (-len(code[7:]) % 4)
     try:
         d = json.loads(base64.urlsafe_b64decode(raw))
-        guest = str(d.get("g", ""))
+        guest, direct = str(d.get("g", "")), str(d.get("d", ""))
         return {"host": str(d["h"]), "port": int(d["p"]), "key": str(d["k"]), "room": str(d.get("r", "Raum")),
-                "guest": guest if GUEST_RE.fullmatch(guest) else ""}
+                "guest": guest if GUEST_RE.fullmatch(guest) else "",
+                "direct": direct if direkt.IDENT_RE.fullmatch(direct) else ""}
     except (ValueError, KeyError, TypeError):
         raise ValueError("Der Einladungscode ist unvollständig oder beschädigt.") from None
 
@@ -330,6 +340,7 @@ class RoomServer:
         self._request_lock = threading.Lock()
         self._dirty = False
         self.httpd: ThreadingHTTPServer | None = None
+        self.direct: direkt.Host | None = None             # zusätzlich ohne VPN erreichbar
         self._load()
 
     # ------------------------------------------------------------ Start/Stopp
@@ -362,7 +373,20 @@ class RoomServer:
     def _search_info(self) -> dict:
         return {"v": PROTOCOL, "room": self.room, "port": self.port, "owner": self.owner}
 
+    def open_direct(self, ident: str, on_change=None):
+        """Auch ohne VPN erreichbar. Hinein kommt nur, wer den Raum-Schlüssel oder einen eigenen hat."""
+        self.close_direct()
+        self.direct = direkt.Host(ident, self.key.encode(), lambda: [self.key.encode()] + [
+            g["key"].encode() for g in list(self.guests.values())], lambda sock: self.httpd.adopt(sock), on_change)
+        self.direct.start()
+
+    def close_direct(self):
+        direct, self.direct = self.direct, None
+        if direct:
+            direct.close()
+
     def stop(self):
+        self.close_direct()
         if self.httpd:
             self.httpd.shutdown()
             self.httpd.server_close()
@@ -607,7 +631,8 @@ class RoomServer:
                                 "ip": ip, "time": now, "status": "wartet", "key": key, "code": code}
         if self.on_knock:
             self.on_knock({"id": kid, "name": name, "ai": ai, "ip": ip, "code": code})
-        return {"id": kid, "pub": format(dh_public(private), "x"), "room": self.room}
+        return {"id": kid, "pub": format(dh_public(private), "x"), "room": self.room,
+                "direct": self.direct.ident if self.direct else ""}
 
     def _knock_status(self, q: dict) -> dict:
         """Long-Polling: „wartet“, „zugelassen“, „abgelehnt“ oder „unbekannt“."""
@@ -1018,12 +1043,14 @@ class RoomServer:
 class RoomClient:
     """Verbindung eines Teilnehmers. on_event(art, daten) aus dem Hintergrund-Thread: snapshot, event, state."""
 
-    def __init__(self, host: str, port: int, key: str, profile: dict, on_event, guest: str = ""):
+    def __init__(self, host: str, port: int, key: str, profile: dict, on_event, guest: str = "", direct: str = ""):
         self.base, self.key, self.profile, self.on_event = base_url(host, port), key, dict(profile), on_event
         self.guest = guest  # Kennung des eigenen Schlüssels, "" = Raumschlüssel
+        self.address, self.ident = (host, port), direct
+        self.direct: direkt.Guest | None = None  # sobald die Adresse nicht antwortet und ident bekannt ist
         self.member: str | None = None
         self.seq = 0
-        self.running = False
+        self.running = self.stopped = False
         self.state = "?"
 
     def _req(self, method: str, path: str, data: dict | None = None, timeout: float = 15) -> dict:
@@ -1062,18 +1089,40 @@ class RoomClient:
         tmp = dest.with_name(dest.name + ".part")
         try:
             with self._open("GET", path, b"", "application/json", 600) as r, open(tmp, "wb") as f:
-                n = 0  # ein ehrlicher Gastgeber schickt nie mehr als MAX_FILE
+                n, size = 0, r.length  # ein ehrlicher Gastgeber schickt nie mehr als MAX_FILE
                 while chunk := r.read(1 << 20):
                     n += len(chunk)
                     if n > MAX_FILE:
                         raise RoomError(413, "Die Datei vom Gastgeber ist größer als erlaubt (höchstens 100 MB).")
                     f.write(chunk)
+                if size is not None and n < size:
+                    raise ConnectionError("Verbindung abgebrochen.")
             tmp.replace(dest)
         finally:
             tmp.unlink(missing_ok=True)
 
+    def _find_way(self):
+        """Erst die Adresse der Einladung (Heimnetz, VPN); antwortet sie nicht, die Direktverbindung."""
+        direct = self.direct
+        if not self.ident or direct and direct.connected:
+            return
+        try:
+            socket.create_connection(self.address, REACH_TIMEOUT).close()
+        except OSError:
+            if not direct:
+                direct = direkt.Guest(self.ident, self.key.encode())
+                self.base, self.direct = base_url("127.0.0.1", direct.port), direct
+                if self.stopped:  # inzwischen verlassen
+                    direct.close()
+            return
+        if direct:
+            self.base, self.direct = base_url(*self.address), None
+            direct.close()
+
     def _open(self, method: str, path: str, body: bytes | Path, content_type: str, timeout: float):
         """Signierte Anfrage; eine Datei als body wird in Stücken signiert und gesendet."""
+        if self.direct:
+            self.direct.connect()
         path += ("&" if "?" in path else "?") + f"{REQUEST_ID}={secrets.token_hex(12)}"
         ts = str(int(time.time()))
         mac, headers, upload = _signer(self.key, method, path, ts), {"Content-Type": content_type, "X-MS-Zeit": ts}, None
@@ -1101,6 +1150,7 @@ class RoomClient:
                 upload.close()
 
     def join(self) -> dict:
+        self._find_way()
         res = self._req("POST", "/api/join", self.profile)
         self.member = res["member"]
         self.seq = res["snapshot"]["seq"]
@@ -1111,7 +1161,9 @@ class RoomClient:
         threading.Thread(target=self._loop, daemon=True).start()
 
     def stop(self):
-        self.running = False
+        self.running, self.stopped = False, True
+        if self.direct:
+            self.direct.close()
 
     def _set_state(self, state: str):
         if state != self.state:
@@ -1145,9 +1197,12 @@ class RoomClient:
                 self._sleep(delay)
                 delay = min(delay * 2, 15)
             except (OSError, ValueError) as e:
-                self._set_state(f"Gastgeber nicht erreichbar ({type(e).__name__})")
+                self._set_state(str(e) if isinstance(e, direkt.DirectError) else
+                                f"Gastgeber nicht erreichbar ({type(e).__name__})")
                 self._sleep(delay)
                 delay = min(delay * 2, 15)
+                if self.running:
+                    self._find_way()
 
     def _sleep(self, seconds: float):
         end = time.time() + seconds
@@ -1196,9 +1251,11 @@ class RoomClient:
     def leave(self):
         self.running = False
         try:
-            self._req("POST", "/api/leave", {"member": self.member}, timeout=3)
+            if not self.direct or self.direct.connected:
+                self._req("POST", "/api/leave", {"member": self.member}, timeout=3)
         except (RoomError, OSError, ValueError):
             pass
+        self.stop()
 
 
 # ---------------------------------------------------------------- Raumsuche und Anklopfen
@@ -1303,6 +1360,7 @@ class Knock:
                                                    "pub": format(dh_public(private), "x")})
         try:
             self.id, self.room = str(res["id"]), str(res.get("room") or "Raum")[:60]
+            self.direct = str(res.get("direct") or "")
             if not GUEST_RE.fullmatch(self.id):
                 raise ValueError(self.id)
             self.key, self.code = guest_key(dh_secret(private, int(str(res["pub"]), 16)), self.id)
@@ -1314,5 +1372,5 @@ class Knock:
         return str(res.get("status", "unbekannt"))
 
     def invite(self) -> str:
-        return make_invite(self.host, self.port, self.key, self.room, guest=self.id)
+        return make_invite(self.host, self.port, self.key, self.room, guest=self.id, direct=self.direct)
 

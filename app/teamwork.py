@@ -22,6 +22,7 @@ from tkinter import ttk
 
 import context
 import dialogs
+import direkt
 import icons
 import images
 import plattform
@@ -516,7 +517,7 @@ class RoomMode:
         station = getattr(self.app, "station", None)  # Abschnitt „RECHENSTATION“
         key = (self.connected, self.connecting, bool(self.info and self.info["is_host"]),
                (hosted or {}).get("room"), (last or {}).get("room"), tuple(p.name for p in others),
-               station.version if station else 0)
+               station.version if station else 0, bool(self.server and self.server.direct))
         if key == getattr(self, "_panel_key", None):
             self._update_panel()
             return
@@ -526,6 +527,7 @@ class RoomMode:
         for w in p.winfo_children() + self._bottom.winfo_children():
             w.destroy()
         self.member_tree = self._status = self._stop_btn = self._leave_btn = self._stop_all_btn = None
+        self._direct_state = None
         if not self.connected:
             if self.connecting:
                 ttk.Label(p, text=tr('Verbinde …'), style="SidebarText.TLabel").pack(anchor="w")
@@ -540,7 +542,8 @@ class RoomMode:
             if hosted or last:
                 if hosted:
                     text, sub = tr('Letzten Raum wieder öffnen'), tr('„{0}“ – du warst Gastgeber', hosted['room'])
-                    cmd = lambda: self.create(hosted["room"], hosted["bind"], hosted["port"], hosted["key"])
+                    cmd = lambda: self.create(hosted["room"], hosted["bind"], hosted["port"], hosted["key"],
+                                              str(hosted.get("direkt_id") or ""), bool(hosted.get("direkt")))
                 else:
                     text, sub = tr('Letztem Raum wieder beitreten'), f"„{last['room']}“"
                     cmd = lambda: self.join(last["invite"])
@@ -574,6 +577,15 @@ class RoomMode:
         self._status.pack(anchor="w", pady=(2, 6))
         ttk.Button(p, text=tr('Einladung kopieren'), style="Sidebar.TButton", command=self.copy_invite,
                    **icons.opts("copy", lower=1)).pack(fill=tk.X)
+        if self.server:
+            on = self.server.direct is not None
+            ttk.Button(p, text=tr('Direktverbindung beenden') if on else tr('Ohne VPN erreichbar machen'),
+                       style="Sidebar.TButton", command=self.toggle_direct,
+                       **icons.opts("globe", lower=1)).pack(fill=tk.X)
+            if on:
+                indent = round(34 * self.app.ui_scale)
+                self._direct_state = ttk.Label(p, style="SidebarMuted.TLabel", wraplength=self._wrap() - indent)
+                self._direct_state.pack(anchor="w", padx=(indent, 0), pady=(0, 4))
         ttk.Button(p, text=tr('Hauptauftrag'), style="Sidebar.TButton", command=self.edit_main,
                    **icons.opts("edit", lower=1)).pack(fill=tk.X)
         ttk.Button(p, text=tr('Aufgaben'), style="Sidebar.TButton", command=self.open_tasks,
@@ -608,12 +620,15 @@ class RoomMode:
             return
         ok = self.state == "ok"
         status = (tr('verbunden') if ok else error_text(self.state) if self.state else tr('verbinde …')) + (
-            tr('  ·  du bist Gastgeber') if self.info["is_host"] else "")
+            tr('  ·  du bist Gastgeber') if self.info["is_host"] else
+            tr('  ·  Direktverbindung') if ok and self.client.direct else "")
         busy = self.state.startswith(tr('Lade '))  # Dateien werden hochgeladen – kein Fehler
         self._status.configure(text=status, style="SidebarOk.TLabel" if ok else
                                "SidebarMuted.TLabel" if busy else "SidebarWarn.TLabel",
                                **icons.opts("dot", "ok" if ok else "muted" if busy else "error", 8, disabled=None,
                                             lower=1))
+        if self._direct_state and self.server and self.server.direct:
+            self._direct_state.configure(text=self.server.direct.describe())
         if self.ai_busy and not self._stop_btn.winfo_ismapped():
             self._stop_btn.pack(fill=tk.X, before=self._leave_btn)
         elif not self.ai_busy and self._stop_btn.winfo_ismapped():
@@ -1096,6 +1111,8 @@ class RoomMode:
         note = {"verbunden": "",
                 "nicht verbunden": tr('Tailscale nicht verbunden – nur im Heimnetz erreichbar.'),
                 "": tr('Tailscale nicht installiert – nur im Heimnetz erreichbar.')}[room.tailscale_status(addrs)]
+        if note:
+            note += " " + tr('Im offenen Raum geht es auch ohne VPN: links „Ohne VPN erreichbar machen“.')
         res = self._form(tr('Raum erstellen'), [
             ("room", tr('Name des Raums'), tr('Raum von {0}', name), None),
             ("name", tr('Dein Name'), name, None),
@@ -1128,8 +1145,9 @@ class RoomMode:
         ttk.Label(body, text=tr('Raum „{0}“ ist offen', self.info['room']), style="Title.TLabel").pack(anchor="w")
         ttk.Label(body, text=tr(
             'Mit „Kopieren“ landet der Einladungscode in der Zwischenablage – schick ihn deinen Freunden, z. B. per'
-            ' Messenger. Sie brauchen Monhip mit Teamwork und müssen deinen Rechner erreichen können (z. B. über '
-            'Tailscale).'), wraplength=round(470 * app.ui_scale),
+            ' Messenger. Sie brauchen Monhip mit Teamwork und müssen deinen Rechner erreichen können: im Heimnetz, '
+            'über ein VPN wie Tailscale oder ohne VPN mit „Ohne VPN erreichbar machen“ links in der Leiste.'),
+                  wraplength=round(470 * app.ui_scale),
                   ).pack(anchor="w", pady=(6, 10))
         ttk.Label(body, text=tr(
             'Adresse: {0}:{1}  ·  Der Code enthält den Raum-Schlüssel – nur an Leute geben, die mitmachen sollen.',
@@ -1165,7 +1183,7 @@ class RoomMode:
         allow, _ = dialogs.ask_with_option(
             tr('Anklopfen'), tr('„{0}“ (KI: @{1}) möchte dem Raum „{2}“ beitreten.\n\nPrüfcode: {3}\n{0} sieht '
                                 'denselben Code – stimmt er überein, ist die Anfrage wirklich von {0}. Zulassen?\n\n'
-                                '(Anfrage von {4})', k["name"], k["ai"], server.room, k["code"], k["ip"]),
+                                '(Anfrage von {4})', k["name"], k["ai"], server.room, k["code"], tr(k["ip"])),
             "", yes=tr('Zulassen'), no=tr('Ablehnen'), parent=self.app.root)
         if self.server is server:
             server.decide(k["id"], allow)
@@ -1205,15 +1223,23 @@ class RoomMode:
         bf.grid(row=5, column=0, columnspan=2, sticky="e", pady=(14, 0))
         knock_btn = ttk.Button(bf, text=tr('Anklopfen'), style="Accent.TButton", **icons.opts("join", "accent_fg"))
         knock_btn.pack(side=tk.LEFT)
-        addr_btn = ttk.Button(bf, text=tr('Per Adresse…'))
+        addr_btn = ttk.Button(bf, text=tr('Adresse oder Code…'))
         addr_btn.pack(side=tk.LEFT, padx=(6, 0))
         search_btn = ttk.Button(bf, text=tr('Neu suchen'), **icons.opts("refresh"))
         search_btn.pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(bf, text=tr('Abbrechen'), command=win.destroy).pack(side=tk.LEFT, padx=(6, 0))
         body.columnconfigure(1, weight=1)
         found: dict[str, dict] = {}
+        guests: list[direkt.Guest] = []  # Wege zu Rechenstationen, deren Kopplungscode eingegeben wurde
         state = {"open": True, "knock": None}
-        win.bind("<Destroy>", lambda e: state.update(open=False) if e.widget is win else None)
+
+        def closed(e):
+            if e.widget is win:
+                state["open"] = False
+                for guest in guests:
+                    guest.close()
+
+        win.bind("<Destroy>", closed)
         pick = tr('Eintrag auswählen und „Anklopfen“ – am anderen PC muss jemand zulassen.')
 
         def add(entry: dict) -> str:
@@ -1222,8 +1248,8 @@ class RoomMode:
                 kind = tr('Raum')
             else:
                 kind = tr('Rechenstation (gekoppelt)') if app.station.find(entry["sid"]) else tr('Rechenstation')
-            iid = tree.insert("", tk.END, text=entry["name"],
-                              values=(kind, entry.get("owner", ""), f"{entry['host']}:{entry['port']}"))
+            address = tr('Direktverbindung') if entry.get("guest") else f"{entry['host']}:{entry['port']}"
+            iid = tree.insert("", tk.END, text=entry["name"], values=(kind, entry.get("owner", ""), address))
             found[iid] = entry
             return iid
 
@@ -1249,7 +1275,7 @@ class RoomMode:
             else:
                 status.set(tr('Nichts gefunden. Läuft dort ein Raum bzw. die Freigabe einer Rechenstation, und seid ihr '
                               'im selben Netz? Räumen trittst du sonst mit einem Einladungscode bei, eine '
-                              'Rechenstation erreichst du „Per Adresse…“.'))
+                              'Rechenstation erreichst du über „Adresse oder Code…“.'))
 
         def knock():
             sel = tree.selection()
@@ -1262,7 +1288,7 @@ class RoomMode:
                 knock_btn.state(["disabled"])
                 status.set(tr('Frage bei „{0}“ an …', r["name"]))
                 app.background(lambda: station_net.Pairing(r["host"], r["port"], station_net.this_device(), owner,
-                                                           cfg.get("client_id", "")), knocked)
+                                                           cfg.get("client_id", ""), r.get("guest")), knocked)
                 return
             if not self._check_names(vars_["name"].get().strip(), vars_["ai"].get().strip()):
                 return
@@ -1312,10 +1338,18 @@ class RoomMode:
                        tr('Anklopfen ging nicht: {0}', err) if err else tr('Die Anfrage ist abgelaufen.'))
 
         def by_address():
-            text = dialogs.askstring(tr('Rechenstation per Adresse'), tr(
-                'Adresse des PCs mit der Freigabe – z. B. 192.168.0.20, sein Rechnername oder seine Tailscale-Adresse:'),
-                parent=win)
+            text = dialogs.askstring(tr('Rechenstation'), tr(
+                'Adresse des PCs mit der Freigabe – z. B. 192.168.0.20, sein Rechnername oder seine '
+                'Tailscale-Adresse.\nVon unterwegs ohne VPN: sein Kopplungscode (MSPC-…).'), parent=win)
             if not text:
+                return
+            if text.upper().startswith("MSRAUM-"):
+                status.set(tr('Das ist die Einladung in einen Raum – dafür gibt es links „Raum beitreten“.'))
+                return
+            code = station_net.parse_code(text)
+            if code:
+                status.set(tr('Direktverbindung wird aufgebaut …'))
+                app.background(lambda: station_net.probe_direct(*code), probed_direct)
                 return
             try:
                 host, port = station_net.parse_address(text)
@@ -1324,6 +1358,19 @@ class RoomMode:
                 return
             status.set(tr('Frage bei {0} an …', host))
             app.background(lambda: station_net.probe(host, port), probed)
+
+        def probed_direct(info, err):
+            if err:
+                if state["open"]:
+                    status.set(err)
+                return
+            guests.append(info["guest"])
+            if not state["open"]:
+                info["guest"].close()
+            elif app.station.allow_direct(info["sid"]):
+                status.set(tr('„{0}“ ist schon gekoppelt – ab jetzt geht es auch ohne VPN.', info["name"]))
+            else:
+                probed(info, None)
 
         def probed(info, err):
             if not state["open"]:
@@ -1344,13 +1391,40 @@ class RoomMode:
         search()
 
     def invite_code(self) -> str:
-        i = self.info
-        return room.make_invite(i["host"], i["port"], i["key"], i["room"])
+        i, server = self.info, self.server
+        direct = (server.direct.ident if server.direct else "") if server else i.get("direct", "")
+        return room.make_invite(i["host"], i["port"], i["key"], i["room"], i.get("guest", ""), direct)
 
     def copy_invite(self):
         if self.info:
             self.app.root.clipboard_clear()
             self.app.root.clipboard_append(self.invite_code())
+
+    # ================================================================ Direktverbindung (Gastgeber)
+
+    def toggle_direct(self):
+        server, hosted = self.server, self.app.cfg.get("room_hosted")
+        if not server or not hosted:
+            return
+        if server.direct:
+            server.close_direct()
+        elif direkt.missing():
+            dialogs.showerror(tr('Direktverbindung'), error_text(direkt.missing()), parent=self.app.root)
+            return
+        elif dialogs.askyesno(tr('Direktverbindung'), tr(
+                'Andere können dem Raum dann auch ohne VPN beitreten. {0}\n\nKopiere die Einladung danach neu, der '
+                'Code ändert sich. Einschalten?', direkt.how_it_works(self.app.cfg.get("web_route") == "tor")),
+                parent=self.app.root) and self.server is server:
+            self._open_direct(server, hosted)
+        hosted["direkt"] = server.direct is not None
+        self.app.save_config()
+        self.refresh_panel()
+
+    def _open_direct(self, server: room.RoomServer, hosted: dict):
+        """Die Kennung bleibt je Raum gleich: So gelten verschickte Einladungen auch nach dem nächsten Öffnen."""
+        if not direkt.IDENT_RE.fullmatch(str(hosted.get("direkt_id") or "")):
+            hosted["direkt_id"] = direkt.new_ident()
+        server.open_direct(hosted["direkt_id"], lambda: self.app.ui(self.refresh_panel))
 
     # ================================================================ Erstellen / Beitreten / Verlassen
 
@@ -1360,7 +1434,7 @@ class RoomMode:
                 "model": model_name(srv.model) if srv.model else "", "ai_ready": bool(srv.model and srv.is_running()),
                 "tools": self._tools_info(), "host": False}
 
-    def create(self, room_name: str, bind: str, port: int, key: str):
+    def create(self, room_name: str, bind: str, port: int, key: str, direct_id: str = "", direct: bool = False):
         if self.connected or self.connecting:
             return
         if not self.app.cfg.get("room_name"):
@@ -1387,7 +1461,10 @@ class RoomMode:
             addrs = room.local_addresses()
             invite_host = addrs[0][0] if addrs and bind == "0.0.0.0" else "127.0.0.1"
         connect = "127.0.0.1" if bind in ("0.0.0.0", "127.0.0.1") else bind
-        self.app.cfg["room_hosted"] = {"room": room_name, "bind": bind, "port": server.port, "key": key}
+        hosted = self.app.cfg["room_hosted"] = {"room": room_name, "bind": bind, "port": server.port, "key": key,
+                                                "direkt": direct, "direkt_id": direct_id}
+        if direct and not direkt.missing():
+            self._open_direct(server, hosted)
         self.app.save_config()
         self._connect(connect, server.port, key, {"room": room_name, "host": invite_host, "port": server.port,
                                                   "key": key, "is_host": True}, show_invite=True)
@@ -1410,7 +1487,7 @@ class RoomMode:
         if info["is_host"] and self.server:  # weist den eigenen Teilnehmer als Gastgeber aus
             profile["host_token"] = self.server.host_token
         client = room.RoomClient(host, port, key, profile, lambda k, d: self._put("room", (k, d)),
-                                 guest=info.get("guest", ""))
+                                 guest=info.get("guest", ""), direct=info.get("direct", ""))
         self.connecting = True
         self.refresh_panel()
 
@@ -1427,11 +1504,12 @@ class RoomMode:
         client, info, snap, show_invite, error = data
         self.connecting = False
         if error:
+            client.stop()
             if info["is_host"] and self.server:
                 self.server.stop()
                 self.server = None
-            msg = str(error)
-            if isinstance(error, OSError) and not isinstance(error, room.RoomError):
+            msg = error_text(error) if isinstance(error, direkt.DirectError) else str(error)
+            if isinstance(error, OSError) and not isinstance(error, direkt.DirectError):
                 msg = (tr(
                     'Der Rechner {0}:{1} ist nicht erreichbar.\n\nLäuft dort der Raum? Seid ihr beide in Tailscale '
                     'angemeldet? Hat der Gastgeber die Windows-Firewall-Abfrage erlaubt?\n\n({2})',

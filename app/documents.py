@@ -1,6 +1,6 @@
 """Dokumente als Text lesen – für Anhänge im Chat und das Werkzeug read_file. read(pfad) → Document: PDF, Office
-(.docx/.xlsx/.pptx), OpenDocument, RTF sowie Text-, Code- und Datendateien (erkannt am Inhalt). Neue Formate:
-Endung in KINDS, Zweig in read()."""
+(.docx/.xlsx/.pptx), OpenDocument, RTF, Text-, Code- und Datendateien (erkannt am Inhalt) und Programme (als Bericht
+von programmblick). Neue Formate: Endung in KINDS, Zweig in read()."""
 
 import codecs
 import re
@@ -13,7 +13,9 @@ from i18n import count, tr
 
 import office
 import pdftext
+import programmblick
 import web
+from fehler import ToolError
 from speicher import size_text
 
 MAX_BYTES = 100 * 1024 * 1024
@@ -32,7 +34,7 @@ NOT_SUPPORTED = {
     ".xls": "das alte Excel-Format (.xls) – bitte in Excel als .xlsx speichern",
     ".ppt": "das alte PowerPoint-Format (.ppt) – bitte als .pptx speichern",
     ".zip": "ein Archiv – bitte zuerst entpacken", ".7z": "ein Archiv – bitte zuerst entpacken",
-    ".rar": "ein Archiv – bitte zuerst entpacken", ".exe": "ein Programm", ".msi": "ein Installationspaket",
+    ".rar": "ein Archiv – bitte zuerst entpacken", ".msi": "ein Installationspaket",
 }
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".heic", ".ico"}
 VISION_IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".bmp"}  # als Anhang ans Modell (images.py), wenn es Bilder kann
@@ -111,6 +113,11 @@ def read(path) -> Document:
         raise ValueError("Dieses Bildformat wird nicht unterstützt – bitte als PNG oder JPG speichern.")
     if suffix in NOT_SUPPORTED:
         raise ValueError(f"Das ist {NOT_SUPPORTED[suffix]}.")
+    if suffix in programmblick.SUFFIXES or not suffix and programmblick.is_program(path):
+        try:
+            return Document(path, "Programm", programmblick.report(path))
+        except ToolError as e:
+            raise ValueError(str(e)) from None
     size = path.stat().st_size
     if size > MAX_BYTES:
         raise ValueError(f"Die Datei ist zu groß ({size / 1024 ** 2:.0f} MB, höchstens {MAX_BYTES // 1024 ** 2} MB).")

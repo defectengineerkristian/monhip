@@ -10,7 +10,9 @@ import sys
 import time
 import tkinter as tk
 import webbrowser
+from bisect import bisect_right
 from contextlib import contextmanager
+from itertools import accumulate
 from tkinter import font as tkfont
 from tkinter import ttk
 
@@ -34,6 +36,13 @@ WIN_CURSORS = {"hand2": 32649, "xterm": 32513}  # IDC_HAND, IDC_IBEAM
 BADGE_COLORS = {"PDF": "#d0473a", "DOC": "#2b5fb4", "DOCX": "#2b5fb4", "ODT": "#2b5fb4", "RTF": "#2b5fb4",
                 "XLSX": "#21804a", "XLS": "#21804a", "CSV": "#21804a", "ODS": "#21804a",
                 "PPTX": "#d0542b", "PPT": "#d0542b", "ODP": "#d0542b"}
+# Zeilen der Sprechblasen und ihrer Knöpfe: Dass sie markiert sind, zeigt die Blase selbst
+BUBBLE_ROWS = ("user", "user_files", "user_after", "user_a", "user_after_a", "user_mid", "uact", "other", "other_a",
+               "oact")
+# kommt beim Kopieren einer Markierung nicht mit: Knöpfe, Kopfzeilen, Ränder und Linien
+NOT_COPIED = {"uact", "oact", "footer", "card_actions", "card_edge", "think_hdr", "think_pad", "tool_hdr", "pre_hdr",
+              "pre_pad", "trule", "trule_soft", "gap_out", "slot_end"}
+WORD, PARAGRAPH = re.compile(r"\w+|\s+|[^\w\s]+"), re.compile(r"[^\n]*\n?")  # Doppel- und Dreifachklick
 
 # ---------------------------------------------------------------- Code-Hervorhebung
 
@@ -126,6 +135,9 @@ class ChatView:
         self._scroll_t = 0.0
         self._bubble_text = ""
         self._file_path = ""
+        self._marked: dict | None = None  # Markierung in einer Sprechblase (_mark_start)
+        self._mark_job = None
+        self._crossed: set[str] = set()  # Sprechblasen und Knöpfe, über die eine Markierung im Verlauf hinweggeht
         self.on_quote = None         # „Antworten“ auf markierten Text, nur im normalen Chat
         self._quote_pop = None       # Feld „Antworten / Kopieren“ über einer Markierung
         self._act_job = None
@@ -142,8 +154,10 @@ class ChatView:
         t.bind("<Configure>", self._on_configure, add="+")
         bind_wheel(t, self._on_wheel)
         bind_right_click(t, self._on_context)
-        t.bind("<ButtonPress-1>", lambda e: self._hide_quote_pop(), add="+")
+        t.bind("<ButtonPress-1>", self._unmark, add="+")
         t.bind("<ButtonRelease-1>", self._on_release, add="+")
+        t.bind("<<Selection>>", self._cross)
+        t.bind("<<Copy>>", self._copy_selection)
         t.tag_bind("clickable", "<Enter>", self._on_enter_click)
         t.tag_bind("clickable", "<Leave>", self._on_leave_click)
         t.tag_bind("clickable", "<Button-1>", self._on_click)
@@ -182,7 +196,8 @@ class ChatView:
         self.f_icons = {k: f(k, family=ico) for k in (9, 10, 11, 13)}
 
     def _make_tags(self):
-        """Reihenfolge = Priorität: später angelegte Tags gewinnen."""
+        """Reihenfolge = Priorität: später angelegte Tags gewinnen. Die Markierung („sel“) liegt über allem Text, aber
+        unter den Zeilen der Sprechblasen."""
         s, T = self._s, self.t.tag_configure
         T("p", font=self.f_base, spacing1=s(2), spacing2=s(3), spacing3=s(2))
         T("li", font=self.f_base, spacing1=s(2), spacing2=s(3), spacing3=s(2))
@@ -221,6 +236,7 @@ class ChatView:
         T("error", font=self.f_small, spacing1=s(4), spacing3=s(4))
         T("warn", font=self.f_small, spacing1=s(6), spacing3=s(6))
         T("footer", font=self.f_tiny, spacing1=s(2), spacing3=s(10))
+        self.t.tag_raise("sel")
         T("user", justify="right", spacing1=s(20), spacing3=s(12))
         T("user_files", justify="right", spacing1=s(20), spacing3=s(6))   # Datei-Kärtchen über der Blase
         T("user_after", justify="right", spacing3=s(12))                  # Blase unter den Kärtchen
@@ -305,6 +321,8 @@ class ChatView:
         T("live", foreground=col["muted"])
         T("uver", foreground=col["muted"])
         T("uver_off", foreground=mix_hex(self.bg, col["muted"], 0.4))
+        for tag in BUBBLE_ROWS:
+            T(tag, background=self.bg)
         self._corners.clear()
         self._refresh_actions()
         if self.cards_ui:
@@ -328,7 +346,7 @@ class ChatView:
                 target = e.widget.tk_focusPrev() if e.state & 1 else e.widget.tk_focusNext()
                 target.focus_set()
                 return "break"
-            ctrl = e.state & 0x0004
+            ctrl = e.state & (0x000C if plattform.MAC else 0x0004)  # auf dem Mac auch Cmd
             if e.keysym in nav or (ctrl and e.keysym.lower() in ("c", "a", "insert", "slash")):
                 return None
             return "break"
@@ -459,6 +477,7 @@ class ChatView:
         self.md = None
         self._stop_scroll()
         self._hide_quote_pop()
+        self._marked, self._crossed = None, set()
         self._stick = True
         with self._edit(follow=False):
             self.t.delete("1.0", "end")
@@ -520,10 +539,7 @@ class ChatView:
                 hover.append(c)
                 first = False
             if text or not files:
-                c = self._canvas("arrow")
-                bind_right_click(c, lambda e, s=text: self._on_bubble_menu(e, s))
-                self.bubbles.append((c, "bubble", text))
-                self._draw_bubble(c, text)
+                c = self._bubble(text)
                 if actions is not None:
                     self._embed(c, "user_a" if first else "user_after_a")
                     self._user_actions(c, text, actions, hover + [c])
@@ -712,10 +728,7 @@ class ChatView:
                 self._embed(c, "other")
                 hover.append(c)
             if text:
-                c = self._canvas("arrow")
-                bind_right_click(c, lambda e, s=text: self._on_bubble_menu(e, s))
-                self.bubbles.append((c, "obubble", text))
-                self._draw_bubble(c, text, other=True)
+                c = self._bubble(text, other=True)
                 self._embed(c, "other_a")
                 self._user_actions(c, text, {}, hover + [c], base="oact")
 
@@ -770,20 +783,38 @@ class ChatView:
     def _rounded(self, c: tk.Canvas, x: int, y: int, w: int, h: int, r: int, fill: str, tags=(), under=None):
         rounded(c, self._corners, x, y, w, h, r, fill, under or self.bg, tags)
 
+    def _bubble(self, text: str, other: bool = False) -> tk.Canvas:
+        """Neue Sprechblase; ihr Text lässt sich mit der Maus markieren."""
+        c = self._canvas("xterm")
+        bind_right_click(c, lambda e: self._on_bubble_menu(e, text))
+        for clicks, unit in (("", None), ("Double-", WORD), ("Triple-", PARAGRAPH)):
+            c.bind(f"<{clicks}Button-1>", lambda e, unit=unit: self._mark_start(c, text, unit, e))
+        c.bind("<B1-Motion>", self._mark_drag)
+        c.bind("<ButtonRelease-1>", self._mark_end)
+        self.bubbles.append((c, "obubble" if other else "bubble", text))
+        self._draw_bubble(c, text, other)
+        return c
+
     def _draw_bubble(self, c: tk.Canvas, text: str, other: bool = False):
         """Sprechblase; other: neutrale Farbe für andere Menschen."""
         if not self.col:
             return
         c.delete("all")
         px, py, r = self._s(14), self._s(9), self._s(13)
-        fg = self.col["fg"] if other else self.col["bubble_fg"]
-        tid = c.create_text(px, py, text=text.replace("\t", "    "), anchor="nw", font=self.f_base,
-                            width=self._bubble_max() - 2 * px, fill=fg)
-        x1, y1, x2, y2 = c.bbox(tid)
+        paper, ink = self.col["code_hdr" if other else "bubble"], self.col["fg" if other else "bubble_fg"]
+        # Farben für Markiertes; der Text übernimmt sie beim Anlegen. Die übliche ist der eigenen Blase zu ähnlich
+        marked = self.pal["select_bg"] if other else mix_hex(paper, "#000000", 0.45)
+        marked_ink = self.pal["select_fg"] if other else ink
+        c.configure(background=self.bg, selectbackground=marked, selectforeground=marked_ink, selectborderwidth=0)
+        if str(c) in self._crossed:
+            paper, ink = marked, marked_ink
+        c.create_text(px, py, text=text.replace("\t", "    "), anchor="nw", font=self.f_base,
+                      width=self._bubble_max() - 2 * px, fill=ink, tags="text")
+        x1, y1, x2, y2 = c.bbox("text")
         w, h = max(x2 - x1 + 2 * px, 2 * r + 4), max(y2 - y1 + 2 * py, 2 * r + 2)
-        c.configure(width=w, height=h, background=self.bg)
-        self._rounded(c, 0, 0, w, h, r, self.col["code_hdr"] if other else self.col["bubble"])
-        c.tag_raise(tid)
+        c.configure(width=w, height=h)
+        self._rounded(c, 0, 0, w, h, r, paper)
+        c.tag_raise("text")
 
     def _thumb(self, path: str | None, max_w: int) -> tk.PhotoImage | None:
         """Vorschaubild eines angehängten Bildes, höchstens etwa max_w breit."""
@@ -1741,18 +1772,125 @@ class ChatView:
         self.t.clipboard_clear()
         self.t.clipboard_append(text)
 
+    # ---------------------------------------------------------------- Text einer Sprechblase markieren
+
+    def _mark_start(self, c: tk.Canvas, text: str, unit: re.Pattern | None, e):
+        """Klick in eine Sprechblase: Hier beginnt die Markierung. unit: ganze Wörter bzw. Absätze."""
+        self._unmark()
+        self.t.tag_remove("sel", "1.0", "end")
+        self._cross()
+        # wo jedes Zeichen im Canvas beginnt: Tabs sind dort vier Leerzeichen, Emojis zählen in Tk 8.6 doppelt
+        widths = (4 if ch == "\t" else 1 + self._wide * (ch > "\uffff") for ch in text)
+        self._marked = {"c": c, "text": text, "unit": unit, "starts": list(accumulate(widths, initial=0))}
+        self._marked["from"] = self._mark_span(e.x, e.y)
+        self._mark_to(e.x, e.y)
+
+    def _mark_span(self, x: int, y: int) -> tuple[int, int]:
+        """Was an dieser Stelle zur Markierung gehört: das Wort, der Absatz oder nur die Lücke zwischen zwei Zeichen."""
+        m, text = self._marked, self._marked["text"]
+
+        def char(x):
+            return bisect_right(m["starts"], m["c"].index("text", f"@{x},{y}")) - 1
+
+        i = char(x)
+        if m["unit"]:
+            for span in m["unit"].finditer(text):
+                if span.end() > min(i, len(text) - 1):
+                    return span.span()
+        elif i < len(text) and char(x + self.f_base.measure(text[i]) // 2) > i:
+            i += 1  # rechte Hälfte des Zeichens: die Lücke dahinter
+        return i, i
+
+    def _mark_to(self, x: int, y: int):
+        m = self._marked
+        begin, here = m["from"], self._mark_span(x, y)
+        m["range"] = i, j = min(begin[0], here[0]), max(begin[1], here[1])
+        if i < j:
+            m["c"].select_from("text", m["starts"][i])
+            m["c"].select_to("text", m["starts"][j] - 1)
+        else:
+            m["c"].select_clear()
+
+    def _mark_drag(self, e=None):
+        """Bis zur Maus markieren. Ragen sie und die Sprechblase über den Rand hinaus, scrollt der Verlauf mit."""
+        self._mark_stop()
+        m = self._marked
+        if not m or not m["c"].winfo_exists():
+            return
+        if e:
+            m["mouse"] = e.x_root, e.y_root
+        (x, y), c = m["mouse"], m["c"]
+        self._mark_to(x - c.winfo_rootx(), y - c.winfo_rooty())
+        y -= self.t.winfo_rooty()
+        above = max(y, c.winfo_y())
+        below = min(y, c.winfo_y() + c.winfo_height()) - self.t.winfo_height()
+        if above < 0 or below > 0:
+            self.t.yview_scroll(max(-90, above) if above < 0 else min(90, below), "pixels")
+            self._stick = self._at_bottom()
+            self._mark_job = self.t.after(PULSE_MS, self._mark_drag)
+
+    def _mark_stop(self):
+        if self._mark_job:
+            self.t.after_cancel(self._mark_job)
+            self._mark_job = None
+
+    def _mark_end(self, e):
+        self._mark_stop()
+        if not self._selection():
+            return
+        self.t.focus_set()  # für Strg+C
+        if self.on_quote:
+            x, line = e.x_root - self.t.winfo_rootx(), self.f_base.metrics("linespace")
+            y = min(max(0, e.y_root - self.t.winfo_rooty()), self.t.winfo_height())
+            self.t.after_idle(lambda: self._show_quote_pop(x, y, (y - line, 2 * line)))
+
+    def _cross(self, _e=None):
+        """Sprechblasen umfärben, über die eine Markierung im Verlauf hinweggeht."""
+        sel = self.t.tag_ranges("sel")
+        crossed = {name for _, name, _ in self.t.dump(sel[0], sel[-1], window=True)} if sel else set()
+        changed, self._crossed = crossed ^ self._crossed, crossed
+        for c, kind, text in self.bubbles if changed else ():
+            if str(c) in changed and kind in ("bubble", "obubble"):
+                self._draw_bubble(c, text, other=kind == "obubble")
+
     # ---------------------------------------------------------------- Markierten Text beantworten / kopieren
+
+    def _selection(self) -> str:
+        """Der markierte Text: aus einer Sprechblase oder aus dem Verlauf – dort samt den Sprechblasen dazwischen, ohne
+        Knöpfe und Zugeklapptes."""
+        m, sel = self._marked, self.t.tag_ranges("sel")
+        if m and m["c"].winfo_exists() and m["c"].select_item():
+            return m["text"][slice(*m["range"])]
+        if not sel:
+            return ""
+        bubbles = {str(c): text for c, kind, text in self.bubbles if kind in ("bubble", "obubble")}
+        skip = NOT_COPIED | {f"body:{n}" for n, b in self.blocks.items() if b.get("open") is False}
+        out = ""
+        for kind, value, index in self.t.dump(sel[0], sel[-1], text=True, window=True):
+            if kind == "window":
+                if value in bubbles:  # mit Leerzeile davor und danach
+                    out = out.rstrip("\n")
+                    out += ("\n\n" if out else "") + bubbles[value] + "\n"
+            elif skip.isdisjoint(self.t.tag_names(index)):
+                out += value
+        return out or self.t.get(sel[0], sel[-1])
+
+    def _unmark(self, _e=None):
+        """Markierung in einer Sprechblase aufheben, auch bei einem Klick daneben."""
+        self._hide_quote_pop()
+        self._mark_stop()
+        if self._marked and self._marked["c"].winfo_exists():
+            self._marked["c"].select_clear()
+        self._marked = None
 
     def _on_release(self, e):
         if self.on_quote:
             self.t.after_idle(lambda: self._show_quote_pop(e.x, e.y))
 
-    def _show_quote_pop(self, x: int, y: int):
-        """Feld „Antworten  Kopieren“ am Ende der Markierung."""
+    def _show_quote_pop(self, x: int, y: int, line: tuple[int, int] | None = None):
+        """Feld „Antworten  Kopieren“ am Ende der Markierung. line: (oben, Höhe) der Textzeile unter der Maus."""
         self._hide_quote_pop()
-        if not self.t.tag_ranges("sel") or not self.col:
-            return
-        text = self.t.get("sel.first", "sel.last").strip()
+        text = self._selection().strip() if self.col else ""
         if len(text) < 2:
             return
         col, s = self.col, self._s
@@ -1762,7 +1900,7 @@ class ChatView:
         hover = mix_hex(col["code_hdr"], col["fg"], 0.12)
 
         def answer():
-            self._hide_quote_pop()
+            self._unmark()
             self.t.tag_remove("sel", "1.0", "end")
             self.on_quote(text)
 
@@ -1779,11 +1917,12 @@ class ChatView:
             btn.bind("<Leave>", lambda e, w=btn: w.configure(background=col["code_hdr"]))
         pop.update_idletasks()
         w, h = pop.winfo_reqwidth(), pop.winfo_reqheight()
-        line = self.t.dlineinfo(f"@{x},{y}")  # Zeile unter der Maus: Feld darüber, sonst darunter
-        top, height = (line[1], line[3]) if line else (y, 0)
+        # Feld über der Zeile, sonst darunter
+        info = self.t.dlineinfo(f"@{x},{y}")
+        top, height = line or ((info[1], info[3]) if info else (y, 0))
         px = min(max(0, x - w // 2), max(0, self.t.winfo_width() - w))
         py = top - h - s(4) if top - h - s(4) >= 0 else top + height + s(4)
-        pop.place(x=px, y=py)
+        pop.place(x=px, y=py, bordermode="outside")  # sonst zählt der Innenabstand des Textfelds dazu
         self._quote_pop = pop
 
     def _hide_quote_pop(self):
@@ -1794,16 +1933,20 @@ class ChatView:
                 pass
             self._quote_pop = None
 
-    def _copy_selection(self):
-        if self.t.tag_ranges("sel"):
-            self._copy(self.t.get("sel.first", "sel.last"))
+    def _copy_selection(self, _e=None):
+        text = self._selection()
+        if text:
+            self._copy(text)
+        return "break"
 
     def _on_context(self, e):
-        self.menu.entryconfigure(0, state=tk.NORMAL if self.t.tag_ranges("sel") else tk.DISABLED)
+        self.menu.entryconfigure(0, state=tk.NORMAL if self._selection() else tk.DISABLED)
         self.menu.tk_popup(e.x_root, e.y_root)
 
     def _on_bubble_menu(self, e, text: str):
-        self._bubble_text = text
+        """„Text kopieren“: das Markierte, wenn die Sprechblase dazugehört, sonst die ganze Nachricht."""
+        marked = str(e.widget) in self._crossed or self._marked and self._marked["c"] is e.widget
+        self._bubble_text = marked and self._selection() or text
         self.bubble_menu.tk_popup(e.x_root, e.y_root)
 
     def _on_file_menu(self, e, path: str):

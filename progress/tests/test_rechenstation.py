@@ -124,7 +124,7 @@ class _QuietServer(ThreadingHTTPServer):
 
 def _serve(handler) -> ThreadingHTTPServer:
     httpd = _QuietServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever, args=(0.02,), daemon=True).start()
     return httpd
 
 
@@ -314,6 +314,38 @@ class Station(StationBase):
                               lambda *a: None)
         self.assertIn("409", str(cm.exception))
         self.assertIn("anderes Modell", str(cm.exception))
+
+    def test_stop_while_the_model_still_reads(self):
+        """Das Modell hat noch nichts geschrieben – trotzdem soll der PC sofort aufhören zu rechnen."""
+        for early in (False, True):  # llama-server schickt den Kopf der Antwort je nach Fassung schon vorher
+            begun, stopped, stop = threading.Event(), threading.Event(), threading.Event()
+
+            class Reading(FakeLlama):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    if early:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                    begun.set()
+                    self.connection.settimeout(5)
+                    if not self.rfile.read(1):
+                        stopped.set()
+
+            llama = _serve(Reading)
+            self.addCleanup(llama.server_close)
+            self.addCleanup(llama.shutdown)
+            url = f"http://127.0.0.1:{llama.server_address[1]}"
+            self.srv.backend = lambda: (url, "geheim", self.model)
+            for name, base in (("am PC", url), ("über die Rechenstation", self.relay())):
+                with self.subTest(name, early=early):
+                    for event in (begun, stopped, stop):
+                        event.clear()
+                    threading.Thread(target=lambda: (begun.wait(5), time.sleep(0.2), stop.set()), daemon=True).start()
+                    t = time.monotonic()
+                    backend.chat_turn(base, [{"role": "user", "content": "Hi"}], {}, None, stop, lambda *a: None)
+                    self.assertLess(time.monotonic() - t, 2)
+                    self.assertTrue(stopped.wait(2))
 
     def test_no_model_loaded(self):
         base = self.relay()

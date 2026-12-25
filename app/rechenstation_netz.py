@@ -3,16 +3,19 @@ Relay). Weitergereicht wird nur, was am PC nichts ändert – keine Dateien, Bef
 
 Koppeln wie das Anklopfen im Teamwork: gleicher Prüfcode auf beiden Seiten, „Zulassen“ am PC; den Schlüssel berechnen
 beide per Diffie-Hellman. Jede Anfrage und jede Antwort ist signiert (HMAC-SHA256, Anfrage-ID nur einmal gültig), aber
-nicht verschlüsselt – fürs Heimnetz und VPNs. „Stopp“ trennt alle Verbindungen bis zu llama-server.
+nicht verschlüsselt – fürs Heimnetz und VPNs; ohne VPN geht es verschlüsselt durch die Direktverbindung (direkt.py).
+„Stopp“ trennt alle Verbindungen bis zu llama-server.
 
 Fernarbeit: Ein Gerät holt signierte Aufträge selbst ab (/api/auftrag, Long-Polling) und meldet zurück (/api/bericht,
 /api/datei)."""
 
+import base64
 import hashlib
 import hmac
 import http.client
 import ipaddress
 import json
+import queue
 import re
 import secrets
 import select
@@ -26,6 +29,7 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import direkt
 import teamwork_netz as room  # Diffie-Hellman, Adressen, Rundfrage, Server mit Verbindungsgrenze
 
 PROTOCOL = 1
@@ -38,6 +42,7 @@ MAX_PENDING = 4  # gleichzeitig eingelesene Anfragen, bevor die Signatur geprüf
 READ_TIMEOUT = 60                 # Sekunden ohne Daten → Verbindung zu
 MODEL_TIMEOUT = 900  # wie backend.chat_turn
 CONNECT_TIMEOUT = 4               # je Adresse
+HEAD_START = 0.3                  # Sekunden Vorsprung für die bevorzugte Adresse
 LOAD_TIMEOUT = 900
 FRAME_MAX = 1 << 20               # Daten je Rahmen einer Antwort
 NAME_RE = re.compile(r"[^A-Za-z0-9ÄÖÜäöüß._-]+")
@@ -45,6 +50,7 @@ SID_RE = re.compile(r"[0-9a-f]{16}")       # Rechenstation
 DEVICE_RE = re.compile(r"[0-9a-f]{16}")    # gekoppeltes Gerät
 RID_RE = re.compile(r"[0-9a-f]{24}")       # Anfrage
 MODEL_ID_RE = re.compile(r"[0-9a-f]{16}")  # model_id
+CODE_RE = re.compile(r"MSPC-([A-Z2-7]{39})(?![A-Z0-9])")
 # nur, was am PC nichts ändert – nie /slots
 FORWARD = {("POST", "/v1/chat/completions"), ("POST", "/v1/chat/completions/control"), ("POST", "/tokenize"),
            ("POST", "/detokenize"), ("GET", "/props"), ("GET", "/health")}
@@ -118,6 +124,54 @@ def parse_address(text: str, default_port: int = PORT) -> tuple[str, int]:
     if not host or any(c.isspace() for c in host):
         raise ValueError("Bitte eine Adresse wie 192.168.0.20 oder pc-zuhause eingeben (Port nach Doppelpunkt).")
     return host, port or default_port
+
+
+def make_code(sid: str, secret: str) -> str:
+    """Kopplungscode für unterwegs, nur aus Großbuchstaben und Ziffern (Messenger formen anderes gern um)."""
+    return "MSPC-" + base64.b32encode(bytes.fromhex(sid + secret)).decode().rstrip("=")
+
+
+def parse_code(text: str) -> tuple[str, bytes] | None:
+    """(Rechenstation, Schlüssel zum Anfragen) – None, wenn es kein Kopplungscode ist."""
+    found = CODE_RE.search("".join(str(text or "").split()).upper())
+    raw = base64.b32decode(found[1] + "=") if found else b""
+    return (raw[:8].hex(), raw[8:]) if found else None
+
+
+def connect_any(hosts: list[str], port: int, timeout: float) -> tuple[socket.socket, str]:
+    """Alle Adressen kurz nacheinander anrufen; die erste, die antwortet, zählt."""
+    answers: queue.SimpleQueue = queue.SimpleQueue()
+    lock, chosen = threading.Lock(), []
+
+    def call(host: str):
+        try:
+            sock = socket.create_connection((host, port), timeout)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError as e:
+            answers.put(e)
+            return
+        with lock:
+            first = not chosen
+            chosen.append(host)
+        if first:
+            answers.put((sock, host))
+        else:
+            sock.close()
+
+    problem, waiting = None, 0
+    for i, host in enumerate(hosts):
+        threading.Thread(target=call, args=(host,), daemon=True).start()
+        waiting += 1
+        last = i == len(hosts) - 1
+        while waiting:
+            try:
+                answer = answers.get(timeout=None if last else HEAD_START)
+            except queue.Empty:
+                break
+            if isinstance(answer, tuple):
+                return answer
+            problem, waiting = problem or answer, waiting - 1
+    raise problem or OSError("keine Adresse")
 
 
 def _hard_close(sock):
@@ -251,6 +305,7 @@ class StationServer:
         self._request_ids: dict[str, int] = {}
         self._request_lock = threading.Lock()
         self._open: set = set()            # Verbindungen zum eigenen llama-server (stop() trennt sie)
+        self.direct: direkt.Host | None = None   # zusätzlich ohne VPN erreichbar
         # Fernarbeit: Gerät → {"seen", "status", "queue"}
         self.remote: dict[str, dict] = {}
         self.on_report = self.on_file = self.on_remote = None
@@ -279,7 +334,21 @@ class StationServer:
         if self.discoverable and (room.in_lan(self.bind) or self.bind == "127.0.0.1" and self.discovery_port != PORT):
             threading.Thread(target=room.answer_search, args=(self, DISCOVERY_MAGIC, self.info), daemon=True).start()
 
+    def open_direct(self, secret: str, on_change=None):
+        """Auch ohne VPN erreichbar. Hinein kommen gekoppelte Geräte und, zum Koppeln, wer den Code mit secret hat."""
+        self.close_direct()
+        self.direct = direkt.Host(self.sid, bytes.fromhex(secret), lambda: [
+            bytes.fromhex(d["key"]) for d in list(self.devices.values())] + [bytes.fromhex(secret)],
+            lambda sock: self.httpd.adopt(sock), on_change)
+        self.direct.start()
+
+    def close_direct(self):
+        direct, self.direct = self.direct, None
+        if direct:
+            direct.close()
+
     def stop(self):
+        self.close_direct()
         httpd, self.httpd = self.httpd, None
         if httpd:
             httpd.shutdown()
@@ -291,13 +360,14 @@ class StationServer:
             except OSError:
                 pass
         with self.cond:
-            conns = list(self._open)
+            socks = list(self._open)
             self.cond.notify_all()
-        for conn in conns:  # laufende Antworten enden mit der Freigabe
-            _hard_close(conn.sock)
+        for sock in socks:  # laufende Antworten enden mit der Freigabe
+            _hard_close(sock)
 
     def info(self) -> dict:
-        return {"v": PROTOCOL, "name": self.name, "sid": self.sid, "port": self.port, "owner": self.owner}
+        return {"v": PROTOCOL, "name": self.name, "sid": self.sid, "port": self.port, "owner": self.owner,
+                "direkt": self.direct is not None}
 
     def addresses(self) -> list[str]:
         """Bekommen die Geräte beim Koppeln."""
@@ -497,6 +567,7 @@ class StationServer:
         loaded = self.loaded() if self.loaded else None
         models = (self.models() if self.models else []) if self.allow_switch else ([loaded] if loaded else [])
         return {"v": PROTOCOL, "name": self.name, "sid": self.sid, "wechseln": self.allow_switch,
+                "direkt": self.direct is not None,
                 "geladen": (loaded or {}).get("id", ""), "info": loaded,
                 "modelle": [{"id": m["id"], "name": m["name"], "size": int(m.get("size") or 0),
                              "vision": bool(m.get("vision"))} for m in models]}
@@ -529,14 +600,17 @@ class StationServer:
             body = _clean_chat(body)
         url = urllib.parse.urlsplit(base_url)
         conn = http.client.HTTPConnection(url.hostname, url.port, timeout=MODEL_TIMEOUT)
-        done = threading.Event()
-        with self.cond:
-            self._open.add(conn)
+        done, sock = threading.Event(), None
         self._busy(dev, 1)
         try:
             try:
                 conn.connect()
-                _when_closed(h.connection, lambda: _hard_close(conn.sock), done)
+                sock = conn.sock  # conn gibt ihn her, sobald die Antwort begonnen hat
+                with self.cond:
+                    self._open.add(sock)
+                _when_closed(h.connection, lambda: _hard_close(sock), done)
+                if self.httpd is None:  # gerade beendet
+                    _hard_close(sock)
                 conn.request(method, h.path, body=body if method == "POST" else None,
                              headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
                 resp = conn.getresponse()
@@ -550,7 +624,7 @@ class StationServer:
             done.set()
             conn.close()
             with self.cond:
-                self._open.discard(conn)
+                self._open.discard(sock)
             self._busy(dev, -1)
 
     def _busy(self, dev: str, delta: int):
@@ -675,7 +749,7 @@ def _station_info(d: dict, host: str, port: int) -> dict:
     except (TypeError, ValueError):
         p = port
     return {"host": host, "port": p if 0 < p < 65536 else port, "name": name, "sid": sid,
-            "owner": clean_name(d.get("owner"))}
+            "owner": clean_name(d.get("owner")), "direkt": bool(d.get("direkt"))}
 
 
 def probe(host: str, port: int = PORT, timeout: float = 5) -> dict:
@@ -683,8 +757,22 @@ def probe(host: str, port: int = PORT, timeout: float = 5) -> dict:
     return _station_info(_plain(room.base_url(host, port) + "/api/info", timeout=timeout), host, port)
 
 
+def probe_direct(sid: str, secret: bytes) -> dict:
+    """Wie probe, mit einem Kopplungscode und von überall; „guest“ ist der offene Weg dorthin (Aufrufer schließt)."""
+    guest = direkt.Guest(sid, secret)
+    try:
+        guest.connect()
+        info = _station_info(_plain(room.base_url("127.0.0.1", guest.port) + "/api/info"), room.DIRECT, PORT)
+        if info["sid"] != sid:
+            raise StationError(502, "Unter dieser Adresse läuft keine Monhip-Rechenstation.")
+        return {**info, "guest": guest}
+    except BaseException:
+        guest.close()
+        raise
+
+
 def discover(timeout: float = room.DISCOVERY_WAIT, port: int = PORT, targets=None) -> list[dict]:
-    """[{"host", "port", "name", "sid", "owner"}] im Heimnetz; blockiert etwa timeout Sekunden."""
+    """[{"host", "port", "name", "sid", "owner", "direkt"}] im Heimnetz; blockiert etwa timeout Sekunden."""
     def read(d: dict, host: str) -> dict:
         try:
             return _station_info(d, host, port)
@@ -695,11 +783,13 @@ def discover(timeout: float = room.DISCOVERY_WAIT, port: int = PORT, targets=Non
 
 
 class Pairing:
-    """Bei einer Rechenstation koppeln (wie teamwork_netz.Knock); station() ist danach der Eintrag für config.json."""
+    """Bei einer Rechenstation koppeln (wie teamwork_netz.Knock); station() ist danach der Eintrag für config.json.
+    guest: über diese Direktverbindung statt über die Adresse."""
 
-    def __init__(self, host: str, port: int, device: str, owner: str = "", client: str = ""):
+    def __init__(self, host: str, port: int, device: str, owner: str = "", client: str = "",
+                 guest: direkt.Guest | None = None):
         self.host, self.port = host, port
-        self.base = room.base_url(host, port)
+        self.base = room.base_url("127.0.0.1", guest.port) if guest else room.base_url(host, port)
         private = room.dh_private()
         res = _plain(self.base + "/api/koppeln", {"geraet": device, "name": owner, "client": client,
                                                  "pub": format(room.dh_public(private), "x")})
@@ -712,9 +802,10 @@ class Pairing:
         except (KeyError, ValueError, TypeError, StationError):
             raise StationError(502, "Die Rechenstation hat unerwartet geantwortet.") from None
         self.name, self.sid, self.station_port = info["name"], info["sid"], info["port"]
-        self._key = key.hex()
+        self._key, self.direct = key.hex(), info["direkt"]
         extra = res.get("adressen") if isinstance(res.get("adressen"), list) else []
-        self.addrs = list(dict.fromkeys([host] + [a for a in extra[:8] if isinstance(a, str) and _valid_ip(a)]))
+        self.addrs = list(dict.fromkeys(([] if guest else [host]) + [
+            a for a in extra[:8] if isinstance(a, str) and _valid_ip(a)]))
 
     def status(self, wait: float = room.KNOCK_WAIT) -> str:
         res = _plain(f"{self.base}/api/koppeln?id={self.id}&wait={wait:g}", timeout=wait + 15)
@@ -722,23 +813,53 @@ class Pairing:
 
     def station(self) -> dict:
         return {"sid": self.sid, "name": self.name, "addrs": self.addrs, "port": self.station_port,
-                "geraet": self.id, "key": self._key, "models": []}
+                "geraet": self.id, "key": self._key, "models": [], "direkt": self.direct}
 
 
 def valid_station(st) -> bool:
     try:
         return (isinstance(st, dict) and bool(SID_RE.fullmatch(str(st["sid"])))
                 and bool(DEVICE_RE.fullmatch(str(st["geraet"]))) and len(bytes.fromhex(str(st["key"]))) == 32
-                and isinstance(st.get("addrs"), list) and bool(st["addrs"]))
+                and isinstance(st.get("addrs"), list) and bool(st["addrs"] or st.get("direkt")))
     except (KeyError, ValueError, TypeError):
         return False
 
 
+# Rechenstation (sid) → offener Weg, gemeinsam für alle StationLinks; er schließt sich nach einer Weile ohne Nutzung
+_guests: dict[str, direkt.Guest] = {}
+_guests_lock = threading.Lock()
+
+
+def direct_guest(sid: str, key: bytes) -> direkt.Guest:
+    with _guests_lock:
+        guest = _guests.get(sid)
+        if guest is None or guest.key != key or guest.closed:
+            if guest:
+                guest.close()
+            guest = _guests[sid] = direkt.Guest(sid, key)
+        return guest
+
+
+def direct_connected(sid: str) -> bool:
+    guest = _guests.get(sid)
+    return guest is not None and guest.connected
+
+
+def close_direct(sid: str | None = None):
+    """Die Direktverbindung zu einer oder zu allen Rechenstationen beenden."""
+    with _guests_lock:
+        for s in [sid] if sid else list(_guests):
+            guest = _guests.pop(s, None)
+            if guest:
+                guest.close()
+
+
 class StationLink:
-    """Signierte Anfragen, geprüfte Antworten; probiert die Adressen, zuletzt erreichbare zuerst."""
+    """Signierte Anfragen, geprüfte Antworten; die zuletzt erreichbare Adresse zuerst, die Direktverbindung zuletzt."""
 
     def __init__(self, station: dict):
-        self.name = str(station.get("name") or "Rechenstation")
+        self.name, self.sid = str(station.get("name") or "Rechenstation"), str(station.get("sid", ""))
+        self.direct = bool(station.get("direkt"))
         self.key = bytes.fromhex(str(station["key"]))
         self.device = str(station["geraet"])
         self.port = int(station.get("port") or PORT)
@@ -746,11 +867,12 @@ class StationLink:
         self.host: str | None = None  # zuletzt erreichbar
 
     def _hosts(self) -> list[str]:
-        return ([self.host] if self.host else []) + [a for a in self.addrs if a != self.host]
+        return sorted(self.addrs, key=lambda a: a != self.host)
 
-    def open(self, method: str, path: str, body: bytes = b"", timeout: float = MODEL_TIMEOUT, model: str = ""):
-        """→ (Verbindung, Antwort, Status, Inhaltstyp, Prüfer); die Verbindung schließt der Aufrufer. Weitere Adressen
-        nur, solange nichts gesendet ist."""
+    def open(self, method: str, path: str, body: bytes = b"", timeout: float = MODEL_TIMEOUT, model: str = "",
+             on_connect=None):
+        """→ (Anschluss, Antwort, Status, Inhaltstyp, Prüfer); Anschluss und Antwort schließt der Aufrufer.
+        on_connect(Anschluss) kommt vor dem Senden: Wer ihn schließt, beendet auch das Warten auf die Antwort."""
         rid, ts = secrets.token_hex(12), str(int(time.time()))
         mac = _request_mac(self.key, method, path, ts, rid, model)
         mac.update(body)
@@ -758,32 +880,42 @@ class StationLink:
                    "X-MS-Signatur": mac.hexdigest(), "Content-Type": "application/json"}
         if model:
             headers["X-MS-Modell"] = model
-        problem = None
-        for host in self._hosts():
-            conn = http.client.HTTPConnection(host, self.port, timeout=CONNECT_TIMEOUT)
-            try:
-                conn.connect()
-            except OSError as e:
-                conn.close()
-                problem = e
-                continue
-            try:
-                conn.sock.settimeout(timeout)
-                conn.request(method, path, body=body if method == "POST" else None, headers=headers)
-                resp = conn.getresponse()
-            except (OSError, http.client.HTTPException) as e:
-                conn.close()
-                raise ConnectionError(f"Die Verbindung zu „{self.name}“ ist abgebrochen ({e}).") from None
-            self.host = host
-            status = resp.getheader("X-MS-Status", "")
-            if not status.isdigit():  # unsignierte Absage (z. B. nicht mehr gekoppelt)
+        sock, host = self._connect()
+        if on_connect:
+            on_connect(sock)
+        conn = http.client.HTTPConnection(host, self.port)
+        conn.sock = sock
+        try:
+            sock.settimeout(timeout)
+            conn.request(method, path, body=body if method == "POST" else None, headers=headers)
+            resp = conn.getresponse()
+        except (OSError, http.client.HTTPException) as e:
+            sock.close()
+            raise ConnectionError(f"Die Verbindung zu „{self.name}“ ist abgebrochen ({e}).") from None
+        self.host = host
+        status = resp.getheader("X-MS-Status", "")
+        if not status.isdigit():  # unsignierte Absage (z. B. nicht mehr gekoppelt)
+            with sock, resp:
                 message = room.reply_error(resp.read(65536)) or f"HTTP {resp.status}"
-                conn.close()
-                raise StationError(resp.status if resp.status >= 400 else 502, message)
-            ctype = resp.getheader("X-MS-Typ", "")
-            return conn, resp, int(status), ctype, _reply_mac(self.key, rid, int(status), ctype)
-        raise ConnectionError(f"„{self.name}“ ist nicht erreichbar – läuft Monhip dort mit „Modell freigeben“, und "
-                              f"bist du im Heimnetz bzw. im VPN?" + (f" ({problem})" if problem else ""))
+            raise StationError(resp.status if resp.status >= 400 else 502, message)
+        ctype = resp.getheader("X-MS-Typ", "")
+        return sock, resp, int(status), ctype, _reply_mac(self.key, rid, int(status), ctype)
+
+    def _connect(self) -> tuple[socket.socket, str]:
+        if self.direct and direct_connected(self.sid):
+            return self._through_direct()
+        try:
+            return connect_any(self._hosts(), self.port, room.REACH_TIMEOUT if self.direct else CONNECT_TIMEOUT)
+        except OSError as e:
+            if self.direct:
+                return self._through_direct()
+            raise ConnectionError(f"„{self.name}“ ist nicht erreichbar – läuft Monhip dort mit „Modell freigeben“, und "
+                                  f"bist du im Heimnetz bzw. im VPN? ({e})") from None
+
+    def _through_direct(self) -> tuple[socket.socket, str]:
+        guest = direct_guest(self.sid, self.key)
+        guest.connect()
+        return socket.create_connection(("127.0.0.1", guest.port), CONNECT_TIMEOUT), room.DIRECT
 
     def send_file(self, path, name: str) -> dict:
         with open(path, "rb") as f:
@@ -797,13 +929,12 @@ class StationLink:
         """Signierte JSON-Anfrage → geprüfte Antwort. raw: diese Bytes statt JSON."""
         body = raw if raw is not None else (
             json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else b"")
-        conn, resp, status, _ctype, mac = self.open(method, path, body, timeout)
+        sock, resp, status, _ctype, mac = self.open(method, path, body, timeout)
         try:
-            raw = b"".join(_frames(resp, mac, MAX_JSON))
+            with sock, resp:
+                raw = b"".join(_frames(resp, mac, MAX_JSON))
         except (OSError, http.client.HTTPException) as e:
             raise ConnectionError(f"Die Verbindung zu „{self.name}“ ist abgebrochen ({e}).") from None
-        finally:
-            conn.close()
         if status >= 400:
             raise StationError(status, room.reply_error(raw) or f"HTTP {status}")
         try:
@@ -857,9 +988,9 @@ class Relay:
             httpd.shutdown()
             httpd.server_close()
         with self._lock:
-            conns, self._open = list(self._open), set()
-        for conn in conns:
-            _hard_close(conn.sock)
+            socks, self._open = list(self._open), set()
+        for sock in socks:
+            _hard_close(sock)
 
     @staticmethod
     def _stream(h, resp, mac):
@@ -923,52 +1054,52 @@ class Relay:
         if not (length.isascii() and length.isdigit()) or int(length) > MAX_BODY:
             self._error(h, 413, "Anfrage zu groß.")
             return
+        done, sock, h.ms_started = threading.Event(), None, False
+
+        def connected(s: socket.socket):
+            """„Stopp“ wirkt so auch, solange das Modell noch liest und nichts zurückkommt."""
+            nonlocal sock
+            sock = s
+            with self._lock:
+                self._open.add(s)
+            _when_closed(h.connection, lambda: _hard_close(s), done)
+            if self.httpd is None:  # gerade beendet
+                _hard_close(s)
+
         try:
             body = _read_exact(h.rfile, int(length)) if int(length) else b""
-            conn, resp, status, ctype, mac = self.link.open(method, h.path, body, model=self.model)
-        except StationError as e:
-            self._error(h, e.code, str(e))
-            return
-        except OSError as e:
-            self._error(h, 502, str(e))
-            return
-        with self._lock:
-            if self.httpd is None:  # gerade beendet
-                conn.close()
-                self._error(h, 503, "Die Verbindung zur Rechenstation wurde beendet.")
-                return
-            self._open.add(conn)
-        done, started = threading.Event(), False
-        _when_closed(h.connection, lambda: _hard_close(conn.sock), done)
-        try:
-            if ctype.startswith("text/event-stream"):
-                h.send_response(status)
-                h.send_header("Content-Type", ctype)
-                h.send_header("Cache-Control", "no-cache")
-                h.send_header("Transfer-Encoding", "chunked")
-                h.send_header("Connection", "close")
-                h.end_headers()
-                started = True
-                self._stream(h, resp, mac)
-            else:
-                data = b"".join(_frames(resp, mac, MAX_JSON))
-                h.send_response(status)
-                h.send_header("Content-Type", ctype or "application/json")
-                h.send_header("Content-Length", str(len(data)))
-                h.send_header("Connection", "close")
-                h.end_headers()
-                started = True
-                h.wfile.write(data)
+            _sock, resp, status, ctype, mac = self.link.open(method, h.path, body, model=self.model,
+                                                             on_connect=connected)
+            with resp:
+                self._answer(h, resp, status, ctype, mac)
         except (StationError, OSError, http.client.HTTPException) as e:
-            if not started:
+            if not h.ms_started:  # mitten im Strom: ohne Abschluss verwertet Monhip die Antwort nicht
                 self._error(h, e.code if isinstance(e, StationError) else 502,
                             str(e) or "Die Verbindung zur Rechenstation ist abgebrochen.")
-            # mitten im Strom: ohne Abschluss verwertet Monhip die Antwort nicht
         finally:
             done.set()
-            conn.close()
-            with self._lock:
-                self._open.discard(conn)
+            if sock:
+                sock.close()
+                with self._lock:
+                    self._open.discard(sock)
+
+    def _answer(self, h, resp, status: int, ctype: str, mac):
+        stream = ctype.startswith("text/event-stream")
+        data = b"" if stream else b"".join(_frames(resp, mac, MAX_JSON))
+        h.send_response(status)
+        h.send_header("Content-Type", ctype or "application/json")
+        if stream:
+            h.send_header("Cache-Control", "no-cache")
+            h.send_header("Transfer-Encoding", "chunked")
+        else:
+            h.send_header("Content-Length", str(len(data)))
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.ms_started = True
+        if stream:
+            self._stream(h, resp, mac)
+        else:
+            h.wfile.write(data)
 
 
 class RemoteModel:

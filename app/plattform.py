@@ -198,6 +198,13 @@ def memory() -> tuple[int, int]:
         return 0, 0
 
 
+def release_memory(proc: subprocess.Popen):
+    """Windows: Arbeitsspeicher freigeben, den ein Programm gerade nicht nutzt – bei llama-server die Teile des Modells,
+    die inzwischen auf der Grafikkarte liegen. Was es wieder braucht, bekommt es von selbst zurück."""
+    if WINDOWS:
+        ctypes.windll.psapi.EmptyWorkingSet(ctypes.c_void_p(int(proc._handle)))
+
+
 # ---------------------------------------------------------------- Prozesse
 
 # PowerShell beendet einfache Anführungszeichen auch an ‘ ’ ‚ ‛

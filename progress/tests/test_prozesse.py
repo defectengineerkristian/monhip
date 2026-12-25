@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 import backend as pz_backend  # noqa: E402
+import plattform  # noqa: E402
 import prozesse as pz  # noqa: E402
 from fehler import ToolError  # noqa: E402
 cwd = tempfile.gettempdir()
@@ -45,6 +46,32 @@ class Prozesse(unittest.TestCase):
         lines, out = [], io.BytesIO(b"Modell geladen\n")
         pz_backend.ManagedServer(lines.append)._pump_log(SimpleNamespace(stdout=out))
         assert lines == ["Modell geladen\n"] and out.closed
+
+    @unittest.skipUnless(plattform.WINDOWS, "nur Windows zählt Gelesenes zum belegten Arbeitsspeicher")
+    def test_release_memory(self):
+        """Der Speicher des Programms wird frei, seine Daten bleiben."""
+        import ctypes
+        import subprocess
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_ulong), ("faults", ctypes.c_ulong)] + [
+                (name, ctypes.c_size_t) for name in ("peak", "used", "a", "b", "c", "d", "paged", "paged_peak")]
+
+        def used():
+            info = Counters(size=ctypes.sizeof(Counters))
+            ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.c_void_p(int(proc._handle)), ctypes.byref(info), info.size)
+            return info.used >> 20
+
+        code = "data = b'x' * (80 << 20); print('da', flush=True); input(); print(data.count(b'x') >> 20)"
+        proc = plattform.popen(py(code), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline().strip(), "da")
+        before = used()
+        plattform.release_memory(proc)
+        self.assertGreater(before, 80)
+        self.assertLess(used(), 40)
+        self.assertEqual(proc.communicate("\n", timeout=20)[0].strip(), "80")
+        plattform.release_memory(proc)  # schon beendet: kein Fehler
 
     def test_long_process_keeps_running_and_stops(self):
         """Wie ein Webserver: läuft weiter, neue Ausgabe nach und nach, Stoppen; Nummern auch als „#2“ oder „[2]“."""

@@ -143,6 +143,10 @@ def _free_port() -> int:
 
 # ---------------------------------------------------------------- Server-Prozess
 
+# So melden sich Engines, die für ein Modell zu alt sind
+_TOO_OLD = re.compile(r"unknown (?:model architecture|pre-tokenizer type|projector type): '?([\w.-]+)")
+
+
 class ServerExited(RuntimeError):
     """Der Server hat sich beim Laden selbst beendet."""
 
@@ -177,12 +181,17 @@ class ManagedServer:
     def _watch(self, proc: subprocess.Popen, unbound_hint: str):
         if not proc.monhip_bound:
             self.log_cb(unbound_hint)
-        threading.Thread(target=self._pump_log, args=(proc,), daemon=True).start()
+        self._pump = threading.Thread(target=self._pump_log, args=(proc,), daemon=True)
+        self._pump.start()
 
     def _pump_log(self, proc):
         with proc.stdout:
             for raw in proc.stdout:
-                self.log_cb(raw.decode("utf-8", "replace"))
+                self._output(raw.decode("utf-8", "replace"))
+
+    def _output(self, line: str):
+        """Eine Zeile, die das Programm ausgibt."""
+        self.log_cb(line)
 
     def _forget(self):
         """Nach dem Ende: was zum geladenen Modell gehört, zurücksetzen."""
@@ -206,12 +215,18 @@ class LlamaServer(ManagedServer):
         self.n_ctx: int | None = None  # tatsächlicher Kontext je Anfrage (laut /props)
         self.thinking = denkstufen.Thinking()  # welche Denkstufen das Modell kennt
         self.last: dict | None = None  # womit zuletzt gestartet wurde (restart)
+        self.unknown = ""  # Modellart, für die llama.cpp beim letzten Start zu alt war
         self.slot_dir: Path | None = None  # für den Rechenstand langer Chats (rechenstand.py)
         # rechenstation_netz.Relay: das Modell läuft auf einem anderen Rechner und wirkt hier wie ein lokaler Server
         self.remote = None
 
     def _forget(self):
         self.model, self.vision, self.n_ctx, self.thinking = None, False, None, denkstufen.Thinking()
+
+    def _output(self, line: str):
+        super()._output(line)
+        if found := _TOO_OLD.search(line):
+            self.unknown = found.group(1)
 
     def is_running(self) -> bool:
         relay = self.remote
@@ -256,6 +271,11 @@ class LlamaServer(ManagedServer):
                 self._wait_ready(proc, port, model, ctx, cancel, time.time() + timeout)
                 return
             except ServerExited:
+                if self.unknown:  # da helfen auch andere Optionen nicht
+                    build = startoptionen.abilities(server["exe"])[1]
+                    name = f"llama.cpp b{build}" if build else "llama.cpp"
+                    raise RuntimeError(f"{name} kennt diese Modellart („{self.unknown}“) noch nicht – dafür braucht es "
+                                       "eine neuere Version.") from None
                 if not fast:
                     raise
                 startoptionen.failed(server["exe"], model)
@@ -267,6 +287,7 @@ class LlamaServer(ManagedServer):
         global API_KEY
         with self._start_lock:
             self.stop()
+            self.unknown = ""
             if cancel.is_set():
                 raise RuntimeError("Laden abgebrochen.")
             port = _free_port()
@@ -305,6 +326,7 @@ class LlamaServer(ManagedServer):
                 self.stop(proc)
                 raise RuntimeError("Laden abgebrochen.")
             if proc.poll() is not None:
+                self._pump.join(2)  # erst alles lesen, was er noch gemeldet hat
                 raise ServerExited(f"Server beendet (Code {proc.returncode}). Details unter Einstellungen → "
                                    "Erweitert (Server-Log).")
             try:
@@ -313,6 +335,7 @@ class LlamaServer(ManagedServer):
             except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
                 ready = False
             if ready:
+                threading.Thread(target=plattform.release_memory, args=(proc,), daemon=True).start()
                 (vision, n_ctx), thinking = self._props(ctx, url), self._thinking(url)
                 with self._lock:
                     if self.proc is proc:
@@ -495,21 +518,19 @@ STOP_POLL = 0.05  # so schnell trennt „Stopp“ eine laufende Anfrage (Sekunde
 def _cancel_on(stop: threading.Event, conn: http.client.HTTPConnection):
     """Ein gesetztes stop trennt die Verbindung sofort – sonst wirkte „Stopp“ erst mit dem nächsten Textstück, beim
     Einlesen also minutenlang nicht."""
-    done = threading.Event()
+    done, sock = threading.Event(), conn.sock  # conn gibt ihn her, sobald die Antwort begonnen hat
 
     def watch():
         while not done.wait(STOP_POLL):
             if stop.is_set():
-                sock = conn.sock
-                if sock is not None:
-                    try:
-                        sock.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-                    try:  # shutdown allein weckt unter Windows kein wartendes recv
-                        socket.close(sock.detach())
-                    except OSError:
-                        pass
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:  # shutdown allein weckt unter Windows kein wartendes recv
+                    socket.close(sock.detach())
+                except OSError:
+                    pass
                 return
 
     threading.Thread(target=watch, daemon=True).start()

@@ -15,6 +15,7 @@ import chats
 import context
 import denkstufen
 import dialogs
+import direkt
 import icons
 import plattform
 import rechenstation_netz as net
@@ -82,6 +83,7 @@ class Rechenstation:
     def shutdown(self):
         for sid in list(self.workers):
             self._stop_worker(sid)
+        net.close_direct()
         srv, self.server = self.server, None
         if srv:
             self._store_seen(srv)
@@ -190,7 +192,8 @@ class Rechenstation:
                 "": tr('Tailscale nicht installiert – nur im Heimnetz erreichbar.')}[room.tailscale_status(addrs)]
         note = (note + "\n" if note else "") + tr(
             'Die Inhalte gehen unverschlüsselt durchs Netz – im Heimnetz und über ein VPN (z. B. Tailscale oder das '
-            'VPN deines Routers) ist das in Ordnung.')
+            'VPN deines Routers) ist das in Ordnung. Ohne VPN geht es danach links mit „Ohne VPN erreichbar machen“, '
+            'dann verschlüsselt.')
         ttk.Label(body, text=note, style="Muted.TLabel", wraplength=wrap).grid(row=6, column=0, columnspan=2,
                                                                              sticky="w", pady=(10, 0))
 
@@ -250,11 +253,49 @@ class Rechenstation:
             return False
         self.server = srv
         f["on"] = True
+        if f.get("direkt") and not direkt.missing():
+            self._open_direct(srv)
         app.save_config()
         app.events.put(("log", tr('Rechenstation: Modell freigegeben als „{0}“ (Port {1}).', srv.name, srv.port) + "\n"))
         self.changed()
         app.root.after(10000, self._tick_loop, srv)
         return True
+
+    def toggle_direct(self):
+        """Diesen PC auch ohne VPN erreichbar machen oder das beenden."""
+        srv, f = self.server, self.app.cfg["freigabe"]
+        if not srv:
+            return
+        if srv.direct:
+            srv.close_direct()
+            f["direkt_code"] = ""  # verschickte Kopplungscodes gelten nicht mehr
+        elif direkt.missing():
+            dialogs.showerror(tr('Direktverbindung'), error_text(direkt.missing()))
+            return
+        elif dialogs.askyesno(tr('Direktverbindung'), tr(
+                'Gekoppelte Geräte erreichen diesen PC dann auch ohne VPN. {0}\n\nEin neues Gerät koppelst du von '
+                'unterwegs mit dem Kopplungscode. Einschalten?', direkt.how_it_works(
+                    self.app.cfg.get("web_route") == "tor"))) and self.server is srv:
+            self._open_direct(srv)
+        f["direkt"] = srv.direct is not None
+        self.app.save_config()
+        self.changed()
+
+    def _open_direct(self, srv: net.StationServer):
+        f = self.app.cfg["freigabe"]
+        if not direkt.SECRET_RE.fullmatch(str(f.get("direkt_code") or "")):
+            f["direkt_code"] = secrets.token_hex(16)
+        srv.open_direct(f["direkt_code"], lambda: self.app.ui(self.changed))
+
+    def copy_code(self):
+        """Damit koppelt sich ein Gerät von unterwegs; hier muss trotzdem jemand „Zulassen“ klicken."""
+        f, root = self.app.cfg["freigabe"], self.app.root
+        root.clipboard_clear()
+        root.clipboard_append(net.make_code(f["id"], f["direkt_code"]))
+        dialogs.showinfo(tr('Kopplungscode'), tr(
+            'Der Kopplungscode ist in der Zwischenablage. Füge ihn auf dem anderen Gerät ein: Netzwerk → „Im Heimnetz '
+            'suchen“ → „Adresse oder Code…“. Hier fragt Monhip dann, ob du das Gerät zulässt.\n\nBeendest du die '
+            'Direktverbindung, gilt der Code nicht mehr; gekoppelte Geräte bleiben gekoppelt.'))
 
     def _tick_loop(self, srv):
         """Welche Geräte sind für Fernarbeit bereit?"""
@@ -300,7 +341,7 @@ class Rechenstation:
         allow, _ = dialogs.ask_with_option(
             tr('Rechenstation'), tr('{0} möchte die Sprachmodelle dieses PCs nutzen.\n\nPrüfcode: {1}\nAuf dem Gerät '
                                     'steht derselbe Code – stimmt er überein, kommt die Anfrage wirklich von dort. '
-                                    'Zulassen?\n\n(Anfrage von {2})', who, k["code"], k["ip"]),
+                                    'Zulassen?\n\n(Anfrage von {2})', who, k["code"], tr(k["ip"])),
             "", yes=tr('Zulassen'), no=tr('Ablehnen'), parent=app.root)
         if self.server is srv and srv.decide(k["id"], allow) and allow:
             app.save_config()
@@ -378,7 +419,7 @@ class Rechenstation:
                     info = net.RemoteModel(st, m)  # prüft Name und Größe
                     models.append({"id": info.id, "name": info.title, "size": info.size, "vision": info.vision})
             st["models"] = models[:200]
-            st["wechseln"] = bool(res.get("wechseln", True))
+            st["wechseln"], st["direkt"] = bool(res.get("wechseln", True)), bool(res.get("direkt"))
             if host and host in st["addrs"]:  # beim nächsten Mal zuerst
                 st["addrs"] = [host] + [a for a in st["addrs"] if a != host]
         self.app.save_config()
@@ -395,6 +436,16 @@ class Rechenstation:
             'Mit „{0}“ gekoppelt. Seine Sprachmodelle stehen gleich oben in der Modellauswahl (mit „· {0}“ dahinter) – '
             'gerechnet wird dort, Werkzeuge und Rückfragen bleiben hier.', st["name"]))
 
+    def allow_direct(self, sid: str) -> bool:
+        """Kopplungscode einer schon gekoppelten Rechenstation: ab jetzt auch ohne VPN. False: erst koppeln."""
+        st = self.find(sid)
+        if not st or sid in self.denied:
+            return False
+        st["direkt"] = True
+        self.app.save_config()
+        self.refresh([sid])
+        return True
+
     def remove_station(self, sid: str):
         st = self.find(sid)
         if not st or not dialogs.askyesno(tr('Rechenstation'), tr(
@@ -405,6 +456,7 @@ class Rechenstation:
         if isinstance(model, net.RemoteModel) and model.sid == sid:
             self.app.unload_model()
         self._stop_worker(sid)
+        net.close_direct(sid)
         self.app.cfg["rechenstationen"] = [s for s in self.stations() if s["sid"] != sid]
         self.reach.pop(sid, None)
         self.denied.discard(sid)
@@ -588,6 +640,13 @@ class Rechenstation:
             ttk.Button(p, text=tr('Freigabe beenden'), style="Sidebar.TButton", command=self.stop_sharing,
                        **icons.opts("stop", lower=1)).pack(fill=tk.X)
             sub(tr('„{0}“ · Port {1}', srv.name, srv.port))
+            ttk.Button(p, text=tr('Direktverbindung beenden') if srv.direct else tr('Ohne VPN erreichbar machen'),
+                       style="Sidebar.TButton", command=self.toggle_direct,
+                       **icons.opts("globe", lower=1)).pack(fill=tk.X)
+            if srv.direct:
+                sub(srv.direct.describe())
+                ttk.Button(p, text=tr('Kopplungscode kopieren'), style="Sidebar.TButton", command=self.copy_code,
+                           **icons.opts("copy", lower=1)).pack(fill=tk.X)
         else:
             ttk.Button(p, text=tr('Modell freigeben'), style="Sidebar.TButton", command=self.share_dialog,
                        **icons.opts("robot", lower=1)).pack(fill=tk.X)
@@ -633,6 +692,8 @@ class Rechenstation:
             return tr('nicht mehr zugelassen – bitte neu koppeln') if st["sid"] in self.denied else tr(
                 'nicht erreichbar')
         n = len(st.get("models") or [])
+        if net.direct_connected(st["sid"]):
+            return tr('direkt verbunden · 1 Modell') if n == 1 else tr('direkt verbunden · {0} Modelle', n)
         return tr('erreichbar · 1 Modell') if n == 1 else tr('erreichbar · {0} Modelle', n)
 
     def _popup(self, widget: tk.Widget, entries: list):

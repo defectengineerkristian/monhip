@@ -184,7 +184,8 @@ class AnswerCards:
             return
         self.pal, self.width = pal, None
         T, paper = self.t.tag_configure, pal["surface"]
-        T("card_actions", foreground=pal["muted"])
+        T("card_actions", foreground=pal["muted"], background=pal["bg"])  # verdeckt hier und am Rand die Markierung
+        T("card_edge", background=pal["bg"])
         for tag in TEXT_TAGS:
             T(tag, background=paper, lmargincolor=paper, rmargincolor=paper)
         for tag in RULE_TAGS:

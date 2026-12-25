@@ -93,7 +93,7 @@ class LanguageTests(unittest.TestCase):
 
     def test_formatting_keeps_user_values_and_numeric_specifiers(self):
         i18n._language = "en"
-        self.assertEqual(i18n.tr("  ·  Kontext {0}", i18n.count(32768)), "  ·  Context 32,768")
+        self.assertEqual(i18n.tr("{0} Zeichen", i18n.count(32768)), "32,768 characters")
         self.assertEqual(i18n.tr("Experte für „{0}“", "Meine Dateien {de}"), "Expert on “Meine Dateien {de}”")
 
     def test_every_translation_preserves_format_fields(self):

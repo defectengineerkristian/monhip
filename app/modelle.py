@@ -18,7 +18,7 @@ import sdcpp
 import sprachausgabe
 import spracherkennung as speech
 from backend import (CATALOG, catalog_files, find_mmproj, find_models, link_files, model_name, model_size, suggested)
-from i18n import count, error_text, number, tr
+from i18n import error_text, number, tr
 from konfig import DEFAULTS, same_path
 from speicher import size_text
 from werkzeugtexte import installed_toolchains
@@ -464,13 +464,17 @@ class ModelleMixin:
             self.notify_done(tr('Modell konnte nicht geladen werden'), model_name(model), started)
             if waiter:  # am PC sitzt evtl. niemand
                 waiter(err)
+            elif self.server.unknown and not remote:
+                if dialogs.askyesno("Monhip", err + "\n\n" + tr('Jetzt nach einer neueren Version suchen?')):
+                    self.open_settings("models")
+                    if str(self.srv_btn) not in self._downloads:  # sonst bräche das den laufenden Download ab
+                        self.download_server()
             else:
                 dialogs.showerror("Monhip", err)
             return
         self.notify_done(tr('Modell geladen'), model_name(model), started)
-        self._set_status(tr('Geladen: {0}', model_name(model)) + (tr('  ·  versteht Bilder') if self.server.vision else "")
-                         + (tr('  ·  Kontext {0}', count(self.server.n_ctx)) if self.server.n_ctx else ""),
-                         ok=True)
+        vision = tr('  ·  versteht Bilder') if self.server.vision else ""
+        self._set_status(tr('Geladen: {0}', model_name(model)) + vision, ok=True)
         if self.view.is_placeholder:
             self._show_placeholder()
         self.room.model_changed()

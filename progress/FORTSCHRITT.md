@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.1
+## v0.1.2
 - 24.12.2026: Text in gesendeten Nachrichten lässt sich mit der Maus markieren und kopieren, und in den Antworten ist
   Markiertes wieder farbig zu sehen – auch über mehrere Nachrichten hinweg.
 - 24.12.2026: Die Zeile oben nennt nach dem Laden den Kontext nicht mehr; er steht schon unter der Eingabe.

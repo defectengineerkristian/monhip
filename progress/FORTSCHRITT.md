@@ -16,6 +16,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.1.2
+- 28.12.2026: „Experimenteller Modus“ unter dem Experten-Modus: Ein Modell wächst durch Mutation und Auslese an
+  Aufgaben – oder zerfällt ohne Auslese. Du siehst zu und kannst das Ergebnis im Chat ausprobieren.
 - 25.12.2026: „Raum erstellen“ und „Modell freigeben“ haben das Häkchen „Auch ohne VPN erreichbar“. Der Knopf links in
   der Leiste bleibt, um es später zu ändern.
 

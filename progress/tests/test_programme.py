@@ -171,16 +171,24 @@ class View(Folder):
 
     def test_damaged_files_only_give_a_clear_error(self):
         rnd, good = random.Random(7), (small_exe(), small_elf(), SETUP.read_bytes())
+        real = programmblick.mmap.mmap
+
+        def damaged(*_file, **_access):  # nur im Speicher: Auf der Platte schlüge der Virenscanner an
+            found = real(-1, len(data))
+            found[:] = bytes(data)
+            return found
+
         for i in range(150):
             data = bytearray(good[i % 3][:rnd.choice((None, rnd.randrange(64, 3000)))])
             for _ in range(rnd.randrange(1, 40)):
                 at = rnd.randrange(min(len(data), 0x900 if i % 2 else len(data)))
                 data[at] = rnd.choice((0, 255, rnd.randrange(256)))
-            path = self.file(f"kaputt{i}.exe", bytes(data))
-            try:
-                self.assertTrue(programmblick.report(path, check_signature=False))
-            except ToolError as e:
-                self.assertIn(path.name, str(e))
+            path = self.file(f"kaputt{i}.exe", bytes(len(data)))
+            with mock.patch.object(programmblick.mmap, "mmap", damaged):
+                try:
+                    self.assertTrue(programmblick.report(path, check_signature=False))
+                except ToolError as e:
+                    self.assertIn(path.name, str(e))
 
     def test_other_files_are_refused(self):
         with self.assertRaisesRegex(ToolError, "kein Programm"):

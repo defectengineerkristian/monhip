@@ -91,12 +91,17 @@ class Rechenstation:
         plattform.keep_awake(False)
 
     def changed(self):
-        """Leiste „Netzwerk“ und Statuszeile neu; freigegeben oder mit Fernarbeit kein Ruhezustand."""
+        """Leiste „Netzwerk“ und Statuszeile neu."""
         self.version += 1
         if getattr(self.app, "room", None):
             self.app.room.refresh_panel()
         self.app.refresh_status()
-        plattform.keep_awake(bool(self.server) or any(w.running for w in self.workers.values()))
+        self.keep_awake()
+
+    def keep_awake(self):
+        """Kein Ruhezustand: freigegeben, mit Fernarbeit oder solange ein Modell wächst (Experimenteller Modus)."""
+        plattform.keep_awake(bool(self.server or getattr(self.app, "culture", None))
+                             or any(w.running for w in self.workers.values()))
 
     def status_suffix(self) -> str:
         """„· freigegeben“ bzw. welches Gerät das Modell gerade nutzt."""
@@ -110,9 +115,10 @@ class Rechenstation:
     # ================================================================ Freigabe (dieser PC rechnet)
 
     def _local(self):
-        """Hier geladenes eigenes Sprachmodell (nicht das einer Rechenstation)."""
+        """Hier geladenes eigenes Sprachmodell (nicht das einer Rechenstation). Ein gewachsenes bleibt auf diesem PC:
+        Wer sein Original anfordert, bekommt es frisch geladen."""
         srv = self.app.server
-        return srv.model if srv.uses_gpu() and srv.model else None
+        return srv.model if srv.uses_gpu() and srv.model and not srv.grown else None
 
     def _backend(self):
         path = self._local()

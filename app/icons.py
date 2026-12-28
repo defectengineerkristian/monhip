@@ -36,6 +36,7 @@ GLYPHS = {
     "stop": ("\uee95", "■"), "tasks": ("\ue9d5", "≡"), "terminal": ("\ue756", "❯"), "think": ("\uea80", "✻"),
     "undo": ("\ue7a7", "↶"), "upload": ("\ue898", "⬆"), "warning": ("\ue7ba", "!"), "cross": ("\ue711", "✗"),
     "speaker": ("\ue767", "🔊"), "headset": ("\ue95b", "🎧"), "zoom": ("\ue8a3", "⊕"),
+    "flask": ("\uf196", "⚗"),
 }
 
 # Linux: Name → Symbol aus Fluent UI System Icons. In MonhipIcons.ttf in dieser Reihenfolge ab U+E000 – nur am
@@ -57,6 +58,7 @@ FLUENT = {
     "terminal": "window_console_20_regular", "think": "brain_circuit_20_regular", "undo": "arrow_undo_20_regular",
     "upload": "arrow_upload_20_regular", "warning": "warning_20_regular", "cross": "dismiss_20_regular",
     "speaker": "speaker_2_20_regular", "headset": "headset_20_regular", "zoom": "zoom_in_20_regular",
+    "flask": "beaker_20_regular",
 }
 _LINUX_CHARS = {name: chr(0xE000 + i) for i, name in enumerate(FLUENT)}
 
@@ -98,7 +100,7 @@ SYMBOLS = {"🌐": "globe", "⌕": "search", "✎": "edit", "❯": "terminal", "
            "⌨": "keyboard"}
 
 # Segoe MDL2 Assets (Windows 10) kennt einzelne Zeichen nicht oder anders
-_MDL2 = {"stop": "\ue71a"}
+_MDL2 = {"stop": "\ue71a", "flask": "\ue9d9"}
 
 _root: tk.Misc | None = None
 _scale = 1.0

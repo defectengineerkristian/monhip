@@ -258,6 +258,9 @@ class SpracheMixin:
                 raise ToolError("Die Hörbuch-Stimme ist auf diesem Rechner noch nicht eingerichtet. Bitte den Nutzer, "
                                 "sie unter Einstellungen → Sprache → Hörbuch mit „Herunterladen“ einzurichten "
                                 "(einmalig etwa 3–4 GB) – danach geht es.")
+            if self.culture:
+                raise ToolError("Auf diesem Rechner wächst gerade ein Modell im Experimentellen Modus und belegt die "
+                                "Grafikkarte. Bitte den Nutzer, es dort anzuhalten – danach geht es.")
             chars = sum(len(p) for i in chosen for p in book["chapters"][i]["paragraphs"])
             fast = hoerbuch.backend_of(hoerbuch.find_cli()) == "cuda"
             work = hoerbuchtext.duration_text(chars * (0.25 if fast else 2.0), language)

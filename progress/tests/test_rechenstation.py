@@ -595,11 +595,14 @@ class RemoteWork(StationBase):
         self.assertEqual({b.get("reasoning_effort") for b in self.run_task(dev)}, {"low"})
 
     def test_station_names_the_levels_of_its_model(self):
-        server = types.SimpleNamespace(uses_gpu=lambda: True, model=Path("m.gguf"), vision=False, n_ctx=8192,
+        server = types.SimpleNamespace(uses_gpu=lambda: True, model=Path("m.gguf"), vision=False, n_ctx=8192, grown=0,
                                        thinking=denkstufen.Thinking(("off", "low"), "low"))
-        station = types.SimpleNamespace(app=types.SimpleNamespace(server=server), _local=lambda: server.model)
+        station = types.SimpleNamespace(app=types.SimpleNamespace(server=server))
+        station._local = lambda: rechenstation.Rechenstation._local(station)
         info = rechenstation.Rechenstation._loaded(station)
         self.assertEqual(denkstufen.from_info(info), server.thinking)
+        server.grown = 3  # ein gewachsenes Modell bekommt kein anderes Gerät
+        self.assertIsNone(rechenstation.Rechenstation._loaded(station))
 
 
 if __name__ == "__main__":

@@ -49,9 +49,12 @@ def signature(last: dict | None) -> dict:
         version = f"{st.st_size}-{int(st.st_mtime)}"
     except OSError:
         version = ""
-    return {"model": str(last["model"]), "version": version, "ctx": int(last.get("ctx") or 0),
-            "mmproj": str(last.get("mmproj") or ""), "extra": str(last.get("extra") or ""),
-            "mtp": any("draft-mtp" in part for part in last.get("fast") or [])}
+    out = {"model": str(last["model"]), "version": version, "ctx": int(last.get("ctx") or 0),
+           "mmproj": str(last.get("mmproj") or ""), "extra": str(last.get("extra") or ""),
+           "mtp": any("draft-mtp" in part for part in last.get("fast") or [])}
+    if last.get("lora"):  # gewachsenes Modell (Experimenteller Modus)
+        out["grown"] = str(last["lora"])
+    return out
 
 
 def start_id(server, level: str = "") -> str:
@@ -62,7 +65,8 @@ def start_id(server, level: str = "") -> str:
 
 def _fits(info: dict, server) -> bool:
     """Passt ein gespeicherter Stand zum laufenden Modell?"""
-    return all(info.get(k) == v for k, v in signature(server.last).items())
+    wanted = signature(server.last)
+    return all(info.get(k) == v for k, v in wanted.items()) and info.get("grown") == wanted.get("grown")
 
 
 def _slot_action(base_url: str, auth_headers: dict, action: str, chat_id: str, timeout: float = 120) -> dict:
@@ -90,12 +94,14 @@ def save(server, chat_id: str, tokens: int) -> int:
     if n < tokens // 2:  # auf dem Platz lag nicht (mehr) dieser Chat
         erase(chat_id)
         return 0
+    mark = signature(server.last)
     if chat_id.startswith(START):  # Anfänge dieses Modells von früheren Einstellungen; die anderer Denkstufen bleiben
         for meta in DIR.glob(START + "*.json"):
             info = _read(meta)
-            if meta.stem != chat_id and info.get("model") == str(server.last["model"]) and not _fits(info, server):
+            same = info.get("model") == mark["model"] and ("grown" in info) == ("grown" in mark)
+            if meta.stem != chat_id and same and not _fits(info, server):
                 erase(meta.stem)
-    files(chat_id)[1].write_text(json.dumps({**signature(server.last), "tokens": n,
+    files(chat_id)[1].write_text(json.dumps({**mark, "tokens": n,
                                              "saved": datetime.now().isoformat(timespec="seconds")}),
                                  encoding="utf-8")
     prune()

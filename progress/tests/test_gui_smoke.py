@@ -98,6 +98,7 @@ def gui_worker():
         import teamwork_netz as room
         import teamwork as roomui
         import themes
+        import wachstum
         import tkinter as tk
 
         konfig.APP_DIR = data
@@ -110,6 +111,7 @@ def gui_worker():
         reminders.FILE = data / "erinnerungen.json"
         images.TEMP_DIR = data / "temp"
         roomui.CACHE_DIR = data / "cache"
+        wachstum.DIR = data / "kulturen"
         root = tk.Tk()
         errors = []
         root.report_callback_exception = lambda *args: errors.append(args[1])
@@ -148,9 +150,12 @@ def gui_worker():
             # Seitenleiste „Browser“ ohne pywebview: Hinweis und „Browser einrichten“, nichts wird gestartet
             with mock.patch.object(browser, "available", return_value=False):
                 app.browser.show()
-                yield
+                for _ in range(100):  # unter Last erscheint die Leiste erst nach einigen Runden
+                    yield
+                    if app.browser.outer.winfo_ismapped():
+                        break
                 report["browser"] = {"shown": bool(app.browser.outer.winfo_ismapped()),
-                                     "setup": bool(app.browser.install_btn.winfo_ismapped()),
+                                     "setup": app.browser.install_btn.winfo_manager() == "pack",
                                      "header": app.top_bar.winfo_width() >= app.top_bar.winfo_reqwidth() or
                                                app.main_frame.winfo_width() < app.top_bar.winfo_reqwidth()}
                 app.browser.hide()
@@ -189,6 +194,137 @@ def gui_worker():
                                "selected": app.chat_tree.selection() == (cid,),
                                "bar": bool(app.expert_bar.winfo_manager()), "hint": bool(app.expert_hint.winfo_manager())}
             app.new_chat()
+            yield
+            # Experimenteller Modus: Kultur anlegen, zusehen, anhalten, im Chat ausprobieren, löschen (Wachsen und Laden
+            # nachgestellt)
+            grown_model, said, loads = data / "klein.gguf", [], []
+            grown_model.write_bytes(b"GGUF" + bytes(2000))
+
+            class FakeCulture:
+                ident, started = 1, False
+
+                def __init__(self, state, exe, ngl, extra, log, tell):
+                    self.state, self.tell, self.stop_event = state, tell, threading.Event()
+
+                def start(self):
+                    self.started = True
+
+                def stop(self):
+                    self.tell("stopped", None)
+
+                def grow(self, share):
+                    self.state["history"].append({"learn": share, "test": share, "general": 1.0, "genes": 3})
+                    self.state["genes"] = [[7, 0.5, []]]
+                    self.state["samples"] = [["Wort: Hund", "B", "Ein Tier", "B"]]
+                    folder = wachstum.folder_of(self.state)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / "stand.json").write_text(json.dumps(self.state), encoding="utf-8")
+                    self.tell("generation", len(self.state["history"]) - 1)
+
+            def lines(canvas):  # Kurven, also Linien mit mehr als zwei Punkten
+                return sum(canvas.type(i) == "line" and len(canvas.coords(i)) > 4 for i in canvas.find_all())
+
+            with mock.patch.object(wachstum, "Culture", FakeCulture), \
+                    mock.patch.object(app, "_selected_server", return_value={"exe": "llama-server"}), \
+                    mock.patch.object(app, "models", [grown_model]), \
+                    mock.patch.object(app, "_begin_load", side_effect=lambda model, *_a, lora=None: loads.append(
+                        (model.name, lora and lora.name))), \
+                    mock.patch.object(wachstum, "build", return_value=data / "generation-2.gguf"), \
+                    mock.patch.object(wachstum, "delete", side_effect=lambda s: (
+                        wachstum.folder_of(s) / "stand.json").unlink()), \
+                    mock.patch.object(dialogs, "showinfo", side_effect=lambda _title, text, **_kw: said.append(text)), \
+                    mock.patch.object(dialogs, "askyesno", side_effect=lambda _title, text, **_kw: (
+                        said.append(text) or True)):
+                app.open_growth()
+                win = app.growth_win
+                for _ in range(300):
+                    if win.models and win.canvas.winfo_width() > 1:
+                        break
+                    yield
+                growth = report["growth"] = {"models": list(win.model_box["values"]), "new": win.state is None,
+                                             "delete_off": win.delete_btn.instate(["disabled"])}
+                win.environment_box.current(2)  # eigene Beispiele, aber noch keine eingetragen
+                win._show_choice()
+                yield
+                growth["examples"] = win.examples_frame.winfo_manager() == "grid"
+                win._start_or_stop()
+                growth["too_few"] = said.pop()
+                win.environment_box.current(0)
+                win._show_choice()
+                win._start_or_stop()
+                culture = app.culture
+                for _ in range(100):
+                    if culture.started:
+                        break
+                    yield
+                for share in (0.5, 0.6, 0.75):
+                    culture.grow(share)
+                    yield
+                culture.tell("trial", (3, 12))
+                yield
+                yield
+                growth["running"] = {
+                    "started": culture.started, "button": str(win.go.cget("text")), "curves": lines(win.canvas),
+                    "legend": win.legend.get("1.0", "end").split(), "status": str(win.status.cget("text")),
+                    "hint": str(app.growth_hint.cget("text")), "locked": win.culture_box.instate(["disabled"]),
+                    "answers": win.answers.get("2.0", "2.end").split("\t"), "images_wait": app.images._unload_chat()}
+                win._show_generation(1)
+                growth["hover"] = win.legend.get("1.0", "end").split()[:4]
+                for key in themes.THEMES:  # gezeichnet wird in den Farben des neuen Designs
+                    app.set_theme(key, save=False)
+                    yield
+                    growth.setdefault("colors", []).append(win.canvas.cget("background") == app.theme.pal["bg"])
+                app.set_theme("dark", save=False)
+                said.clear()
+                app.load_model(grown_model)  # hält nach Rückfrage an und lädt dann
+                for _ in range(100):
+                    if loads:
+                        break
+                    yield
+                growth["load_original"] = {"asked": len(said), "loads": list(loads), "running": app.culture is not None}
+                win._load(culture.state["id"])
+                growth["paused"] = [str(win.go.cget("text")), win.try_btn.instate(["!disabled"]),
+                                    bool(win.bar.winfo_ismapped())]
+                loads.clear()
+                win._try()
+                for _ in range(100):
+                    if loads:
+                        break
+                    yield
+                growth["try"] = {"loads": list(loads), "closed": not win.alive()}
+                app.open_growth()
+                win = app.growth_win
+                win._choose(1)
+                win._delete()
+                growth["deleted"] = [len(win.states), win.state is None]
+                win.win.destroy()
+            # Ein gewachsenes Modell antwortet ohne System-Prompt, Werkzeuge, Uhrzeit und Denken und auf jede Frage für
+            # sich. Ein Experten-Chat braucht seine Dokumente: Dort fragt es immer nach, auch wenn der Nutzer das sonst
+            # abgeschaltet hat
+            app.confirm_var.set(False)
+            ask = [app._make_agent().confirm_actions]
+            with mock.patch.object(app.server, "model", grown_model), \
+                    mock.patch.object(app.server, "last", {"lora": data / "generation-2.gguf"}):
+                asked = {"role": "user", "content": "Hund?", "_time": "2026-12-28 18:00"}
+                growth["plain"] = [app._make_agent(), app._system_prompt(None), app._think_level(),
+                                   app._api_message(asked)["content"]]
+                talk = [asked, {"role": "assistant", "content": "B"}, {**asked, "content": "Tisch?"}]
+                with mock.patch.object(app, "history", talk), \
+                        mock.patch.object(app.server, "is_running", return_value=True):
+                    growth["alone"] = [m["content"] for m in app._window({}, None, None, None)[0].plain()]
+                    params, _agent = app._prepare_turn()
+                    growth["greedy"] = [params["temperature"], params["presence_penalty"], params["max_tokens"]]
+                    with mock.patch.object(app, "_window", side_effect=AssertionError):
+                        app.read_ahead()  # vor der nächsten Frage steht nichts fest
+                app._handle_stream("info", "Schreib „weiter“")
+                growth["cut"] = "kein Ende" in app.view.t.get("1.0", "end")
+                app._show_placeholder()
+                growth["greeting"] = "ohne System-Prompt" in app.view.t.get("1.0", "end")
+                with mock.patch.object(app, "chat_data", {"experte": {"quelle": str(data)}}):
+                    ask.append(app._make_agent().confirm_actions)
+                growth["label"] = app.model_label(grown_model)
+            growth["asks"] = ask
+            app.confirm_var.set(True)
             yield
             # Chat: Markdown, Code, Werkzeuge, Gedankengang
             v = app.view
@@ -509,6 +645,23 @@ class GuiSmoke(unittest.TestCase):
             "title": "Verträge", "focus": "Fristen", "started": [True], "in_experts": True, "in_chats": False,
             "selected": True, "running": "Verträge · wertet aus …", "bar": True, "done": "Verträge",
             "ended": {"in_chats": True, "in_experts": False, "selected": True, "bar": False, "hint": True}})
+        growth = report["growth"]
+        self.assertEqual((growth["models"], growth["new"], growth["delete_off"], growth["examples"]),
+                         (["klein  (2,0 KB)"], True, True, True), growth)
+        self.assertIn("mindestens 8 Beispiele", growth["too_few"])
+        self.assertEqual(growth["running"], {
+            "started": True, "button": "Anhalten", "curves": 3, "status": "Generation 3 entsteht: Mutation 3 von 12",
+            "legend": "Generation 2 ● neue Aufgaben 75 % ● Übungsaufgaben 75 % ● übriges Wissen 100 %".split(),
+            "hint": "Wächst · Generation 2 · 75 % richtig", "locked": True, "images_wait": False,
+            "answers": ["Wort: Hund", "B", "Ein Tier ✗", "B ✓"]})
+        self.assertEqual((growth["hover"], set(growth["colors"])), (["Generation", "1", "●", "neue"], {True}))
+        self.assertEqual(growth["load_original"], {"asked": 1, "loads": [["klein.gguf", None]], "running": False})
+        self.assertEqual(growth["paused"], ["Weiter wachsen lassen", True, False])
+        self.assertEqual(growth["try"], {"loads": [["klein.gguf", "generation-2.gguf"]], "closed": True})
+        self.assertEqual((growth["deleted"], growth["asks"], growth["label"]),
+                         ([0, True], [False, True], "klein · gewachsen, Generation 2"))
+        self.assertEqual((growth["plain"], growth["greeting"]), ([None, "", "off", "Hund?"], True))
+        self.assertEqual((growth["alone"], growth["greedy"], growth["cut"]), (["", "Tisch?"], [0, 0, 1000], True))
         col = report["column"]
         self.assertEqual(col["during"], col["before"], f"Spalte ändert beim Ziehen ihre Breite: {col}")
         self.assertLessEqual(abs(col["after"] - col["expect"]), 2, f"Spalte hat danach nicht die richtige Breite: {col}")

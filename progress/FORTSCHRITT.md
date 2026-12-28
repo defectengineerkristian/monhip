@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.2
+## v0.1.3
 - 28.12.2026: „Experimenteller Modus“ unter dem Experten-Modus: Ein Modell wächst durch Mutation und Auslese an
   Aufgaben – oder zerfällt ohne Auslese. Du siehst zu und kannst das Ergebnis im Chat ausprobieren.
 - 25.12.2026: „Raum erstellen“ und „Modell freigeben“ haben das Häkchen „Auch ohne VPN erreichbar“. Der Knopf links in

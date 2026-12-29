@@ -46,7 +46,7 @@ import teamwork_projekt as projekt
 import tor
 import web
 from antwort import AntwortMixin
-from backend import LlamaServer, model_name
+from backend import LlamaServer
 from chatview import ChatView
 from context import TIME_FMT
 from einstellungen import EinstellungenMixin
@@ -265,9 +265,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
         top = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         top.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(top, text=tr('CHATS'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
-        self.new_chat_btn = ttk.Button(top, text=tr('Neuer Chat'), style="New.Sidebar.TButton",
-                                       command=self.new_chat, **icons.opts("add", lower=1))
-        self.new_chat_btn.pack(fill=tk.X, pady=(5, 6))
+        self.new_chat_btn = ttk.Button(top, text=tr('Neuer Chat'), style="Sidebar.TButton", command=self.new_chat,
+                                       **icons.opts("add", lower=1))
+        self.new_chat_btn.pack(fill=tk.X)
         self._build_experiment_section(self.chat_side)
         self._build_expert_section(self.chat_side)
 
@@ -376,8 +376,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
         self.input.bind("<<Paste>>", self._on_paste)
         self.input.bind("<KeyRelease>", self._typing)
         self.theme.register_text(self.input, role="inner")
-        self.input.bind("<FocusIn>", lambda e: inp.state(["focus"]), add="+")
-        self.input.bind("<FocusOut>", lambda e: inp.state(["!focus"]), add="+")
         inp.bind("<Button-1>", lambda e: self.input.focus_set())
         self.send_btn = ttk.Button(inp, text=tr('Senden'), style="Send.TButton", command=self._send_or_stop)
         self.send_btn.pack(side=tk.RIGHT)
@@ -405,7 +403,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
         box.columnconfigure(0, weight=1)
         self.chat_frame, self.chat, self.view = self._make_chat_view(box)
         self.room_frame, self.room_chat, self.room_view = self._make_chat_view(box)
-        self.view.cards_ui = chatlayout.AnswerCards(self.view)
+        self.view.single = chatlayout.SingleChat(self.view)
         self.chat.configure(takefocus=True)
         self.view.on_quote = self.set_quote  # nur im normalen Chat
         self.chat_frame.grid(row=0, column=0, sticky="nsew")

@@ -34,16 +34,17 @@ class Design(unittest.TestCase):
             c, look = p["chat"], p["look"]
             for part, same in ((p, night), (c, night["chat"]), (look, night["look"])):
                 self.assertEqual(set(part), set(same), key)  # jedes Design hat alle Farben
-            for colors, bg, roles in [(p, p["surface"], "fg muted"), (c, p["surface"], "fg muted accent link"),
-                                      (p, p["bg"], "fg muted accent"), (p, p["sidebar"], "fg muted"),
+            for colors, bg, roles in [(p, p["surface"], "fg muted"), (p, p["bg"], "fg muted accent"),
+                                      (c, p["bg"], "fg muted accent link error ok warn"), (p, p["sidebar"], "fg muted"),
                                       (p, p["accent"], "accent_fg"), (c, c["code_bg"], "code_fg kw str num"),
                                       (c, c["think_bg"], "think_fg muted"), (c, c["code_hdr"], "muted"),
-                                      (c, p["bg"], "link error ok warn"), (p, p["select_bg"], "select_fg"),
-                                      (look, p["surface"], "label"), (look, look["tint"][0], "label"),
-                                      (look, look["tint_hover"][0], "label"), (look, look["hover"][0], "label")]:
+                                      (p, p["select_bg"], "select_fg"), (look, p["surface"], "label"),
+                                      (look, look["hover"][0], "label")]:
                 for role in roles.split():
                     self.assertGreaterEqual(contrast(colors[role], bg), 4.5, (key, bg, role))
             self.assertGreaterEqual(contrast(*look["tip"]), 4.5, key)
+            for role in ("code_bg", "code_hdr", "think_bg", "rule"):  # Flächen heben sich vom Chat ab
+                self.assertGreaterEqual(contrast(c[role], p["bg"]), 1.06, (key, role))
             for color in look["send"]:  # Pfeil im Senden-Knopf: für Grafiken genügt 3
                 self.assertGreaterEqual(contrast(look["glyph"], color), 3, (key, color))
 
@@ -95,8 +96,8 @@ class Design(unittest.TestCase):
             root.update()
             self.assertEqual(errors, [])
             self.assertEqual(konfig.load_config()["theme"], theme)
-            for tag in ("p", "td"):
-                self.assertEqual(str(v.t.tag_cget(tag, "background")), pal["surface"])
+            for tag in ("p", "td"):  # eine Sprechblase hat nur der Nutzer
+                self.assertEqual(str(v.t.tag_cget(tag, "background")), "")
             self.assertEqual(str(v.t.cget("background")), pal["bg"])
             self.assertTrue(app.send_btn.cget("image"))
             self.assertEqual(str(app.think_bar.cget("background")), pal["surface"])
@@ -105,6 +106,9 @@ class Design(unittest.TestCase):
             for state in ([], ["active"], ["focus"], ["pressed", "active"]):
                 self.assertEqual(style.lookup(name, "background", state), pal["surface"])
             self.assertEqual(int(str(v.t.cget("highlightthickness"))), 0)  # kein Rahmen, wenn man in den Chat klickt
+            fields = [name for name in app.theme._images if name.startswith(("MS.Composer.field", "MS.Input.field"))]
+            self.assertEqual(len(fields), 2)  # auch die Eingabefelder sehen angeklickt aus wie sonst
+            self.assertEqual(app.new_chat_btn.cget("style"), "Sidebar.TButton")
             app.ctx_text.set("Kontext ≈ 10.239 / 262.144  ·  4 %")
             root.update()
             row = [w for w in app._meter.winfo_children() if w.winfo_ismapped()]
@@ -144,12 +148,12 @@ class Design(unittest.TestCase):
             root.update()
             self.assertIn("\nEine Antwort\n", v.t.get("1.0", "end"))
             self.assertNotIn("Monhip", v.t.get("1.0", "end"))  # kein Titel über der Antwort
-            self.assertEqual(len(v.cards_ui.buttons), 3)
+            self.assertEqual(len(v.single.buttons), 3)
             self.assertEqual(v.link_matches(re.compile("Antwort"), "1.0", lambda m: None, {"p"}), 1)
             self.assertEqual(v.t.get(*v.t.tag_ranges("link")), "Antwort")
             copied = []
             with mock.patch.object(v, "_copy", copied.append):  # die echte Zwischenablage nutzt evtl. ein anderer Test
-                for button in v.cards_ui.buttons:
+                for button in v.single.buttons:
                     button.invoke()
             self.assertEqual((copied, spoken, undone), (["Original"], ["Original"], [1]))
             before = v.t.get("1.0", "end")
@@ -160,28 +164,21 @@ class Design(unittest.TestCase):
                 app.set_mode("chat")
                 self.assertTrue(app.talk_btn.winfo_manager())
             self.assertEqual(before, v.t.get("1.0", "end"))
-            self.assertEqual(len(v.cards_ui.buttons), 3)
+            self.assertEqual(len(v.single.buttons), 3)
             self.assertEqual(app.input.get("1.0", "end-1c"), "Entwurf")
             self.assertEqual(app.quote, "Zitat")
             v.clear()
-            self.assertFalse(v.cards_ui.buttons)
+            self.assertFalse(v.single.buttons)
             self.assertEqual(v.t.get("1.0", "end-1c"), "")
-            # Tabelle mitten im Stream: Kopf der Karte davor, Spalten ab dem Einzug der Karte
             v.think_static("Gedanke")
             v.md_append("| Name | Nr |\n|---|---|\n")
             select("day")
             v.md_append("| Monhip | 5 |\n")
             v.md_finish()
-            edges = [name.split("#")[0] for _, name, _ in v.t.dump("1.0", "end", image=True)]
-            for kind in ("start", "end"):  # eine Karte mit einem oberen und einem unteren Rand
-                self.assertEqual(edges.count(str(v.cards_ui.edges[kind])), 1, kind)
             self.assertIn("Monhip\t5", v.t.get("1.0", "end"))
             tag = next(t for t in v.t.tag_names() if t.startswith("tbl:"))
             stop = int(str(root.tk.splitlist(v.t.tag_cget(tag, "tabs"))[0]))
-            self.assertGreater(stop, v.inset + v.f_base.measure("Monhip"))
-            # der Abstand vor der Antwort liegt außerhalb der Karte
-            self.assertTrue(v.t.tag_ranges("gap_out"))
-            self.assertEqual(str(v.t.tag_cget("gap_out", "background")), "")
+            self.assertGreater(stop, v.f_base.measure("Monhip"))
             self.check_think_slider(app, root)
             self.check_loaded(app, root)
             self.assertEqual(errors, [])

@@ -35,9 +35,6 @@ class ExpertenModusMixin:
         ttk.Label(box, text=tr('EXPERTEN-MODUS'), style="Sidebar.TLabel").pack(anchor="w", pady=(6, 2))
         ttk.Button(box, text=tr('Neuer Experten-Chat'), style="Sidebar.TButton", command=self.new_expert_chat,
                    **icons.opts("folder", lower=1)).pack(fill=tk.X, padx=(0, 6))
-        self.expert_hint = ttk.Label(box, text=tr('Einen Ordner mit Dokumenten auswerten lassen und Fragen dazu '
-                                                  'stellen.'), style="SidebarMuted.TLabel",
-                                     wraplength=round(220 * self.ui_scale))
         self.expert_list = ttk.Frame(box, style="Sidebar.TFrame")
         self.expert_tree = self._make_chat_tree(self.expert_list, height=1)
 
@@ -49,15 +46,13 @@ class ExpertenModusMixin:
         self.expert_menu = menu
 
     def _show_expert_list(self, count: int):
-        """Liste der Experten-Chats so hoch wie nötig (höchstens EXPERT_ROWS Zeilen), ohne Einträge der Hinweis."""
+        """Liste der Experten-Chats so hoch wie nötig, höchstens EXPERT_ROWS Zeilen."""
         if count:
-            self.expert_hint.pack_forget()
             self.expert_tree.configure(height=min(count, EXPERT_ROWS))
             if not self.expert_list.winfo_manager():
                 self.expert_list.pack(fill=tk.X, pady=(4, 0))
         else:
             self.expert_list.pack_forget()
-            self.expert_hint.pack(anchor="w", padx=(10, 6), pady=(4, 0))
 
     # ---------------------------------------------------------------- Experten-Chat beginnen und beenden
 

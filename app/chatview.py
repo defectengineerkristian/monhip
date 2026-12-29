@@ -40,8 +40,10 @@ BADGE_COLORS = {"PDF": "#d0473a", "DOC": "#2b5fb4", "DOCX": "#2b5fb4", "ODT": "#
 BUBBLE_ROWS = ("user", "user_files", "user_after", "user_a", "user_after_a", "user_mid", "uact", "other", "other_a",
                "oact")
 # kommt beim Kopieren einer Markierung nicht mit: Knöpfe, Kopfzeilen, Ränder und Linien
-NOT_COPIED = {"uact", "oact", "footer", "card_actions", "card_edge", "think_hdr", "think_pad", "tool_hdr", "pre_hdr",
-              "pre_pad", "trule", "trule_soft", "gap_out", "slot_end"}
+NOT_COPIED = {"uact", "oact", "footer", "actions", "think_hdr", "think_pad", "tool_hdr", "pre_hdr", "pre_pad",
+              "trule", "trule_soft", "gap_out", "slot_end"}
+# letzte Zeile eines Antworttexts; ein Codeblock endet mit „pre_pad“ (_gap_after_text)
+TEXT_ENDS = {"p", "li", "td", "trule", "hr", "md_h1", "md_h2", "md_h3"}
 WORD, PARAGRAPH = re.compile(r"\w+|\s+|[^\w\s]+"), re.compile(r"[^\n]*\n?")  # Doppel- und Dreifachklick
 
 # ---------------------------------------------------------------- Code-Hervorhebung
@@ -108,9 +110,7 @@ class ChatView:
         self._stick = True  # unten „kleben“, bis der Nutzer selbst scrollt
         self._padx = None
         self._sb = None
-        # chatlayout.AnswerCards, nur im Einzelchat
-        self.cards_ui = None
-        self.inset = 0               # Einzug des Antworttexts auf der Karte
+        self.single = None           # chatlayout.SingleChat, nur im Einzelchat
         self.pal: dict | None = None  # themes.THEMES[…], setzt apply_theme
         self.reduce_motion = False
         self.active = True           # vorn sichtbar
@@ -202,7 +202,7 @@ class ChatView:
         T("p", font=self.f_base, spacing1=s(2), spacing2=s(3), spacing3=s(2))
         T("li", font=self.f_base, spacing1=s(2), spacing2=s(3), spacing3=s(2))
         T("gap", font=self.f_gap)
-        T("gap_out", font=self.f_gap)  # außerhalb der Karte
+        T("gap_out", font=self.f_gap)  # zwischen Denkprozess bzw. Werkzeug und Antwort
         T("quote", font=self.f_italic, lmargin1=s(18), lmargin2=s(18))
         T("md_h1", font=self.f_h1, spacing1=s(12), spacing3=s(4))
         T("md_h2", font=self.f_h2, spacing1=s(10), spacing3=s(3))
@@ -301,7 +301,7 @@ class ChatView:
         T("c_num", foreground=col["num"])
         T("hr", background=col["rule"])
         T("trule", background=col["rule"])
-        T("trule_soft", background=mix_hex(pal["surface"], col["rule"], 0.6) if self.cards_ui else col["think_bg"])
+        T("trule_soft", background=mix_hex(self.bg, col["rule"], 0.6))
         T("think_hdr", foreground=col["muted"])
         T("tool_hdr", foreground=col["muted"])
         band("think_pad", col["think_bg"])
@@ -325,8 +325,8 @@ class ChatView:
             T(tag, background=self.bg)
         self._corners.clear()
         self._refresh_actions()
-        if self.cards_ui:
-            self.cards_ui.apply(pal)
+        if self.single:
+            self.single.apply(pal)
             if self._pending:
                 self._dots(time.monotonic())
         self._redraw_bubbles()
@@ -470,8 +470,8 @@ class ChatView:
         self._live.clear()
         self._pending = False
         self._pendings.clear()
-        if self.cards_ui:
-            self.cards_ui.clear()
+        if self.single:
+            self.single.clear()
         self._slots.clear()
         self._at, self._pend_tag = "end-1c", "pending"
         self.md = None
@@ -751,6 +751,7 @@ class ChatView:
         self.md_finish()
         text = f"  {label}" + (f"  ·  {detail}" if detail else "")
         with self._edit():
+            self._gap_after_text()
             self._put(self._at, [self._symbol(icon), (text, ())] + (self._mark(ok) if ok is not None else []),
                       ("tool_hdr",))
             self.t.insert(self._at, "\n", "tool_hdr")
@@ -955,8 +956,8 @@ class ChatView:
         self._layout_job = None
         if self.t.winfo_width() <= 1:
             return
-        if self.cards_ui:
-            self.cards_ui.resize()
+        if self.single:
+            self.single.resize()
         if self._bubble_max() != self._bubble_w:
             self._redraw_bubbles()
         if self._stick:
@@ -973,6 +974,12 @@ class ChatView:
         """Steht davor ein Denkprozess- oder Werkzeug-Block?"""
         tags = set(self.t.tag_names(f"{self._at}-1c"))
         return bool(tags & {"think_hdr", "tool_hdr", "think_pad", "pre_pad", "note", "error"})
+
+    def _gap_after_text(self, *tags):
+        """Abstand zu einem Antworttext direkt davor."""
+        before = set(self.t.tag_names(f"{self._at}-1c"))
+        if before & TEXT_ENDS or "pre_pad" in before and not any(tag.startswith("body:") for tag in before):
+            self.t.insert(self._at, "\n", ("gap_out", *tags))
 
     def _md_begin(self):
         self._n += 1
@@ -996,9 +1003,6 @@ class ChatView:
         with self._edit():
             if new and self._after_block():
                 self.t.insert(self._at, "\n", "gap_out")
-                self.t.mark_set(self.md["mark"], self._at)
-            if new and self.cards_ui:
-                self.cards_ui.edge("start")
                 self.t.mark_set(self.md["mark"], self._at)
             if lines or not self.incremental:  # dann die angefangene Zeile endgültig setzen
                 self.t.delete(self.md["mark"], self._at)
@@ -1071,8 +1075,6 @@ class ChatView:
             while self.t.get(f"{self._at}-1c") == "\n" and {"gap", "gap_out"} & set(
                     self.t.tag_names(f"{self._at}-1c")):
                 self.t.delete(f"{self._at}-1c")
-            if self.cards_ui:
-                self.cards_ui.edge("end")
         self.md = None
 
     def _md_line(self, line: str, partial: bool, following: str | None = None):
@@ -1155,7 +1157,7 @@ class ChatView:
             prefix, hang = info["task"], self.f_base.measure("☐") + self._s(8)
         else:
             prefix, hang = BULLETS[level % len(BULLETS)], self._s(18)
-        lm1 = self.inset + self._s(6) + level * self._s(24)
+        lm1 = self._s(6) + level * self._s(24)
         lm2 = lm1 + hang
         tag = f"ind_{lm1}_{lm2}"
         if tag not in self._indent_tags:
@@ -1230,9 +1232,9 @@ class ChatView:
             font = self.f_bold if header and ri == 0 else self.f_base
             for c, txt in enumerate(row):
                 natural[c] = max(natural[c], font.measure(txt))
-        avail = self._area_width() - 2 * self.inset - self._s(8) - gutter * (ncols - 1)
+        avail = self._area_width() - self._s(8) - gutter * (ncols - 1)
         widths = self._fit(natural, max(avail, ncols * self._s(40)))
-        stops, x = [], self.inset  # zählen ab dem Rand des Textfelds
+        stops, x = [], 0
         for w in widths[:-1]:
             x += w + gutter
             stops.append(x)
@@ -1295,7 +1297,8 @@ class ChatView:
         self.md_finish()
         with self._edit():
             self._pending_label = label
-            if self.cards_ui:
+            self._gap_after_text(self._pend_tag)
+            if self.single:
                 for i in range(3):
                     self.t.insert(self._at, "● ", ("think_hdr", f"pulse{i}", self._pend_tag))
                 self.t.insert(self._at, "  " + label, ("think_hdr", self._pend_tag))
@@ -1375,6 +1378,7 @@ class ChatView:
         return base
 
     def _insert_header(self, n: int):
+        self._gap_after_text()
         self.t.insert(self._at, "\n", self._write_header(n, self._at))
 
     def _update_header(self, n: int):
@@ -1524,9 +1528,9 @@ class ChatView:
     def footer(self, raw: str, tps: float | None = None, undo=None, speak=None):
         """Zeile unter einer fertigen Antwort: „Kopieren“, „Vorlesen“, „Rückgängig“, Tokens je Sekunde."""
         self.md_finish()
-        if self.cards_ui:
+        if self.single:
             with self._edit():
-                self.cards_ui.actions(raw, tps, undo, speak)
+                self.single.actions(raw, tps, undo, speak)
             return
         n = self._new("copy", text=raw)
         with self._edit():
@@ -1602,7 +1606,7 @@ class ChatView:
         if self._anim_job:
             self.t.after_cancel(self._anim_job)
             self._anim_job = None
-        if self.cards_ui and self._pending:
+        if self.single and self._pending:
             self._dots(time.monotonic())
         if self.col:
             self.t.tag_configure("live", foreground=self.col["muted"])
@@ -1623,7 +1627,7 @@ class ChatView:
         if not self.reduce_motion:
             k = (math.sin(now * 3.4) + 1) / 2
             self.t.tag_configure("live", foreground=mix_hex(self.col["muted"], self.col["accent"], k))
-            if self.cards_ui and self._pending:
+            if self.single and self._pending:
                 self._dots(now)
         for n in list(self._live):
             b = self.blocks.get(n)

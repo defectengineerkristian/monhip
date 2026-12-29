@@ -10,7 +10,6 @@ from tkinter import ttk
 import dialogs
 import erbgut
 import icons
-import konfig
 import sdcpp
 import wachstum
 from backend import find_models, model_name, model_size
@@ -60,13 +59,15 @@ class ExperimentModusMixin:
         ttk.Label(box, text=tr('EXPERIMENTELLER MODUS'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
         ttk.Button(box, text=tr('Modell wachsen lassen'), style="Sidebar.TButton", command=self.open_growth,
                    **icons.opts("flask", lower=1)).pack(fill=tk.X, padx=(0, 6))
-        self.growth_hint = ttk.Label(box, style="SidebarMuted.TLabel", wraplength=round(220 * self.ui_scale))
-        self.growth_hint.pack(anchor="w", padx=(10, 6), pady=(4, 0))
-        self._show_growth_hint()
+        self.growth_status = ttk.Label(box, style="SidebarMuted.TLabel", wraplength=round(220 * self.ui_scale))
 
-    def _show_growth_hint(self, text: str = ""):
-        self.growth_hint.configure(text=text or tr('Ein Modell durch Mutation und Auslese verändern, ähnlich wie ein '
-                                                   'Bakterium.'))
+    def _show_growth_status(self, text: str = ""):
+        """Zeile unter dem Knopf, nur solange ein Modell wächst."""
+        self.growth_status.configure(text=text)
+        if text:
+            self.growth_status.pack(anchor="w", padx=(10, 6), pady=(4, 0))
+        else:
+            self.growth_status.pack_forget()
 
     def open_growth(self):
         if self.growth_win and self.growth_win.alive():
@@ -138,7 +139,7 @@ class ExperimentModusMixin:
             self.growth_win.event(culture.state, kind, data)
         history = culture.state["history"]
         if done:
-            self._show_growth_hint()
+            self._show_growth_status()
             if kind != "stopped":
                 text = error_text(data) if kind == "fatal" else outcome_text(data)
                 self.notify_done(tr('Experimenteller Modus'), text, self._growth_t0)
@@ -148,10 +149,12 @@ class ExperimentModusMixin:
             if then:
                 then()
         elif not history:
-            self._show_growth_hint(tr('Modell wird geladen …') if kind == "loading" else tr('Modell wird vermessen …'))
+            self._show_growth_status(tr('Modell wird geladen …') if kind == "loading" else
+                                     tr('Modell wird vermessen …'))
         else:
             last = history[-1]
-            self._show_growth_hint(tr('Wächst · Generation {0} · {1} richtig', len(history) - 1, percent(last["test"])))
+            self._show_growth_status(tr('Wächst · Generation {0} · {1} richtig', len(history) - 1,
+                                        percent(last["test"])))
 
     def stop_growth(self, then=None):
         """Anhalten; then() folgt, sobald die Grafikkarte frei ist."""

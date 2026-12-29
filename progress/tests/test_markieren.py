@@ -1,4 +1,4 @@
-"""Text im Chat markieren: sichtbar über Karten, Code und Tabellen, mit der Maus auch in Sprechblasen; Knöpfe und
+"""Text im Chat markieren: sichtbar über Text, Code und Tabellen, mit der Maus auch in Sprechblasen; Knöpfe und
 Zugeklapptes kommen beim Kopieren nicht mit: python -m unittest discover -s progress/tests -p test_markieren.py"""
 
 import os
@@ -18,7 +18,7 @@ ANSWER = "Antwort mit `Code`:\n\n```python\nprint(1)\n```\n\n| A | B |\n|---|---
 class Marking(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
-        from chatlayout import AnswerCards
+        from chatlayout import SingleChat
         from chatview import ChatView
         from themes import THEMES
         self.root = tk.Tk()
@@ -27,7 +27,7 @@ class Marking(unittest.TestCase):
         self.t = tk.Text(self.root, wrap="word", borderwidth=0, highlightthickness=0, background=THEMES["dark"]["bg"])
         self.t.pack(fill="both", expand=True)
         v = self.view = ChatView(self.t)
-        v.cards_ui = AnswerCards(v)
+        v.single = SingleChat(v)
         v.apply_theme(THEMES["dark"])
         self.copied, self.quoted = [], []
         v._copy = self.copied.append  # nicht in die echte Zwischenablage
@@ -83,8 +83,26 @@ class Marking(unittest.TestCase):
         self.view.markdown(ANSWER)
         names = self.t.tag_names()
         covering = {name for name in names[names.index("sel") + 1:] if self.t.tag_cget(name, "background")}
-        self.assertEqual(covering, {*BUBBLE_ROWS, "card_actions", "card_edge"})
+        self.assertEqual(covering, {*BUBBLE_ROWS, "actions"})
         self.assertEqual(self.t.cget("inactiveselectbackground"), self.t.cget("selectbackground"))
+
+    def test_gap_between_text_and_tools(self):
+        def gaps():
+            return len(self.t.tag_ranges("gap_out")) // 2
+
+        v = self.view
+        self.bubble("Frage", actions={})
+        for name in ("a.txt", "b.txt"):
+            v.tool_static("Datei lesen", name, "{}", "Inhalt", True)
+        self.assertEqual(gaps(), 0)
+        v.markdown("Satz.")
+        v.tool_line("⚙", "Websuche", "", True)
+        self.assertEqual(gaps(), 2)  # vor und nach dem Satz
+        v.markdown("```\nCode\n```")
+        v.show_pending()
+        self.assertEqual(gaps(), 4)
+        v.hide_pending()
+        self.assertEqual(gaps(), 3)
 
     def test_drag_in_a_bubble(self):
         c = self.bubble("Wie sortiere ich\teine Liste 😀 in Python?")

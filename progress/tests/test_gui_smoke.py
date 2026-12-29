@@ -192,7 +192,7 @@ def gui_worker():
             yield
             expert["ended"] = {"in_chats": app.chat_tree.exists(cid), "in_experts": app.expert_tree.exists(cid),
                                "selected": app.chat_tree.selection() == (cid,),
-                               "bar": bool(app.expert_bar.winfo_manager()), "hint": bool(app.expert_hint.winfo_manager())}
+                               "bar": bool(app.expert_bar.winfo_manager()), "list": bool(app.expert_list.winfo_manager())}
             app.new_chat()
             yield
             # Experimenteller Modus: Kultur anlegen, zusehen, anhalten, im Chat ausprobieren, löschen (Wachsen und Laden
@@ -266,7 +266,8 @@ def gui_worker():
                 growth["running"] = {
                     "started": culture.started, "button": str(win.go.cget("text")), "curves": lines(win.canvas),
                     "legend": win.legend.get("1.0", "end").split(), "status": str(win.status.cget("text")),
-                    "hint": str(app.growth_hint.cget("text")), "locked": win.culture_box.instate(["disabled"]),
+                    "line": app.growth_status.winfo_manager() and app.growth_status.cget("text"),
+                    "locked": win.culture_box.instate(["disabled"]),
                     "answers": win.answers.get("2.0", "2.end").split("\t"), "images_wait": app.images._unload_chat()}
                 win._show_generation(1)
                 growth["hover"] = win.legend.get("1.0", "end").split()[:4]
@@ -284,7 +285,7 @@ def gui_worker():
                 growth["load_original"] = {"asked": len(said), "loads": list(loads), "running": app.culture is not None}
                 win._load(culture.state["id"])
                 growth["paused"] = [str(win.go.cget("text")), win.try_btn.instate(["!disabled"]),
-                                    bool(win.bar.winfo_ismapped())]
+                                    bool(win.bar.winfo_ismapped()), app.growth_status.winfo_manager()]
                 loads.clear()
                 win._try()
                 for _ in range(100):
@@ -644,7 +645,7 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(report["expert"], {
             "title": "Verträge", "focus": "Fristen", "started": [True], "in_experts": True, "in_chats": False,
             "selected": True, "running": "Verträge · wertet aus …", "bar": True, "done": "Verträge",
-            "ended": {"in_chats": True, "in_experts": False, "selected": True, "bar": False, "hint": True}})
+            "ended": {"in_chats": True, "in_experts": False, "selected": True, "bar": False, "list": False}})
         growth = report["growth"]
         self.assertEqual((growth["models"], growth["new"], growth["delete_off"], growth["examples"]),
                          (["klein  (2,0 KB)"], True, True, True), growth)
@@ -652,11 +653,11 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(growth["running"], {
             "started": True, "button": "Anhalten", "curves": 3, "status": "Generation 3 entsteht: Mutation 3 von 12",
             "legend": "Generation 2 ● neue Aufgaben 75 % ● Übungsaufgaben 75 % ● übriges Wissen 100 %".split(),
-            "hint": "Wächst · Generation 2 · 75 % richtig", "locked": True, "images_wait": False,
+            "line": "Wächst · Generation 2 · 75 % richtig", "locked": True, "images_wait": False,
             "answers": ["Wort: Hund", "B", "Ein Tier ✗", "B ✓"]})
         self.assertEqual((growth["hover"], set(growth["colors"])), (["Generation", "1", "●", "neue"], {True}))
         self.assertEqual(growth["load_original"], {"asked": 1, "loads": [["klein.gguf", None]], "running": False})
-        self.assertEqual(growth["paused"], ["Weiter wachsen lassen", True, False])
+        self.assertEqual(growth["paused"], ["Weiter wachsen lassen", True, False, ""])
         self.assertEqual(growth["try"], {"loads": [["klein.gguf", "generation-2.gguf"]], "closed": True})
         self.assertEqual((growth["deleted"], growth["asks"], growth["label"]),
                          ([0, True], [False, True], "klein · gewachsen, Generation 2"))

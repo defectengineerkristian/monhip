@@ -44,13 +44,11 @@ THEMES = {
             # Namensfarben der Teilnehmer im Gruppenchat (Teamwork)
             "people": ["#e3896a", "#7ec699", "#8fb4f0", "#d7a0e8", "#e8c46a", "#6fd1d1"],
         },
-        # Antwortkarten, Eingabe und Kopfzeile (_style_look, chatlayout.py); Paare: Fläche und Rand bzw. Verlauf
+        # Eingabe, Kopfzeile und Knöpfe im Chat (_style_look, chatlayout.py); Paare: Fläche und Rand bzw. Verlauf
         "look": {
             "send": ("#d0704a", "#b3573a"), "send_focus": "#8a3f25", "glyph": "#fff8f3",
             "focus": "#d97757", "label": "#e3896a",
-            "composer": "#57544d", "composer_focus": "#d97757",
-            "hover": ("#363531", "#57544d"), "pressed": "#45433e",
-            "tint": ("#372a25", "#533a30"), "tint_hover": ("#44312a", "#6b4636"),
+            "composer": "#57544d", "hover": ("#363531", "#57544d"), "pressed": "#45433e",
             "selected": ("#45403a", "#ece9e1"), "dots": "#d97757",
             "tip": ("#3b3a36", "#ece9e1"),
         },
@@ -65,7 +63,7 @@ THEMES = {
         "chat": {
             "fg": "#2a2826", "muted": "#4d4944", "accent": "#8a3c0e",
             "bubble": "#ae5829", "bubble_fg": "#fff8f3",
-            "code_bg": "#dad7d0", "code_hdr": "#cecac2", "code_fg": "#2c2a27",
+            "code_bg": "#e8e5e0", "code_hdr": "#cecac2", "code_fg": "#2c2a27",
             "think_bg": "#d4d0c9", "think_fg": "#494540", "link": "#8a3c0e", "rule": "#b8b2a8",
             "error": "#9c1f27", "ok": "#235d38", "warn": "#704308",
             "kw": "#74327f", "str": "#25592b", "com": "#58534c", "num": "#80390b",
@@ -74,9 +72,7 @@ THEMES = {
         "look": {
             "send": ("#cb6b39", "#ae5829"), "send_focus": "#7a3410", "glyph": "#fff8f3",
             "focus": "#994411", "label": "#83390d",
-            "composer": "#a19b91", "composer_focus": "#994411",
-            "hover": ("#dcd9d2", "#b0aaa0"), "pressed": "#cfcbc3",
-            "tint": ("#e6ccb6", "#d5b093"), "tint_hover": ("#e1c2a7", "#c99f7c"),
+            "composer": "#a19b91", "hover": ("#dcd9d2", "#b0aaa0"), "pressed": "#cfcbc3",
             "selected": ("#bbb5ab", "#2a2826"), "dots": "#b5602f",
             "tip": ("#3b3a36", "#ece9e1"),
         },
@@ -91,7 +87,7 @@ THEMES = {
         "chat": {
             "fg": "#f5f7fb", "muted": "#a3aebe", "accent": "#71f3c9",
             "bubble": "#1b5a4d", "bubble_fg": "#effffa",
-            "code_bg": "#0b0e13", "code_hdr": "#212833", "code_fg": "#e1e7f0",
+            "code_bg": "#161b23", "code_hdr": "#212833", "code_fg": "#e1e7f0",
             "think_bg": "#131821", "think_fg": "#aeb8c7", "link": "#8ff5dc", "rule": "#2a313c",
             "error": "#ff949d", "ok": "#6aefd0", "warn": "#ffcb78",
             "kw": "#c8a8f5", "str": "#9be8a8", "com": "#7f8b9e", "num": "#ffb27d",
@@ -100,9 +96,7 @@ THEMES = {
         "look": {
             "send": ("#83ffdb", "#59ebc2"), "send_focus": "#2c9c80", "glyph": "#08261f",
             "focus": "#6aefd0", "label": "#71f3c9",
-            "composer": "#3a4553", "composer_focus": "#6aefd0",
-            "hover": ("#212833", "#3a4553"), "pressed": "#2a313c",
-            "tint": ("#12231f", "#255b51"), "tint_hover": ("#163631", "#2f7366"),
+            "composer": "#3a4553", "hover": ("#212833", "#3a4553"), "pressed": "#2a313c",
             "selected": ("#2b3542", "#f5f7fb"), "dots": "#6aefd0",
             "tip": ("#222a35", "#f5f7fb"),
         },
@@ -395,8 +389,6 @@ class ThemeManager:
 
     def register_field(self, frame: ttk.Frame, w: tk.Text):
         """Textfeld mit runden Ecken: frame („Input.TFrame“) zeichnet Fläche und Rand, w liegt randlos darin."""
-        w.bind("<FocusIn>", lambda e: frame.state(["focus"]), add="+")
-        w.bind("<FocusOut>", lambda e: frame.state(["!focus"]), add="+")
         frame.bind("<Button-1>", lambda e: w.focus_set())
         self._fields.append(frame)
         self.register_text(w, role="inner")
@@ -530,21 +522,16 @@ class ThemeManager:
                 ("Button.label", {"sticky": "nswe"})]})]})])
 
     def _style_look(self, look: dict):
-        """Stile für Kopfzeile, Eingabe und Antwortkarten."""
+        """Stile für Kopfzeile, Eingabe und die Knöpfe unter den Antworten."""
         s, p = self.style, self.pal
-        paper, side, ink, focus = p["surface"], p["sidebar"], p["fg"], look["focus"]
+        paper, ink, focus = p["surface"], p["fg"], look["focus"]
         hover, hover_line = look["hover"]
-        self._round("MS.Composer.field", 20, p["bg"], [("focus", paper, look["composer_focus"]),
-                                                       (None, paper, look["composer"])])
+        self._round("MS.Composer.field", 20, p["bg"], [(None, paper, look["composer"])])
         s.layout("Composer.TFrame", [("MS.Composer.field", {"sticky": "nswe"})])
         s.configure("Composer.TFrame", background=paper)
         s.layout("Send.TButton", [("Button.padding", {"sticky": "nswe", "children": [  # nur der Kreis, ohne Kasten
             ("Button.label", {"sticky": "nswe"})]})])
         s.configure("Send.TButton", background=paper, padding=3)
-        tint, tint_line = look["tint"]
-        self._round_button("New.Sidebar.TButton", "MS.New.border", 11, side, [
-            ("focus", tint, focus), ("active", *look["tint_hover"]), (None, tint, tint_line)], mid=32, wide=256)
-        s.configure("New.Sidebar.TButton", font=(FAMILY, 10, "bold"), foreground=look["label"], padding=(12, 9))
         for name, under, fill, border, radius, pad in [
                 ("Tool", paper, paper, paper, 12, (7, 6)),
                 ("Header", p["bg"], p["bg"], p["bg"], 9, (7, 6)),
@@ -617,8 +604,7 @@ class ThemeManager:
         s.configure("ComboboxPopdownFrame", background=p["surface"], bordercolor=p["border"],
                     relief="solid", borderwidth=1)
         # Großes Eingabefeld in „Medien“ (Rahmen um ein tk.Text, siehe register_field)
-        self._round("MS.Input.field", 12, p["bg"], [("focus", p["surface"], p["accent"]),
-                                                    (None, p["surface"], p["border"])])
+        self._round("MS.Input.field", 12, p["bg"], [(None, p["surface"], p["border"])])
         s.layout("Input.TFrame", [("MS.Input.field", {"sticky": "nswe"})])
 
         # Häkchen (eigene Grafik statt des Kreuzes von "clam")

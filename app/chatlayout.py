@@ -1,4 +1,4 @@
-"""Chatansicht: Antwortkarten, runder Senden-Knopf, Hinweise an den Knöpfen und die Breite von Kopfzeile und Eingabe.
+"""Chatansicht: Knöpfe unter den Antworten, runder Senden-Knopf, Hinweise und die Breite von Kopfzeile und Eingabe.
 Farben: themes.THEMES[…]["look"]."""
 import functools
 import math
@@ -11,9 +11,6 @@ from i18n import number, tr
 from icons import png
 from themes import FAMILY, mix, mix_hex, pixels, rgb
 from widgets import bind_wheel
-
-TEXT_TAGS = ("p", "li", "quote", "gap", "md_h1", "md_h2", "md_h3", "th", "td")  # auf der Karte
-RULE_TAGS = ("hr", "trule", "trule_soft")
 
 
 @functools.lru_cache(maxsize=12)
@@ -153,24 +150,14 @@ class Layout:
             a._send_label(a.busy and a.mode == "chat")
 
 
-class AnswerCards:
-    """Karten um die Antworten im Einzelchat: runder Rand und Knöpfe direkt im Textfeld des Verlaufs."""
+class SingleChat:
+    """Das Eigene am Einzelchat gegenüber dem Gruppenchat: Knöpfe unter den Antworten und die große Begrüßung."""
 
     def __init__(self, view):
         self.view, self.t = view, view.t
-        self.pal = None
         self.buttons = []
-        self.edges = {}
-        self.width = None
         s, T = view._s, self.t.tag_configure
-        inset = view.inset = s(20)
-        T("card_edge", font=view.f_hair, wrap="none")
-        T("card_actions", font=view.f_tiny, spacing1=s(8), spacing3=s(9), spacing2=s(4))
-        for tag in TEXT_TAGS:
-            margin = inset + (s(18) if tag == "quote" else 0)
-            T(tag, lmargin1=margin, lmargin2=margin, rmargin=inset)
-        for tag in RULE_TAGS:  # Linien enden wie der Text vor dem Kartenrand
-            T(tag, lmargin1=inset, rmargin=inset)
+        T("actions", font=view.f_tiny, spacing1=s(8), spacing3=s(9), spacing2=s(4))
         T("placeholder", font=(FAMILY, 20, "bold"))
         T("placeholder_sub", font=(FAMILY, 11))
 
@@ -180,46 +167,13 @@ class AnswerCards:
         self.buttons.clear()
 
     def apply(self, pal):
-        if pal is self.pal:
-            return
-        self.pal, self.width = pal, None
-        T, paper = self.t.tag_configure, pal["surface"]
-        T("card_actions", foreground=pal["muted"], background=pal["bg"])  # verdeckt hier und am Rand die Markierung
-        T("card_edge", background=pal["bg"])
-        for tag in TEXT_TAGS:
-            T(tag, background=paper, lmargincolor=paper, rmargincolor=paper)
-        for tag in RULE_TAGS:
-            T(tag, lmargincolor=paper, rmargincolor=paper)
+        self.t.tag_configure("actions", foreground=pal["muted"], background=pal["bg"])  # verdeckt hier die Markierung
         self.resize()
 
     def resize(self):
-        if not self.pal:
-            return
+        """Die Begrüßung im leeren Chat steht mittig."""
         t, s = self.t, self.view._s
-        t.tag_configure("placeholder", spacing1=max(s(18), (t.winfo_height() - s(110)) // 2))  # leerer Chat: mittig
-        width = self.view._area_width() + 4
-        if self.width == width:
-            return
-        self.width = width
-        r = s(17)
-        # Alle Antworten verwenden dieselben zwei schmalen Bildstreifen.
-        rows, bg, paper = [], rgb(self.pal["bg"]), rgb(self.pal["surface"])
-        for y in range(r):
-            half = [bytes(mix(bg, paper, min(1, max(0, r + .5 - math.hypot(r - x - .5, r - y - .5)))))
-                    for x in range(r)]
-            rows.append(b"".join(half) + bytes(paper) * (width - 2 * r) + b"".join(reversed(half)))
-        for kind, strip in (("start", rows), ("end", rows[::-1])):
-            if kind not in self.edges:
-                self.edges[kind] = tk.PhotoImage(master=t)
-            self.edges[kind].configure(data=png(width, r, strip), format="png")
-
-    def edge(self, kind):
-        """Oberer („start“) bzw. unterer Rand („end“) einer Karte an der Schreibstelle."""
-        t, at = self.t, self.view._at
-        begin = t.index(at)
-        t.image_create(at, image=self.edges[kind])
-        t.insert(at, "\n", "card_edge")
-        t.tag_add("card_edge", begin, at)
+        t.tag_configure("placeholder", spacing1=max(s(18), (t.winfo_height() - s(110)) // 2))
 
     def actions(self, raw, tps, undo, speak):
         t, at = self.t, self.view._at
@@ -237,7 +191,9 @@ class AnswerCards:
                 return "break"
 
             b.bind("<Return>", invoke)
-            t.window_create(at, window=b, padx=self.view._s(3))
+            if t.compare(at, "!=", begin):  # Abstand zum vorigen Knopf; der erste steht bündig mit dem Text
+                t.insert(at, "  ", "actions")
+            t.window_create(at, window=b)
             return b
 
         def copy():
@@ -256,6 +212,6 @@ class AnswerCards:
         if undo:
             button(tr("Rückgängig"), "undo", undo)
         if tps:
-            t.insert(at, tr('      {0} Tokens/s', number(tps)), "card_actions")
-        t.insert(at, "\n", "card_actions")
-        t.tag_add("card_actions", begin, at)
+            t.insert(at, tr('      {0} Tokens/s', number(tps)), "actions")
+        t.insert(at, "\n", "actions")
+        t.tag_add("actions", begin, at)

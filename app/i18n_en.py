@@ -4,8 +4,6 @@ ENGLISH = {
     'EXPERIMENTELLER MODUS': 'EXPERIMENTAL MODE',
     'Experimenteller Modus': 'Experimental mode',
     'Modell wachsen lassen': 'Let a model grow',
-    'Ein Modell durch Mutation und Auslese verändern, ähnlich wie ein Bakterium.':
-        'Change a model through mutation and selection, much like a bacterium.',
     'Wächst · Generation {0} · {1} richtig': 'Growing · generation {0} · {1} correct',
     'In jeder Generation entstehen kleine zufällige Veränderungen im Modell. Behalten wird nur, was die Aufgaben besser löst und dem übrigen Wissen nicht schadet. Die Modelldatei selbst bleibt unberührt. Am besten gelingt das mit kleinen Modellen, die ganz auf die Grafikkarte passen; große MoE-Modelle wie Qwen4 lernen so kaum etwas dazu.':
         'Each generation brings small random changes to the model. Only what solves the tasks better without harming the rest of its knowledge is kept. The model file itself stays untouched. This works best with small models that fit entirely on the graphics card; large MoE models such as Qwen4 hardly learn anything this way.',
@@ -574,7 +572,6 @@ ENGLISH = {
     'Neuer Experten-Chat': 'New expert chat',
     'CHATS': 'CHATS',
     'EXPERTEN-MODUS': 'EXPERT MODE',
-    'Einen Ordner mit Dokumenten auswerten lassen und Fragen dazu stellen.': 'Have a folder of documents analyzed and ask questions about it.',
     ' · wertet aus …': ' · analyzing …',
     'Neuer Name:': 'New name:',
     'Neueste Version von github.com/ggml-org/llama.cpp, passend zur Grafikkarte': 'Latest version from github.com/ggml-org/llama.cpp, matching your graphics card',

@@ -598,6 +598,8 @@ def rechnen(ausdruck: str) -> str:
     except SyntaxError as e:
         hint = " (Dezimalpunkt statt Komma?)" if re.search(r"\d,\d", text) else ""
         raise ToolError(f"Kann den Ausdruck nicht lesen{hint}: {e.msg}, Zeile {e.lineno}.") from None
+    if not tree.body:  # nur Kommentare oder Trennzeichen
+        raise ToolError("ausdruck ist leer.")
     if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
         raise ToolError("Der Ausdruck ist zu lang – in mehrere Schritte aufteilen.")
     ev, lines, result = _Eval(), [], None

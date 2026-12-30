@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
@@ -24,6 +25,14 @@ class ToolFormats(unittest.TestCase):
             parsed = quellen.parse_web_search(web.search("Kündigungsfrist"))
         self.assertEqual([(r["title"], r["url"]) for r in parsed], [(r["title"], r["url"]) for r in found])
         self.assertEqual(parsed[0]["snippet"], "Drei Monate …")
+
+    def test_addresses_of_results_stay_exact(self):
+        addresses = ["https://de.wikipedia.org/wiki/K%C3%B6ln", "https://example.org/C%23%20Kurs.pdf",
+                     "https://example.org/?rabatt=100%25&ziel=a%26b"]
+        page = "".join(f'<a class="result__a" href="//duckduckgo.com/l/?uddg={quote(a, safe="")}&amp;rut=1">Titel</a>'
+                       for a in addresses)
+        with mock.patch.object(web, "_get", return_value=(page, "text/html", "")):
+            self.assertEqual([r["url"] for r in web.search_duckduckgo("Köln")], addresses)
 
     def test_web_page_in_parts(self):
         text = "Erster Absatz.\n" + "Mehr Text. " * 2000

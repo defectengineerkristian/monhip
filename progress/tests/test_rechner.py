@@ -121,6 +121,7 @@ class Rechner(unittest.TestCase):
                            ("einheit(1, 'km', 'kg')", "nicht in kg"), ("einheit(1, 'parsec', 'km')", "kenne ich nicht"),
                            ("tage('31.2.2026')", "gibt es nicht"), ("tage('morgen früh')", "verstehe ich nicht"),
                            ("fak(2.5)", "ganze Zahl"), ("asin(2)", "außerhalb"), ("'a' + 1", "Zahl erwartet"), ("", "leer"),
+                           ("# nur ein Kommentar", "leer"), (" ; ", "leer"),
                            ("a = 1; b = a +", "nicht lesen"), ("_x = 1", "nicht erlaubt"), ("x += 1", "nur Ausdrücke"),
                            ("max(key=1)", "ohne name="), ("wurzel()", "Anzahl Argumente"), ("1" * 5000, "Höchstens"),
                            ("+".join(["1"] * 600), "zu lang"), ("1e999", "unendlich"), ("2 ** 100000 * 2 ** 100000 * 2 ** 100000",

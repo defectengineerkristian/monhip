@@ -261,7 +261,7 @@ class _DDGParser(HTMLParser):
 
 def _unwrap(href: str) -> str:
     if "uddg=" in href:
-        return urllib.parse.unquote(urllib.parse.parse_qs(urllib.parse.urlparse(href).query)["uddg"][0])
+        return urllib.parse.parse_qs(urllib.parse.urlparse(href).query)["uddg"][0]  # parse_qs entschlüsselt schon
     return "https:" + href if href.startswith("//") else href
 
 

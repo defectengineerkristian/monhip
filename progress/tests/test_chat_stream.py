@@ -20,10 +20,22 @@ SAMPLES = [
     "| A | B |\n|---|---|\n| 1 | **zwei** |\n| 3 | vier |\n\nDanach Text.",
     "Text\n\n---\n\nNach der Linie.\n\n***\n",
     "Emoji 😀😀 am **Anfang 😀** und *Ende 🎉*",
+    "**A** links, **B** rechts, ***C*** und ***D***, __E__ und __F__, ~~G~~ und ~~H~~",
     # lang genug für viele Stilwechsel; sehr lange Absätze prüft test_long_paragraph_needs_few_inserts (der
     # Vergleich mit dem vollständigen Neusetzen wächst quadratisch mit der Länge)
     "Ein langer Absatz " + "mit **Wechseln** zwischen *Stilen* und `Code` " * 3,
 ]
+
+
+class Inline(unittest.TestCase):
+    def test_single_letters_do_not_merge(self):
+        from markdown_lite import inline
+        for mark, styles in (("**", "b"), ("__", "b"), ("***", "bi"), ("~~", "s")):
+            with self.subTest(mark=mark):
+                styles = frozenset(styles)
+                self.assertEqual(inline(f"{mark}a{mark} und {mark}b{mark}"),
+                                 [("a", styles, None), (" und ", frozenset(), None), ("b", styles, None)])
+                self.assertEqual(inline(f"{mark}a b{mark}"), [("a b", styles, None)])
 
 
 def dump(view):

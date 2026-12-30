@@ -18,6 +18,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 ## Seit v0.1.4
 - 30.12.2026: Der Experimentelle Modus („Modell wachsen lassen“) ist wieder entfernt. Dort gewachsene Modelle bleiben
   als Dateien liegen, lassen sich aber nicht mehr laden.
+- 30.12.2026: Kleine Fehler behoben: Fette Einzelbuchstaben in einer Zeile verschmelzen nicht mehr, der Rechner
+  verkraftet reine Kommentare, und Adressen von Suchtreffern bleiben auch mit Sonderzeichen immer richtig.
 
 ## v0.1.4
 - 29.12.2026: Eine Sprechblase haben nur noch die eigenen Nachrichten, Antworten stehen als schlichter Text im Chat.

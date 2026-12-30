@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.4
+## v0.1.5
 - 30.12.2026: Der Experimentelle Modus („Modell wachsen lassen“) ist wieder entfernt. Dort gewachsene Modelle bleiben
   als Dateien liegen, lassen sich aber nicht mehr laden.
 - 30.12.2026: Kleine Fehler behoben: Fette Einzelbuchstaben in einer Zeile verschmelzen nicht mehr, der Rechner

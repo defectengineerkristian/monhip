@@ -46,17 +46,3 @@ sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 me
     poppler-utils libnotify-bin xclip wl-clipboard tkdnd pipewire-bin alsa-utils python3-venv
 # macOS (optional: videos, audiobooks, speech recognition, scanned PDFs)
 brew install ffmpeg whisper-cpp poppler
-```
-
-## Good to know
-
-- Settings, chats and models are stored next to the app, with the Linux package in `~/.local/share/monhip`.
-  `MONHIP_DATA` sets another folder.
-- Images with color noise or wrong colors (some AMD cards): **Settings → Media → Compute mode for images →
-  Compatible (slower)**.
-- Linux: the browser panel needs `sudo apt install python3-webview gir1.2-webkit2-4.1`, speech recognition needs
-  `whisper-cli`.
-- Direct connections are off until you switch them on. The free PeerJS service and Cloudflare help the computers find
-  each other and see their IP addresses; some routers block such connections, then use a VPN.
-- Controlling other applications works on Windows only; 3D models are not available on macOS.
-- Changes: [development notes (German)](progress/FORTSCHRITT.md)

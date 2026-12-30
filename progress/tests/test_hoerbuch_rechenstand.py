@@ -330,18 +330,11 @@ class ChatState(unittest.TestCase):
             low = rechenstand.start_id(app.server, "low")
             rechenstand.save(app.server, low, 9000)  # … je Denkstufe
             self.assertEqual({p.stem for p in self.dir.glob("*.bin")}, {newer, low, "chat-1"})
-            # Ein gewachsenes Modell hat eigene Stände: Die des Originals passen nicht, bleiben aber erhalten
-            rechenstand.save(app.server, "chat-3", 9000)
-            for generation in (2, 5):
-                app.server.last = {**app.server.last, "lora": Path(f"generation-{generation}.gguf")}
-                grown = rechenstand.start_id(app.server)
-                rechenstand.save(app.server, grown, 9000)
-                self.assertEqual(rechenstand.restore(app.server, "chat-3"), 0)
-            self.assertEqual({p.stem for p in self.dir.glob("*.bin")}, {newer, low, grown, "chat-1", "chat-3"})
-            rechenstand.save(app.server, "chat-4", 9000)
-            app.server.last = {**app.server.last, "lora": None}
-            self.assertEqual((rechenstand.restore(app.server, "chat-3"), rechenstand.restore(app.server, "chat-4")),
-                             (9000, 0))
+            self.assertEqual(rechenstand.restore(app.server, low), 9000)
+            meta = rechenstand.files(low)[1]
+            meta.write_text(json.dumps({**json.loads(meta.read_text(encoding="utf-8")), "grown": "generation-2.gguf"}),
+                            encoding="utf-8")
+            self.assertEqual(rechenstand.restore(app.server, low), 0)  # von einem gewachsenen Modell (v0.1.3, v0.1.4)
 
     def test_start_depends_on_the_models_own_levels(self):
         levels = ("off", "low", "high")

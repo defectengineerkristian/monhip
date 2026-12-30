@@ -602,7 +602,7 @@ class EinstellungenMixin:
         self.save_config()
         title = tr_in(language, 'Oberflächensprache')
         running = (self.busy or self.room.ai_busy or self.expert_job or self._downloads or self.room.client
-                   or self.room.server or self.images.busy or self.culture)
+                   or self.room.server or self.images.busy)
         if running:
             if not dialogs.askyesno(title, tr_in(
                     language, 'Monhip startet neu, um die Oberflächensprache zu wechseln. Laufende Antworten, Downloads '
@@ -717,8 +717,6 @@ class EinstellungenMixin:
             self.sources.refresh_theme()
         if hasattr(self, "images"):
             self.images.refresh_theme()
-        if self.growth_win and self.growth_win.alive():
-            self.growth_win.refresh_theme()
         if getattr(self, "_settings_placed", False):
             self._fit_settings()
         for tree in self._chat_trees():

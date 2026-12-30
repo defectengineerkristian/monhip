@@ -2082,10 +2082,7 @@ class RoomMode:
             local = self.server.project.root if host and self.server and self.server.project else None
             team_info = {"name": project["name"], "local": local,
                          "host": next((m["name"] for m in self.members.values() if m.get("host")), tr('dem Gastgeber'))}
-        mode = self._mode()
-        if mode == "all" and app.server.grown:  # ein gewachsenes Modell ist unberechenbar
-            mode = "limited"
-        confirm_actions, always_ask, ask_every = ROOM_MODES[mode]
+        confirm_actions, always_ask, ask_every = ROOM_MODES[self._mode()]
         image_key = app.images.model_key()
         image_model = sdcpp.MODELS[image_key]["name"] if sdcpp.ready(image_key) else ""
         video_key = app.images.video_key()

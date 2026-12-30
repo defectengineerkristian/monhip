@@ -644,7 +644,7 @@ def keep_awake(on: bool):
         if MAC and which("caffeinate"):
             args = [which("caffeinate"), "-i", "-w", str(os.getpid())]
         elif which("systemd-inhibit"):
-            args = [which("systemd-inhibit"), "--what=sleep", "--who=Monhip", "--why=Monhip arbeitet", "--mode=block",
+            args = [which("systemd-inhibit"), "--what=sleep", "--who=Monhip", "--why=Rechenstation", "--mode=block",
                     "sleep", "infinity"]
         if args:
             try:

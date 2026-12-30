@@ -15,6 +15,10 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.1.4
+- 30.12.2026: Der Experimentelle Modus („Modell wachsen lassen“) ist wieder entfernt. Dort gewachsene Modelle bleiben
+  als Dateien liegen, lassen sich aber nicht mehr laden.
+
 ## v0.1.4
 - 29.12.2026: Eine Sprechblase haben nur noch die eigenen Nachrichten, Antworten stehen als schlichter Text im Chat.
 - 29.12.2026: Ruhigere Oberfläche: kein farbiger Rand um angeklickte Eingabefelder, „Neuer Chat“ grau wie die übrigen

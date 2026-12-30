@@ -46,11 +46,10 @@ import teamwork_projekt as projekt
 import tor
 import web
 from antwort import AntwortMixin
-from backend import LlamaServer
+from backend import LlamaServer, model_name
 from chatview import ChatView
 from context import TIME_FMT
 from einstellungen import EinstellungenMixin
-from experimentmodus import ExperimentModusMixin
 from expertenmodus import ExpertenModusMixin
 from fehler import ToolError
 from konfig import load_config, same_path
@@ -87,7 +86,7 @@ def _ico_png(path: Path) -> str:
     return base64.b64encode(data[best[1]:best[1] + best[0]]).decode("ascii")
 
 
-class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, ExperimentModusMixin, AntwortMixin):
+class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, AntwortMixin):
     """Hauptfenster. Größere Teile stehen in den Mixins (self ist dort die App)."""
 
     version = VERSION  # für einstellungen.py; VERSION oben liest der Release-Workflow
@@ -145,8 +144,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
         self._expert_job_chat: str | None = None      # … dieses Chats
         self._expert_text = ""                        # ihr Fortschritt
         self._expert_paused = False                   # „Pausieren“ ist angekommen
-        self.culture = None                           # wachsendes Modell (Experimenteller Modus, wachstum.Culture)
-        self.growth_win = None
         self._ctx: tuple[int | None, bool] = (None, False)  # belegte Tokens, genau gemessen?
         self._meter_gen = 0              # ältere Schätzungen überschreiben keine neueren Messungen
         self._meter_cache: dict = {}
@@ -261,14 +258,13 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
         self.room_side.grid(row=0, column=0, sticky="nsew")
         self.image_side.grid(row=0, column=0, sticky="nsew")
 
-        # die beiden Abschnitte unten werden vor der Chatliste eingepackt, damit sie den Platz dazwischen füllt
+        # der Experten-Abschnitt unten wird vor der Chatliste eingepackt, damit sie den Platz dazwischen füllt
         top = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
         top.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(top, text=tr('CHATS'), style="Sidebar.TLabel").pack(anchor="w", pady=(0, 2))
         self.new_chat_btn = ttk.Button(top, text=tr('Neuer Chat'), style="Sidebar.TButton", command=self.new_chat,
                                        **icons.opts("add", lower=1))
         self.new_chat_btn.pack(fill=tk.X)
-        self._build_experiment_section(self.chat_side)
         self._build_expert_section(self.chat_side)
 
         lf = ttk.Frame(self.chat_side, style="Sidebar.TFrame", padding=(8, 0, 2, 0))
@@ -766,12 +762,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
                                       'Stellen und nennt Datei und Seite.\n\nDie Auswertung steht unten im Fenster; '
                                       'Fragen gehen schon, während sie läuft.'))
         elif self.server.model:
-            loaded = tr('Geladen: {0}', self.model_label(self.server.model))
-            if self.server.grown:
-                loaded += "\n\n" + tr('Dieser Chat läuft ohne System-Prompt, Werkzeuge und Denken und mit Temperatur '
-                                      '0 – so, wie das Modell gewachsen ist. Jede Frage steht für sich: Was vorher im '
-                                      'Chat steht, sieht es nicht.')
-            self.view.placeholder(tr('Womit kann ich helfen?'), loaded)
+            self.view.placeholder(tr('Womit kann ich helfen?'), tr('Geladen: {0}', model_name(self.server.model)))
         else:
             self.view.placeholder(tr('Kein Modell geladen'), tr('Oben rechts ein Modell auswählen und „Modell laden“ klicken.'))
 
@@ -1213,7 +1204,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
 
     def _show_think(self):
         """Denkregler: die Stufen des geladenen Modells. Ohne Modell, oder wenn es nicht denkt, ist er nicht da."""
-        levels = self.server.thinking.levels if self.server.model and not self.server.grown else ()
+        levels = self.server.thinking.levels if self.server.model else ()
         self.think_bar.set_levels([(level, denkstufen.label(level)) for level in levels],
                                   self._think_level() if levels else None, animate=not self.theme.reduce_motion)
         self._fit_think()
@@ -1493,8 +1484,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
         self.tor_proc.stop()
         if self.expert_job:  # fertige Dateien sind gespeichert, nächstes Mal geht es weiter
             self.expert_job.stop_event.set()
-        if self.culture:  # jede fertige Generation ist gespeichert
-            self.stop_growth()
         for cancel in self._downloads.values():
             cancel.set()
         self.recorder.cancel()
@@ -1507,8 +1496,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, Ex
         self.browser.shutdown()
         self.images.shutdown()
         self.server.stop()
-        if self.culture and self.culture.ident:  # räumt noch seine Hilfsdateien weg
-            self.culture.join(5)
         chats.flush()
         self.root.destroy()
 

@@ -135,14 +135,6 @@ def _auth(headers: dict | None = None) -> dict:
     return {"Authorization": f"Bearer {API_KEY}", **(headers or {})}
 
 
-def _relative(path: Path, start: Path) -> str:
-    """Pfad ohne den gemeinsamen Teil: --lora trennt Dateien mit Kommas, dort könnte eines stehen."""
-    try:
-        return os.path.relpath(path, start)
-    except ValueError:  # anderes Laufwerk
-        return str(path)
-
-
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -177,14 +169,14 @@ class ManagedServer:
     def is_running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def _spawn(self, args: list[str], exe, env: dict | None = None, adjust=None, cwd=None) -> subprocess.Popen:
-        """Startet exe; env = zusätzliche Variablen, adjust(umgebung) passt sie zuletzt an, cwd = Arbeitsordner."""
+    def _spawn(self, args: list[str], exe, env: dict | None = None, adjust=None) -> subprocess.Popen:
+        """Startet exe; env = zusätzliche Variablen, adjust(umgebung) passt sie zuletzt an."""
         environ = {**plattform.program_env(exe), **(env or {})}
         if adjust:
             environ = adjust(environ)
         self.log_cb("> " + plattform.command_line(args) + "\n")
-        return plattform.popen(args, bound=True, env=environ, cwd=str(cwd or Path(exe).parent),
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        return plattform.popen(args, bound=True, env=environ, cwd=str(Path(exe).parent), stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 
     def _watch(self, proc: subprocess.Popen, unbound_hint: str):
         if not proc.monhip_bound:
@@ -242,12 +234,6 @@ class LlamaServer(ManagedServer):
             return relay.running
         return super().is_running()
 
-    @property
-    def grown(self) -> int:
-        """Generation des gewachsenen Modells (Experimenteller Modus), 0 beim Original."""
-        lora = self.model and (self.last or {}).get("lora")
-        return int(Path(lora).stem.rpartition("-")[2]) if lora else 0
-
     def uses_gpu(self) -> bool:
         """Belegt das Sprachmodell hier Grafikspeicher? Nicht bei einer Rechenstation."""
         return self.remote is None and super().is_running()
@@ -276,11 +262,11 @@ class LlamaServer(ManagedServer):
 
     def start(self, server: dict, model: Path, ctx: int, ngl: str, extra: str,
               cancel: threading.Event, timeout: float = 900, mmproj: Path | None = None,
-              image_tokens: int | None = None, lora: Path | None = None):
+              image_tokens: int | None = None):
         """Startet den Server und blockiert, bis das Modell geladen ist; cancel bricht ab. Startet es mit den Optionen
-        fürs Tempo (startoptionen) nicht, folgt ein Versuch mit weniger davon. lora: Gewachsenes (wachstum.py)"""
+        fürs Tempo (startoptionen) nicht, folgt ein Versuch mit weniger davon."""
         while True:
-            proc, port, fast = self._launch(server, model, ctx, ngl, extra, cancel, mmproj, image_tokens, lora)
+            proc, port, fast = self._launch(server, model, ctx, ngl, extra, cancel, mmproj, image_tokens)
             try:
                 self._wait_ready(proc, port, model, ctx, cancel, time.time() + timeout)
                 return
@@ -296,8 +282,7 @@ class LlamaServer(ManagedServer):
                 self.log_cb(tr('Mit {0} startet dieses Modell nicht – neuer Versuch.\n', " ".join(fast)))
 
     def _launch(self, server: dict, model: Path, ctx: int, ngl: str, extra: str, cancel: threading.Event,
-                mmproj: Path | None, image_tokens: int | None,
-                lora: Path | None) -> tuple[subprocess.Popen, int, list[str]]:
+                mmproj: Path | None, image_tokens: int | None) -> tuple[subprocess.Popen, int, list[str]]:
         """Alten Server beenden, neuen starten → (Prozess, Port, Optionen fürs Tempo)."""
         global API_KEY
         with self._start_lock:
@@ -317,8 +302,6 @@ class LlamaServer(ManagedServer):
                 args += ["--mmproj", str(mmproj)]
                 if image_tokens and "--image-max-tokens" not in extra:
                     args += ["--image-max-tokens", str(image_tokens)]
-            if lora:
-                args += ["--lora", _relative(lora, Path(server["exe"]).parent)]
             if self.slot_dir and "--slot-save-path" not in extra:
                 Path(self.slot_dir).mkdir(parents=True, exist_ok=True)
                 args += ["--slot-save-path", str(self.slot_dir)]
@@ -326,7 +309,7 @@ class LlamaServer(ManagedServer):
             if "--api-key" in args[:-1]:  # eigener Schlüssel in den Extra-Argumenten (auch „a,b“)
                 API_KEY = args[args.index("--api-key") + 1].split(",")[0]
             self.last = {"server": server, "model": model, "ctx": ctx, "ngl": ngl, "extra": extra, "mmproj": mmproj,
-                         "image_tokens": image_tokens, "fast": fast, "lora": lora}
+                         "image_tokens": image_tokens, "fast": fast}
             proc = self._spawn(args, server["exe"], {"LLAMA_API_KEY": API_KEY})
             with self._lock:
                 self.proc, self.port = proc, port
@@ -369,7 +352,7 @@ class LlamaServer(ManagedServer):
         if not p:
             raise RuntimeError("Es wurde noch kein Modell geladen.")
         self.start(p["server"], p["model"], p["ctx"], p["ngl"], p["extra"], cancel, mmproj=p["mmproj"],
-                   image_tokens=p["image_tokens"], lora=p.get("lora"))
+                   image_tokens=p["image_tokens"])
 
     def _props(self, ctx: int, url: str | None = None) -> tuple[bool, int]:
         """(versteht Bilder, Kontext je Anfrage) laut /props – der Kontext kann vom angeforderten abweichen."""
@@ -403,12 +386,9 @@ class LlamaServer(ManagedServer):
 # ---------------------------------------------------------------- Chat-API
 
 def _api_messages(messages: list) -> list:
-    """Nachrichten für den Server: Schlüssel mit "_" bleiben hier, "_image_files" werden Bilder, leere Anweisungen
-    entfallen."""
+    """Nachrichten für den Server: Schlüssel mit "_" bleiben hier, "_image_files" werden Bilder."""
     out = []
     for m in messages:
-        if m.get("role") == "system" and not m.get("content"):
-            continue
         msg = {k: v for k, v in m.items() if not k.startswith("_")}
         files = [Path(f) for f in m.get("_image_files") or [] if Path(f).is_file()]
         if m.get("tool_calls"):

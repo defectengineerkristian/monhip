@@ -24,21 +24,15 @@ from werkzeugtexte import describe_call, format_args, off_hint, result_ok
 from widgets import precise_timer
 
 THINK_SETTLE_MS = 700  # so lange steht der Denkregler still, bevor das Modell neu einliest
-GROWN_TOKENS = 1000    # länger antwortet ein gewachsenes Modell nicht: Ein zerfallenes hört nie von selbst auf
 
 
 class AntwortMixin:
     """Teil von monhip.App – self ist die App."""
 
-    def _plain_chat(self) -> bool:
-        """Ein gewachsenes Modell antwortet so, wie es gewachsen ist: ohne Startprompt, Werkzeuge und Uhrzeit, auf jede
-        Frage für sich. Davor ginge das Gelernte unter. Ausnahme: Ein Experten-Chat braucht seine Dokumente."""
-        return bool(self.server.grown) and not (self.chat_data or {}).get("experte")
-
     def _api_message(self, m: dict) -> dict:
         """Nachricht für den Server: Nutzernachrichten mit ihrer festen Uhrzeit, gespeicherte Bilder als `_image_files`
         (ohne Bildverständnis nur ein Hinweis)."""
-        m = m if self._plain_chat() else with_time(m)
+        m = with_time(m)
         rels = m.get("_images")
         if not rels:
             return m
@@ -170,10 +164,6 @@ class AntwortMixin:
             dialogs.showerror("Monhip", tr('Temperatur, Max. Tokens oder Presence Penalty ungültig (Einstellungen → '
                                            'Modelle).'))
             return None
-        if self._plain_chat():  # auch beim Wachsen zählt nur die wahrscheinlichste Antwort
-            most = params["max_tokens"]
-            params.update(temperature=0.0, presence_penalty=0.0,
-                          max_tokens=min(most, GROWN_TOKENS) if most > 0 else GROWN_TOKENS)
 
         if (self.agent_var.get() or self.cmd_var.get()):
             try:
@@ -194,7 +184,7 @@ class AntwortMixin:
     # ---------------------------------------------------------------- Denkregler
 
     def _think_level(self) -> str:
-        return "off" if self.server.grown else denkstufen.chosen(self.cfg, self.server.thinking)
+        return denkstufen.chosen(self.cfg, self.server.thinking)
 
     def set_think_level(self, level: str):
         """Regler bewegt: gilt ab der nächsten Antwort."""
@@ -221,8 +211,6 @@ class AntwortMixin:
 
     def _make_agent(self) -> Agent | None:
         """Werkzeuge nach den aktuellen Einstellungen."""
-        if self._plain_chat():
-            return None
         files, commands, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
         mem, rem = self.memory_var.get(), self.reminder_var.get()
         shots = self.screen_var.get() and self.server.vision
@@ -236,8 +224,7 @@ class AntwortMixin:
         if not (files or commands or web_access or mem or rem or shots or control or library or net or dev or sysinfo):
             return None
         return Agent(self._confirm_from_worker, files=files, commands=commands, workspace=self.ws_var.get(),
-                     # ein gewachsenes Modell ist unberechenbar: dann immer nachfragen
-                     folders=self.extra_folders, confirm_actions=self.confirm_var.get() or bool(self.server.grown),
+                     folders=self.extra_folders, confirm_actions=self.confirm_var.get(),
                      web_access=web_access, memory=mem, reminders=rem,
                      vision=self.server.vision, screenshot=self._screenshot_from_worker if shots else None,
                      expert=library, expert_start=self._expert_from_worker, git=self.git_var.get(),
@@ -251,8 +238,6 @@ class AntwortMixin:
         return {f["name"]: f["path"] for m in list(self.history) for f in m.get("_files") or [] if f.get("path")}
 
     def _system_prompt(self, agent: Agent | None) -> str:
-        if self._plain_chat():
-            return ""
         system = self.sys_text.get("1.0", tk.END).strip() + "\n\n" + TIME_NOTE
         system = (system + "\n\n" + agent.system_prompt()).strip() if agent else system.strip()
         hint = off_hint(self.screen_var.get(), self.control_var.get(), self.server.vision)
@@ -270,10 +255,8 @@ class AntwortMixin:
     def _window(self, params: dict, agent: Agent | None, stop: threading.Event, report) -> tuple[context.Window, int]:
         """(Was vom Verlauf ans Modell geht, Platz für ältere Werkzeug-Ergebnisse in Zeichen)."""
         system, tools, n_ctx = self._system_prompt(agent), agent.tools if agent else None, self._ctx_value()
-        budget, history = tool_budget(n_ctx, tools, system), self.history
-        if self._plain_chat():  # sonst richtet es sich nur noch nach seinen vorigen Antworten
-            history = history[max((i for i, m in enumerate(history) if m.get("role") == "user"), default=0):]
-        return context.Window(self.server.base_url, system, history, [self._api_message(m) for m in history],
+        budget = tool_budget(n_ctx, tools, system)
+        return context.Window(self.server.base_url, system, self.history, [self._api_message(m) for m in self.history],
                               tools, n_ctx, params.get("max_tokens") or 0, self._image_tokens(), stop, report,
                               self.compress_var.get(), budget), budget
 
@@ -298,7 +281,7 @@ class AntwortMixin:
         bricht es ab."""
         self._ahead_stop.set()
         if (self.mode != "chat" or self.busy or self.room.ai_busy or self.expert_job or not self.server.is_running()
-                or not self.server.model or self._plain_chat()):
+                or not self.server.model):
             return
         self._ahead = self._ahead_state()
         try:
@@ -504,8 +487,7 @@ class AntwortMixin:
             view.think_static(summary, self._summary_title(count), icon="≡")
         elif kind == "info":
             self._close_think()
-            view.note(tr('Hier abgeschnitten – gewachsene Modelle finden manchmal kein Ende.') if self._plain_chat()
-                      else data)
+            view.note(data)
         elif kind == "error":
             self._close_think()
             view.note(tr('Fehler: {0}', data), "error")

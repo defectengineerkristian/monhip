@@ -177,7 +177,7 @@ class Restart(unittest.TestCase):
             srv.restart(threading.Event())
         args, kw = start.call_args
         self.assertEqual(args[:5], ({"exe": "llama-server"}, Path("m.gguf"), 32768, "auto", ""))
-        self.assertEqual(kw, {"mmproj": Path("mmproj.gguf"), "image_tokens": 1024, "lora": None})
+        self.assertEqual(kw, {"mmproj": Path("mmproj.gguf"), "image_tokens": 1024})
 
 
 class FakeLlm:

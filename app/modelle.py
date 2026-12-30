@@ -333,14 +333,8 @@ class ModelleMixin:
         for b in (self.load_btn, self.load_btn2):
             b.configure(state=state)
 
-    def model_label(self, model) -> str:
-        """Name des geladenen Modells, bei einem gewachsenen mit seiner Generation."""
-        name, generation = model_name(model), self.server.grown
-        return tr('{0} · gewachsen, Generation {1}', name, generation) if generation else name
-
-    def load_model(self, model: Path | None = None, lora: Path | None = None):
-        """Lädt das ausgewählte Modell oder model mit dem Gewachsenen aus lora (Experimenteller Modus)."""
-        model = model or self.sel_model
+    def load_model(self):
+        model = self.sel_model
         if isinstance(model, station_net.RemoteModel):
             self._load_remote(model)
             return
@@ -377,8 +371,7 @@ class ModelleMixin:
             dialogs.showinfo("Monhip", tr('Gerade entsteht ein Bild oder Video. Bitte warten, bis es fertig ist, oder es im '
                                           'Bereich „Medien“ stoppen – dann das Sprachmodell laden.'))
             return
-        if not self.growth_in_the_way(lambda: self.load_model(model, lora)):
-            self._begin_load(model, server, ctx, mmproj, image_tokens, lora=lora)
+        self._begin_load(model, server, ctx, mmproj, image_tokens)
 
     def _warm_up(self):
         """Einmaliges, das sonst bei der ersten Antwort das Fenster kurz anhielte."""
@@ -387,11 +380,10 @@ class ModelleMixin:
             self.root.after(200, lambda: self.root.tk.call("font", "measure", self.view.t.cget("font"), "😀"))
 
     def _begin_load(self, model: Path, server: dict, ctx: int, mmproj: Path | None, image_tokens: int | None,
-                    waiter=None, lora: Path | None = None):
+                    waiter=None):
         """Eigenes Modell laden (alles geprüft); waiter(fehlertext | None) meldet einer Rechenstation das Ende."""
-        if not lora:
-            self.cfg["last_model"] = str(model)
-            self.save_config()
+        self.cfg["last_model"] = str(model)
+        self.save_config()
         self.load_cancel.set()  # ein noch laufendes Laden
         cancel = self.load_cancel = self._loading = threading.Event()
         ngl, extra = self.ngl_var.get().strip(), self.extra_var.get()
@@ -404,8 +396,7 @@ class ModelleMixin:
         def work():
             self._kv_save(pending)
             self.images.stop_server()  # erst Grafikspeicher frei machen, dann verteilt ihn llama-server
-            self.server.start(server, model, ctx, ngl, extra, cancel, mmproj=mmproj, image_tokens=image_tokens,
-                              lora=lora)
+            self.server.start(server, model, ctx, ngl, extra, cancel, mmproj=mmproj, image_tokens=image_tokens)
 
         started = time.monotonic()
         self.background(work, lambda _, err: self._loaded(model, cancel, err, started, waiter))
@@ -449,8 +440,6 @@ class ModelleMixin:
             problem = tr('Hier wird gerade ein Modell geladen – bitte gleich noch einmal versuchen.')
         elif self.images.busy:
             problem = tr('Hier entsteht gerade ein Bild – bitte warten, bis es fertig ist.')
-        elif self.culture:
-            problem = tr('Hier wächst gerade ein Modell im Experimentellen Modus – bitte später noch einmal versuchen.')
         else:
             problem = None
         if problem:
@@ -485,7 +474,7 @@ class ModelleMixin:
             return
         self.notify_done(tr('Modell geladen'), model_name(model), started)
         vision = tr('  ·  versteht Bilder') if self.server.vision else ""
-        self._set_status(tr('Geladen: {0}', self.model_label(model)) + vision, ok=True)
+        self._set_status(tr('Geladen: {0}', model_name(model)) + vision, ok=True)
         if self.view.is_placeholder:
             self._show_placeholder()
         self.room.model_changed()
@@ -497,8 +486,7 @@ class ModelleMixin:
         if waiter:
             waiter(None)
 
-    def unload_model(self) -> threading.Thread:
-        """Entlädt im Hintergrund → der Thread, der es tut."""
+    def unload_model(self):
         self.load_cancel.set()
         self._loading = None
         self.stop_event.set()
@@ -506,8 +494,7 @@ class ModelleMixin:
             self.expert_job.stop_event.set()
         pending = None if self.busy else self._kv_pending()
         self.server.model = None
-        work = threading.Thread(target=lambda: (self._kv_save(pending), self.server.stop()), daemon=True)
-        work.start()
+        threading.Thread(target=lambda: (self._kv_save(pending), self.server.stop()), daemon=True).start()
         self._set_status(tr('Kein Modell geladen'))
         self._set_load_buttons(tk.NORMAL)
         if self.view.is_placeholder:
@@ -515,7 +502,6 @@ class ModelleMixin:
         self.room.model_changed()
         self.images.model_changed()
         self._estimate_context()
-        return work
 
     # ---------------------------------------------------------------- Rechenstand langer Chats
 

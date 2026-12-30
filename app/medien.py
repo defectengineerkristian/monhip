@@ -1458,10 +1458,6 @@ class ImageMode:
     def _unload_chat(self) -> bool:
         """Sprachmodell nach Rückfrage entladen, wenn es hier auf der Grafikkarte liegt. False = abbrechen."""
         app, area = self.app, self.title_var.get()
-        if app.culture:
-            dialogs.showinfo(area, tr('Im Experimentellen Modus wächst gerade ein Modell und belegt den '
-                                      'Grafikspeicher. Bitte dort zuerst „Anhalten“ klicken.'))
-            return False
         if not (app.server.uses_gpu() and app.server.model):  # Rechenstation: Modell liegt woanders
             return True
         if app.busy or app.room.ai_busy:

@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.5
+## v0.1.6
 - 31.12.2026: Ist etwas unklar, fragt die KI mitten in der Arbeit nach – mit fertigen Antworten zum Anklicken oder mit
   einer eigenen Antwort in der Eingabe.
 - 31.12.2026: Die KI sieht sich Webseiten, die sie baut, in PC- und Handybreite an, samt JavaScript-Fehlern und fehlenden

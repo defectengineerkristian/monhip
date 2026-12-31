@@ -1,6 +1,7 @@
 """Text im Chat markieren: sichtbar über Text, Code und Tabellen, mit der Maus auch in Sprechblasen; Knöpfe und
 Zugeklapptes kommen beim Kopieren nicht mit: python -m unittest discover -s progress/tests -p test_markieren.py"""
 
+import gc
 import os
 from pathlib import Path
 import sys
@@ -16,6 +17,10 @@ ANSWER = "Antwort mit `Code`:\n\n```python\nprint(1)\n```\n\n| A | B |\n|---|---
 
 @unittest.skipUnless(os.environ.get("DISPLAY") or sys.platform == "win32", "braucht einen Bildschirm")
 class Marking(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        gc.collect()  # Tk-Reste hier: In einem anderen Thread wartet jede Schrift eine Sekunde auf Tk
+
     def setUp(self):
         import tkinter as tk
         from chatlayout import SingleChat

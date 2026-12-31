@@ -1,5 +1,6 @@
 """Leistung: Die Chatspalte behält beim Ziehen am Fensterrand ihre Größe (Tk setzte sonst bei jedem Schritt den
 sichtbaren Verlauf neu)."""
+import gc
 import os
 from pathlib import Path
 import struct
@@ -15,6 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 @unittest.skipUnless(os.environ.get("DISPLAY") or sys.platform == "win32", "braucht einen Bildschirm")
 class ColumnWhileDragging(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        gc.collect()  # Tk-Reste hier: In einem anderen Thread wartet jede Schrift eine Sekunde auf Tk
+
     def test_size_stays_while_dragging_and_follows_afterwards(self):
         import tkinter as tk
         import chatview

@@ -3,6 +3,7 @@ und als gewöhnliche Benachrichtigung statt als Erinnerung (die bleibt stehen, b
 Windows- und die Linux-Fassung von reminders.notify und die Stellen, an denen die App meldet (Chat-Antwort, Bild,
 Auswertung, Bestätigung): python -m unittest discover -s progress/tests -p test_benachrichtigung.py"""
 
+import gc
 import json
 import os
 from pathlib import Path
@@ -105,6 +106,8 @@ class InApp(unittest.TestCase):
     def tearDownClass(cls):
         cls.app.on_close()
         cls.dir.cleanup()
+        del cls.app, cls.root
+        gc.collect()  # Tk-Reste hier: In einem anderen Thread wartet jede Schrift eine Sekunde auf Tk
 
     def setUp(self):
         self.sent = []

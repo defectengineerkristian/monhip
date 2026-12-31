@@ -2,6 +2,7 @@
 bei langen Absätzen). Prüft Zeichen für Zeichen, dass Text und Formatierung genau so aussehen wie beim früheren
 vollständigen Neusetzen – und am Ende wie beim Darstellen auf einmal: python -m unittest discover -s progress/tests -p test_chat_stream.py"""
 
+import gc
 import os
 from pathlib import Path
 import sys
@@ -53,6 +54,7 @@ class StreamingEqualsFullRedraw(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.root.destroy()
+        gc.collect()  # Tk-Reste hier: In einem anderen Thread wartet jede Schrift eine Sekunde auf Tk
 
     def views(self, n):
         import tkinter as tk

@@ -2,6 +2,7 @@
 ohne Netz: Adressen, Aufbereitung einer Seite fürs Modell, das Protokoll mit einem Ersatz-Browser-Prozess, Tabs, das
 Warten auf den Nutzer und die Werkzeuge des Modells: python -m unittest discover -s progress/tests -p test_browser.py"""
 
+import gc
 import json
 import os
 import shutil
@@ -352,33 +353,35 @@ class AgentTools(unittest.TestCase):
 class Panel(unittest.TestCase):
     """Die Tab-Leiste in einem echten Tk-Fenster; statt des Browsers nur seine Ereignisse."""
 
+    @classmethod
+    def tearDownClass(cls):
+        gc.collect()  # Tk-Reste hier: In einem anderen Thread wartet jede Schrift eine Sekunde auf Tk
+
     def setUp(self):
         self.root = tk.Tk()
         self.addCleanup(self.root.destroy)
         self.root.geometry("1200x700+5000+40")  # neben dem Bildschirm
-        cached = mock.patch.dict(icons._images, clear=True)  # Bilder gehören zu ihrem Fenster
-        cached.start()
-        self.addCleanup(cached.stop)
+        self.patch(mock.patch.dict(icons._images, clear=True), mock.patch.dict(icons._colors),  # gehören zum Fenster
+                   mock.patch.object(icons, "_root", None), mock.patch.object(icons, "_scale", 1.0))
         theme = themes.ThemeManager(self.root)
         theme.apply("dark")
         app = SimpleNamespace(root=self.root, theme=theme, ui_scale=theme.scale, ui=lambda fn, *a: fn(*a),
                               cfg={"web_decline_cookies": True}, notify_done=mock.Mock(), background=mock.Mock())
         before = ttk.Frame(self.root)
         before.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
-        for name in ("embed", "fit", "show"):
-            patch = mock.patch.object(browser, name)
-            setattr(self, name, patch.start())
-            self.addCleanup(patch.stop)
-        for target, value in (("available", lambda: True), ("EMBED", True)):
-            patch = mock.patch.object(browser, target, value)
-            patch.start()
-            self.addCleanup(patch.stop)
+        self.embed, _fit, self.show = self.patch(*(mock.patch.object(browser, name) for name in ("embed", "fit", "show")))
+        self.patch(mock.patch.object(browser, "available", lambda: True), mock.patch.object(browser, "EMBED", True))
         self.panel = browserpanel.BrowserPanel(app, before)
         self.host = self.panel.host = mock.Mock()
         self.host.running.return_value = True
         self.root.update()  # beim ersten Aufbau gibt Tk dem Fenster den Fokus
         self.panel.show()
         self.root.update()
+
+    def patch(self, *patches):
+        for patch in patches:
+            self.addCleanup(patch.stop)
+        return [patch.start() for patch in patches]
 
     def event(self, **msg):
         self.panel._on_event(msg)

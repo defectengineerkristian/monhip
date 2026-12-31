@@ -94,7 +94,7 @@ class AntwortMixin:
 
     def _send_label(self, stop: bool):
         label = tr('Stopp') if stop else tr('Senden')
-        self.send_btn.configure(text=label, image=self.layout.send_image(stop), compound="image")
+        self.send_btn.configure(text=label, image=self.layout.round_image("stop" if stop else "send"), compound="image")
 
     def send(self):
         text = self.input.get("1.0", tk.END).strip()

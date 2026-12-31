@@ -26,6 +26,12 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   jedem neuen Chat bereit, bis du sie in den Einstellungen unter „Werkzeuge“ löschst.
 - 31.12.2026: Neben „Senden“ steht die Denkstufe jetzt in einem kleinen Kästchen. Ein Klick darauf öffnet den neuen
   Regler, der alle Stufen des Modells mit Namen zeigt.
+- 31.12.2026: Der Browser hat Tabs, und auch die KI öffnet, wechselt und schließt sie. Unter Linux ist jeder Tab ein
+  eigenes Fenster; umgeschaltet wird in Monhip.
+- 31.12.2026: Cookie-Meldungen lehnt der Browser von selbst ab (abschaltbar in den Einstellungen unter „Werkzeuge“).
+  Verlangt eine Seite Zustimmung oder ein Abo, bleibt die Meldung stehen.
+- 31.12.2026: Die Eingabe ist nur noch eine Zeile hoch und wächst mit dem Text; bei langen Texten kommt ein Scrollbalken.
+- 31.12.2026: Das Mikrofon zum Diktieren steht jetzt rund neben „Senden“. Der Gesprächsmodus ist entfernt.
 
 ## v0.1.5
 - 30.12.2026: Der Experimentelle Modus („Modell wachsen lassen“) ist wieder entfernt. Dort gewachsene Modelle bleiben

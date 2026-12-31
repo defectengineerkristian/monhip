@@ -1,19 +1,29 @@
 """Browser der Seitenleiste in eigenem Prozess (pywebview: WebView2 bzw. WebKitGTK) – pywebview braucht den
-Hauptthread, den in Monhip schon Tk hat. Spricht JSON-Zeilen: Befehle über stdin, Antworten und Ereignisse über
-stdout. Aufruf: python browser_host.py <Speicherordner> <eingebettet 0|1> [Breite Höhe x y [Startseite]].
-Anmeldungen und Cookies bleiben im Speicherordner."""
+Hauptthread, den in Monhip schon Tk hat. Jeder Tab ist ein eigenes Fenster. Spricht JSON-Zeilen: Befehle über stdin,
+Antworten und Ereignisse über stdout. Aufruf: python browser_host.py <Angaben als JSON, siehe browser.Host.start>."""
 
+import ctypes
+import itertools
 import json
+import os
+import queue
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import webview
 
-LOAD_TIMEOUT = 30   # Sekunden, die open/back/… höchstens auf das Laden der Seite warten
+import cookiehinweise
+
+LOAD_TIMEOUT = 30   # Sekunden, die open höchstens auf das Laden der Seite wartet
 CLICK_SETTLE = 2.5  # nach einem Klick so lange auf eine neue Seite warten
 SETTLE_TIMEOUT = 15  # hat dann eine neue Seite begonnen, höchstens so lange, bis sie fertig ist
+NOTICE_DELAY = 1.2  # so lange auf eine Cookie-Meldung warten: Sie kommt oft erst kurz nach der Seite …
+NOTICE_TIMEOUT = 4  # … und so lange, bis sie abgelehnt ist
+AFTER_CLICK = 5     # so lange gilt ein neues Fenster als Folge eines Klicks des Modells (sonst ist es Werbung)
 
 _out = threading.Lock()
 
@@ -22,6 +32,10 @@ def send(**msg):
     with _out:
         sys.stdout.write(json.dumps(msg) + "\n")  # nur ASCII: unter Windows schreibt stdout sonst in der Codepage
         sys.stdout.flush()
+
+
+class Refused(Exception):
+    """Fehler, dessen Text so ans Modell geht."""
 
 
 # Liest die Seite wie ein Mensch: sichtbarer Text, nummerierte Bedienelemente (data-monhip-nr, damit klicken und
@@ -56,7 +70,8 @@ READ_JS = r"""
     'iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile, #captcha, [name*="captcha" i]');
   return JSON.stringify({url: location.href, title: document.title,
                          text: document.body ? document.body.innerText : '', items, captcha,
-                         password: !!document.querySelector('input[type=password]')});
+                         password: !!document.querySelector('input[type=password]'),
+                         wall: !!(window.__cookieNotice && window.__cookieNotice.state().wall)});
 })()
 """
 
@@ -64,6 +79,7 @@ CLICK_JS = r"""
 ((nr) => {
   const el = document.querySelector('[data-monhip-nr="' + nr + '"]');
   if (!el) return 'missing';
+  if (window.__cookieNotice) window.__cookieNotice.used = true;
   el.scrollIntoView({block: 'center'});
   el.focus();
   el.click();
@@ -76,6 +92,7 @@ TYPE_JS = r"""
   const el = document.querySelector('[data-monhip-nr="' + nr + '"]');
   if (!el) return 'missing';
   if ((el.getAttribute('type') || '').toLowerCase() === 'password') return 'password';
+  if (window.__cookieNotice) window.__cookieNotice.used = true;
   el.scrollIntoView({block: 'center'});
   el.focus();
   if (el.isContentEditable) {
@@ -98,38 +115,115 @@ TYPE_JS = r"""
 """
 
 
-class Host:
-    def __init__(self, win):
-        self.win = win
-        self.loads = 0                      # wie oft schon eine Seite fertig geladen wurde
-        self.url = ""                       # zuletzt geladene Adresse
-        self.loaded = threading.Condition()
+class Tab:
+    """Ein Fenster mit einer Webseite. Seine Befehle laufen der Reihe nach in einem eigenen Thread – lädt hier eine
+    Seite, bleiben die anderen Tabs bedienbar."""
 
-    def on_loaded(self):
-        try:
-            url = self.win.get_current_url() or ""
-        except Exception:  # noqa: BLE001
-            url = ""
-        with self.loaded:
-            self.loads, self.url = self.loads + 1, url
-            self.loaded.notify_all()
-        try:
-            send(event="loaded", url=url, title=self.js("document.title") or "")
-        except Exception:  # noqa: BLE001 – ein Ereignis darf den Browser nie beenden
-            pass
+    def __init__(self, tabs, opener=None):
+        self.tabs, self.opener = tabs, opener
+        self.number = next(tabs.numbers)
+        self.win = None
+        self.title = self.address = ""
+        self.loads = 0                        # wie oft schon eine Seite fertig geladen wurde
+        self.url = ""                         # zuletzt fertig geladene Adresse
+        self.opened: list[int] = []           # Tabs, die diese Seite geöffnet hat
+        self.acted = -AFTER_CLICK             # wann das Modell hier zuletzt geklickt oder geschrieben hat
+        self.handled = (0, 0)                 # (Seite, Klicks): so weit hat das Cookie-Skript schon abgelehnt
+        self.changed = threading.Condition()  # eine Seite ist fertig, ein Tab kam dazu oder dieser ist zu
+        self.closed = False
+        self._waiting: set = set()            # Nummern der unbeantworteten Befehle
+        self._lock = threading.Lock()
+        self._commands = queue.Queue()
+        threading.Thread(target=self._work, daemon=True).start()
 
-    def wait_load(self, since: int, timeout: float) -> bool:
-        """Wartet auf eine neu geladene Seite (die leere Startseite about:blank zählt nicht)."""
-        with self.loaded:
-            return self.loaded.wait_for(lambda: self.loads > since and self.url != "about:blank", timeout)
+    # ------------------------------------------------------------ Befehle
+
+    def submit(self, cmd: dict):
+        with self._lock:
+            self._waiting.add(cmd.get("id"))
+        self._commands.put(cmd)
+
+    def _work(self):
+        while (cmd := self._commands.get()) is not None:
+            try:
+                answer = {"ok": True, "data": self.handle(cmd)}
+            except Exception as e:  # noqa: BLE001 – Fehler gehen als Antwort zurück, der Browser läuft weiter
+                answer = failure(e)
+            with self._lock:
+                waiting = cmd.get("id") in self._waiting
+                self._waiting.discard(cmd.get("id"))
+            if waiting:  # sonst beim Schließen schon beantwortet
+                send(id=cmd.get("id"), **answer)
+
+    def end(self):
+        """Der Tab ist zu: Wer noch auf eine Antwort wartet, erfährt es."""
+        self.closed = True
+        with self._lock:
+            waiting, self._waiting = self._waiting, set()
+        for number in waiting:
+            send(id=number, **failure(Refused("Der Tab wurde geschlossen.")))
+        self._commands.put(None)
+        with self.changed:
+            self.changed.notify_all()
+
+    def handle(self, cmd: dict) -> dict:
+        op = cmd.get("op")
+        if op == "open":
+            self.acted = -AFTER_CLICK
+            loaded = self.navigate(lambda: self.win.load_url(cmd["url"]))
+            return {"loaded": self.settle() and loaded, "tab": self.number}  # leitet sie weiter, auch darauf warten
+        if op == "settle":
+            return {"ready": self.settle(float(cmd.get("timeout", SETTLE_TIMEOUT)))}
+        if op == "read":
+            return {**json.loads(self.js(READ_JS) or "{}"), "tab": self.number, "tabs": self.tabs.overview()}
+        if op == "click":
+            return self.act(CLICK_JS % int(cmd["nr"]))
+        if op == "type":
+            enter = bool(cmd.get("enter"))
+            return self.act(TYPE_JS % (int(cmd["nr"]), json.dumps(str(cmd["text"])), "true" if enter else "false"),
+                            enter)
+        raise ValueError(f"unbekannter Befehl {op!r}")
+
+    # ------------------------------------------------------------ Seite
 
     def js(self, code: str):
         return self.win.evaluate_js(code)
 
-    def settle(self, timeout: float = SETTLE_TIMEOUT) -> bool:
-        """Wartet, bis die Seite fertig geladen ist (für Klicks, deren neue Seite länger als CLICK_SETTLE braucht)."""
+    def go(self, where: str):
+        """Zurück, vor, neu laden oder eine Adresse – ohne zu warten, auch mitten im Laden."""
+        code = {"back": "history.back()", "forward": "history.forward()", "reload": "location.reload()"}.get(where)
+        self.js(code) if code else self.win.load_url(where)
+
+    def home(self):
+        self.win.load_html(self.tabs.start_page() or "")
+
+    def act(self, code: str, may_navigate: bool = True) -> dict:
+        """Klick oder Eingabe; lädt danach eine neue Seite oder geht ein Tab auf, darauf warten."""
+        since, opened = self.loads, len(self.opened)
+        self.acted = time.monotonic()
+        result = self.js(code)
+        navigated = may_navigate and result == "ok" and self.wait(since, CLICK_SETTLE, opened)
+        if may_navigate and result == "ok" and not navigated and len(self.opened) == opened:
+            self.settle()
+        return {"result": result, "navigated": navigated or self.loads > since, "opened": self.opened[opened:]}
+
+    def navigate(self, action, timeout: float = LOAD_TIMEOUT) -> bool:
+        since = self.loads
+        action()
+        return self.wait(since, timeout)
+
+    def wait(self, since: int, timeout: float, opened: int | None = None) -> bool:
+        """Wartet auf eine neu geladene Seite (die leere Startseite about:blank zählt nicht); mit opened auch nur, bis
+        ein Tab dazukommt."""
+        loaded = lambda: self.loads > since and self.url != "about:blank"  # noqa: E731
+        with self.changed:
+            self.changed.wait_for(lambda: self.closed or loaded() or opened is not None and len(self.opened) > opened,
+                                  timeout)
+            return loaded()
+
+    def ready(self, timeout: float) -> bool:
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        while time.monotonic() < end and not self.closed:
             try:
                 if (self.js("document.readyState") == "complete"
                         and (self.js("location.href") or "") not in ("", "about:blank")):
@@ -139,54 +233,170 @@ class Host:
             time.sleep(0.25)
         return False
 
-    def navigate(self, action, timeout=LOAD_TIMEOUT):
-        since = self.loads
-        action()
-        return self.wait_load(since, timeout)
+    def settle(self, timeout: float = SETTLE_TIMEOUT) -> bool:
+        """Wartet, bis die Seite fertig geladen und eine Cookie-Meldung darauf abgelehnt ist."""
+        ready = self.ready(timeout)
+        if ready and self.tabs.script and self.declined():
+            ready = self.ready(timeout)  # manche Seiten laden danach neu
+        return ready
 
-    def handle(self, cmd: dict):
-        op = cmd.get("op")
-        if op == "open":
-            loaded = self.navigate(lambda: self.win.load_url(cmd["url"]))
-            return {"loaded": self.settle() and loaded}  # leitet die Seite gleich weiter (Google), auch darauf warten
-        if op == "settle":
-            return {"ready": self.settle(float(cmd.get("timeout", SETTLE_TIMEOUT)))}
-        if op in ("back", "forward", "reload"):
-            code = {"back": "history.back()", "forward": "history.forward()", "reload": "location.reload()"}[op]
-            return {"loaded": self.navigate(lambda: self.js(code), cmd.get("timeout", 8))}
-        if op == "read":
-            return json.loads(self.js(READ_JS) or "{}")
-        if op == "click":
-            since = self.loads
-            result = self.js(CLICK_JS % int(cmd["nr"]))
-            navigated = result == "ok" and self.wait_load(since, CLICK_SETTLE)
-            if result == "ok" and not navigated:
-                self.settle()
-            return {"result": result, "navigated": navigated or self.loads > since}
-        if op == "type":
-            since = self.loads
-            enter = bool(cmd.get("enter"))
-            result = self.js(TYPE_JS % (int(cmd["nr"]), json.dumps(str(cmd["text"])), "true" if enter else "false"))
-            navigated = enter and result == "ok" and self.wait_load(since, CLICK_SETTLE)
-            if enter and result == "ok" and not navigated:
-                self.settle()
-            return {"result": result, "navigated": navigated or self.loads > since}
-        if op == "show":
-            (self.win.show if cmd.get("visible", True) else self.win.hide)()
-            return {}
-        raise ValueError(f"unbekannter Befehl {op!r}")
+    def declined(self) -> bool:
+        """Wartet, bis cookiehinweise.SCRIPT mit einer Meldung fertig ist, beim ersten Besuch einer Website auch darauf,
+        dass eine kommt. → Wurde etwas abgelehnt?"""
+        site = urlsplit(self.js("location.href") or "").hostname
+        begin, limit = time.monotonic(), 0 if site in self.tabs.known else NOTICE_DELAY
+        self.tabs.known.add(site)
+        while True:
+            state = json.loads(self.js(cookiehinweise.STATE_JS) or "null")
+            if state is None or state["wall"]:
+                return False
+            if state["open"]:
+                limit = NOTICE_TIMEOUT
+            elif state["clicks"] and self.handled != (self.loads, state["clicks"]):
+                self.handled = self.loads, state["clicks"]
+                time.sleep(0.3)
+                return True
+            if time.monotonic() - begin >= limit:
+                return False
+            time.sleep(0.2)
 
-    def control(self):
-        """Eigener Thread (ruft pywebview nach dem Start auf): Fenster melden, Befehle abarbeiten."""
+    # ------------------------------------------------------------ Ereignisse des Fensters
+
+    def on_loaded(self):
+        try:
+            url = self.win.get_current_url() or ""
+        except Exception:  # noqa: BLE001
+            url = ""
+        with self.changed:
+            self.loads, self.url = self.loads + 1, url
+            self.changed.notify_all()
+        try:
+            self.title, self.address = self.js("document.title") or "", url
+            send(event="loaded", tab=self.number, url=url, title=self.title)
+        except Exception:  # noqa: BLE001 – ein Ereignis darf den Browser nie beenden
+            pass
+
+    def renamed(self, title: str, address: str):
+        """Neuer Titel oder neue Adresse ohne neu geladene Seite."""
+        if (title, address) != (self.title, self.address):
+            self.title, self.address = title, address
+            send(event="title", tab=self.number, url=address, title=title)
+
+
+def failure(error: Exception) -> dict:
+    return {"ok": False, "error": str(error) if isinstance(error, Refused) else f"{type(error).__name__}: {error}"}
+
+
+class Tabs:
+    """Alle Tabs und die Befehle an den Browser selbst."""
+
+    def __init__(self, options: dict):
+        self.options = options
+        self.all: dict[int, Tab] = {}
+        self.shown = 1                    # diesen Tab sieht der Nutzer
+        self.numbers = itertools.count(1)
+        self.known = {None}               # Websites, auf denen schon auf eine Cookie-Meldung gewartet wurde
+        self.script = cookiehinweise.SCRIPT if options.get("decline") else ""
+        self.quitting = False
+        self._lock = threading.Lock()
+
+    def start_page(self) -> str | None:
+        """Startseite von Monhip (Suchfeld und Hinweis, im Design der App)."""
+        try:
+            return Path(self.options["start"]).read_text(encoding="utf-8")
+        except (KeyError, OSError):
+            return None
+
+    def of(self, win) -> Tab | None:
+        return next((tab for tab in list(self.all.values()) if tab.win is win), None)
+
+    def overview(self) -> list[dict]:
+        return [{"tab": tab.number, "title": tab.title, "url": tab.address} for tab in list(self.all.values())]
+
+    # ------------------------------------------------------------ Öffnen, zeigen, schließen
+
+    def create(self, url: str | None = None, opener: Tab | None = None, front: bool = True, first: bool = False) -> Tab:
+        tab, embedded = Tab(self, opener), self.options["embedded"]
+        (w, h), (x, y) = self.options["size"], self.options["pos"]
+        start = None if url else self.start_page()
+        tab.win = webview.create_window(
+            "Monhip – Browser", url or (None if start else "about:blank"), html=start, width=w, height=h,
+            x=None if embedded else x, y=None if embedded else y, frameless=embedded, hidden=embedded,
+            focus=not embedded,  # eingebettet: dem Nutzer beim Tippen nicht den Fokus nehmen
+            text_select=True, zoomable=True)  # wie in jedem Browser: markieren, Strg+Mausrad
+        tab.win.events.loaded += tab.on_loaded
+        tab.win.events.closed += lambda: self.gone(tab)
+        self.all[tab.number] = tab
+        if not first:
+            self.announce(tab, front)
+        return tab
+
+    def announce(self, tab: Tab, front: bool = True):
         hwnd = None
         if sys.platform == "win32":
             for _ in range(200):
                 try:
-                    hwnd = int(self.win.native.Handle.ToInt64())
+                    hwnd = int(tab.win.native.Handle.ToInt64())
                     break
                 except Exception:  # noqa: BLE001 – das Fenster entsteht gerade erst
                     time.sleep(0.05)
-        send(event="ready", hwnd=hwnd)
+            tab.win.focus = True  # ab jetzt wie jedes Fenster
+        opener = tab.opener
+        send(event="tab", tab=tab.number, hwnd=hwnd, opener=opener.number if opener else None, front=front)
+        if opener:
+            with opener.changed:
+                opener.opened.append(tab.number)
+                opener.changed.notify_all()
+
+    def from_page(self, url: str, opener: Tab | None, asked: bool = True):
+        """Neues Fenster, das eine Seite öffnen will (Link, window.open), als Tab. asked: Der Nutzer hat geklickt."""
+        if url.startswith(("mailto:", "tel:")):
+            open_outside(url)
+        elif (asked or opener and time.monotonic() - opener.acted < AFTER_CLICK) and (
+                url.startswith(("http://", "https://"))):
+            full = len(self.all) >= self.options["limit"]
+            # eigener Thread: aus dem Hauptthread (GTK) legt pywebview keine weiteren Fenster an
+            threading.Thread(target=(opener or self.all[self.shown]).go if full else self.create,
+                             args=(url,) if full else (url, opener), daemon=True).start()
+
+    def show(self, tab: Tab):
+        """Unter Linux hat jeder Tab sein eigenes Fenster: das gewählte an dieselbe Stelle, das bisherige weg. Unter
+        Windows liegen alle in der Seitenleiste, dort wechselt Monhip selbst."""
+        before, self.shown = self.all.get(self.shown), tab.number
+        if self.options["embedded"]:
+            return
+        if before and before is not tab:
+            try:
+                x, y, w, h = before.win.x, before.win.y, before.win.width, before.win.height
+                tab.win.resize(w, h)
+                tab.win.move(x, y)
+            except Exception:  # noqa: BLE001 – dann legt es die Oberfläche hin
+                pass
+        tab.win.show()
+        if before and before is not tab:
+            before.win.hide()
+
+    def close(self, tab: Tab):
+        """Der letzte Tab bleibt und zeigt die Startseite."""
+        if len(self.all) > 1:
+            tab.win.destroy()
+            self.gone(tab)
+        else:
+            tab.home()
+
+    def gone(self, tab: Tab):
+        with self._lock:
+            if self.all.pop(tab.number, None) is None:
+                return
+        tab.end()
+        send(event="closed", tab=tab.number)
+
+    # ------------------------------------------------------------ Befehle
+
+    def control(self):
+        """Eigener Thread (ruft pywebview nach dem Start auf): Befehle verteilen."""
+        self.announce(self.all[1])
+        send(event="ready")
         for line in sys.stdin:
             try:
                 cmd = json.loads(line)
@@ -194,28 +404,157 @@ class Host:
                 continue
             if cmd.get("op") == "quit":
                 break
-            try:
-                send(id=cmd.get("id"), ok=True, data=self.handle(cmd))
-            except Exception as e:  # noqa: BLE001 – Fehler gehen als Antwort zurück, der Browser läuft weiter
-                send(id=cmd.get("id"), ok=False, error=f"{type(e).__name__}: {e}")
-        self.win.destroy()
+            tab = self.all.get(cmd.get("tab") or self.shown)
+            if tab and cmd.get("op") in ("open", "settle", "read", "click", "type"):
+                tab.submit(cmd)
+            elif tab and cmd.get("op") == "go":
+                threading.Thread(target=tab.go, args=(cmd["where"],), daemon=True).start()
+            else:
+                self.run(cmd)
+        self.quitting = True
+        for tab in list(self.all.values()):
+            tab.win.destroy()
+
+    def run(self, cmd: dict):
+        try:
+            answer = {"ok": True, "data": self.handle(cmd)}
+        except Exception as e:  # noqa: BLE001 – Fehler gehen als Antwort zurück, der Browser läuft weiter
+            answer = failure(e)
+        if cmd.get("id") is not None:
+            send(id=cmd["id"], **answer)
+
+    def handle(self, cmd: dict) -> dict:
+        op, tab = cmd.get("op"), self.all.get(cmd.get("tab") or self.shown)
+        if op == "decline":  # gilt für neue Tabs
+            self.script = cookiehinweise.SCRIPT if cmd.get("on") else ""
+            return {}
+        if op == "new":
+            if len(self.all) >= self.options["limit"]:
+                raise Refused(f"Es sind schon {len(self.all)} Tabs offen – schließe erst einen.")
+            return {"tab": self.create().number}
+        if tab is None:
+            raise Refused(f"Tab {cmd.get('tab')} gibt es nicht (mehr).")
+        if op == "show":
+            self.show(tab)
+        elif op == "close":
+            self.close(tab)
+        elif op != "tabs":
+            raise ValueError(f"unbekannter Befehl {op!r}")
+        return {"tabs": self.overview()}
+
+
+# ---------------------------------------------------------------- Neue Fenster, Titel und Skript: am Browser selbst
+
+open_outside = webbrowser.open
+
+
+def hook_windows(tabs: Tabs):
+    from webview.platforms.edgechromium import EdgeChrome
+    start, load = EdgeChrome.on_webview_ready, EdgeChrome.load_url
+
+    def on_ready(self, sender, args):
+        core, popup = sender.CoreWebView2 if args.IsSuccess else None, getattr(self, "popup", None)
+
+        def on_title(*_):
+            if tab := tabs.of(self.pywebview_window):
+                tab.renamed(str(core.DocumentTitle), str(core.Source))
+
+        def on_close(*_):
+            if tab := tabs.of(self.pywebview_window):
+                threading.Thread(target=tabs.close, args=(tab,), daemon=True).start()
+
+        if core:
+            if tabs.script:
+                core.AddScriptToExecuteOnDocumentCreatedAsync(tabs.script)
+            core.DocumentTitleChanged += on_title
+            core.SourceChanged += on_title
+            core.WindowCloseRequested += on_close
+        if popup:
+            self.load_html = lambda *_: None  # die Seite kommt vom öffnenden Fenster
+        start(self, sender, args)
+        if popup:
+            request, deferral = popup
+            if core:
+                request.NewWindow = core  # so bleibt window.opener, etwa für Anmeldungen
+            request.Handled = True
+            deferral.Complete()
+
+    def on_new_window(self, _sender, args):
+        opener, url = tabs.of(self.pywebview_window), str(args.Uri)
+        clicked = args.IsUserInitiated or opener and time.monotonic() - opener.acted < AFTER_CLICK
+        if clicked and url.startswith(("http", "about:", "blob:")) and len(tabs.all) < tabs.options["limit"]:
+            deferral = args.GetDeferral()
+            in_background = ctypes.windll.user32.GetAsyncKeyState(0x11) & 0x8000  # Strg+Klick
+            tabs.create(opener=opener, front=not in_background).win.native.browser.popup = (args, deferral)
+            return
+        args.Handled = True
+        tabs.from_page(url, opener, bool(clicked))
+
+    def load_url(self, url):  # pywebview setzt nur Source; dieselbe Adresse noch einmal lüde dann nicht neu
+        if self.webview.CoreWebView2:
+            self.ishtml = False
+            self.webview.CoreWebView2.Navigate(url)
+        else:
+            load(self, url)
+
+    EdgeChrome.on_webview_ready, EdgeChrome.on_new_window_request = on_ready, on_new_window
+    EdgeChrome.load_url = load_url
+
+
+def hook_gtk(tabs: Tabs):
+    from webview.platforms import gtk
+    webkit, View = gtk.webkit, gtk.BrowserView
+    build, contexts = View.__init__, []
+    if hasattr(webkit.WebContext, "new_with_website_data_manager"):  # ein Speicher für alle: Anmeldungen teilen
+        create_context = webkit.WebContext.new_with_website_data_manager
+
+        def shared(manager):
+            if not contexts:
+                contexts.append(create_context(manager))
+            return contexts[0]
+
+        webkit.WebContext.new_with_website_data_manager = staticmethod(shared)
+
+    def init(self, window):
+        build(self, window)
+        view = self.webview
+
+        def on_title(*_):
+            if tab := tabs.of(window):
+                tab.renamed(view.get_title() or "", view.get_uri() or "")
+
+        def on_create(_view, action):
+            tabs.from_page(action.get_request().get_uri() or "", tabs.of(window), action.is_user_gesture())
+
+        def on_close(*_):
+            if tab := tabs.of(window):
+                threading.Thread(target=tabs.close, args=(tab,), daemon=True).start()
+
+        if tabs.script:
+            view.get_user_content_manager().add_script(webkit.UserScript.new(
+                tabs.script, webkit.UserContentInjectedFrames.ALL_FRAMES, webkit.UserScriptInjectionTime.START,
+                None, None))
+        view.connect("notify::title", on_title)
+        view.connect("notify::uri", on_title)
+        view.connect("create", on_create)
+        view.connect("close", on_close)
+
+    View.__init__ = init
 
 
 def main():
-    storage, embedded = sys.argv[1], sys.argv[2] == "1"
-    w, h, x, y = (int(v) for v in (sys.argv[3:7] if len(sys.argv) >= 7 else (900, 800, 0, 0)))
-    try:  # Startseite von Monhip (Suchfeld und Hinweis, im Design der App)
-        start = Path(sys.argv[7]).read_text(encoding="utf-8") if len(sys.argv) > 7 else None
-    except OSError:
-        start = None
-    win = webview.create_window("Monhip – Browser", None if start else "about:blank", html=start, width=w, height=h,
-                                x=None if embedded else x, y=None if embedded else y,
-                                frameless=embedded, hidden=embedded, focus=True,
-                                text_select=True, zoomable=True)  # wie in jedem Browser: markieren, Strg+Mausrad
-    host = Host(win)
-    win.events.loaded += host.on_loaded
-    win.events.closed += lambda: send(event="closed")
-    webview.start(host.control, private_mode=False, storage_path=storage)
+    options = json.loads(sys.argv[1])
+    tabs = Tabs(options)
+    webbrowser.open = lambda url, *_a, **_k: tabs.from_page(url, tabs.all.get(tabs.shown))  # so öffnet pywebview Links
+    try:
+        (hook_windows if sys.platform == "win32" else hook_gtk)(tabs)
+    except Exception as e:  # noqa: BLE001 – ohne geht es auch: Links öffnen Tabs, nur ohne window.opener und Skript
+        tabs.script = ""
+        print(f"Browser: {type(e).__name__}: {e}", file=sys.stderr)
+    tabs.create(first=True)
+    webview.start(tabs.control, private_mode=False, storage_path=options["storage"])
+    if not tabs.quitting:
+        os._exit(0)  # der Nutzer hat das letzte Fenster geschlossen; control wartet noch auf stdin
 
 
 if __name__ == "__main__":

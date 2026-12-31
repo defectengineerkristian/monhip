@@ -198,6 +198,10 @@ class EinstellungenMixin:
             web, text=tr('Über den Browser in der Seitenleiste – du siehst mit und erledigst Anmeldungen und Captchas '
                          '(sonst im Hintergrund)'), variable=self.web_browser_var)
         self.web_browser_check.pack(anchor="w", padx=(24, 0), pady=(4, 0))
+        self.decline_var = tk.BooleanVar(value=self.cfg["web_decline_cookies"])
+        ttk.Checkbutton(web, text=tr('Cookie-Meldungen automatisch ablehnen (gilt für neue Tabs)'),
+                        variable=self.decline_var, command=lambda: self.browser.host.tell(
+                            "decline", on=self.decline_var.get())).pack(anchor="w", padx=(24, 0), pady=(4, 0))
         # mit Tor nie heimlich direkt und ohne Browser-Seitenleiste
         route = self._route_frame = ttk.Frame(web)
         route.pack(anchor="w", padx=(24, 0), pady=(8, 0))
@@ -367,8 +371,7 @@ class EinstellungenMixin:
         ttk.Checkbutton(t, text=tr('Antworten automatisch vorlesen'), variable=self.tts_auto_var).grid(
             row=12, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(t, text=tr(
-            'Unter jeder Antwort steht „Vorlesen“. Im Gesprächsmodus (Kopfhörer neben dem Mikrofon) geht das Gesagte '
-            'gleich ab, und die Antwort wird vorgelesen. Die Sprachausgabe läuft auf dem Prozessor und braucht keinen '
+            'Unter jeder Antwort steht „Vorlesen“. Die Sprachausgabe läuft auf dem Prozessor und braucht keinen '
             'Grafikspeicher.'), style="Muted.TLabel", wraplength=wrap).grid(
             row=13, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Separator(t).grid(row=14, column=0, columnspan=2, sticky="ew", pady=14)
@@ -722,6 +725,8 @@ class EinstellungenMixin:
             self.sources.refresh_theme()
         if hasattr(self, "images"):
             self.images.refresh_theme()
+        if hasattr(self, "browser"):
+            self.browser.refresh_theme()
         if getattr(self, "_settings_placed", False):
             self._fit_settings()
         for tree in self._chat_trees():
@@ -767,6 +772,7 @@ class EinstellungenMixin:
             "agent_confirm": self.confirm_var.get(),
             "web_enabled": self.web_var.get(),
             "web_via_browser": self.web_browser_var.get(),
+            "web_decline_cookies": self.decline_var.get(),
             "web_route": self._route(),
             "memory_enabled": self.memory_var.get(),
             "reminders_enabled": self.reminder_var.get(),

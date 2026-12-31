@@ -46,6 +46,7 @@ DEFAULTS = {
     "agent_confirm": True,
     "web_enabled": True,
     "web_via_browser": True,
+    "web_decline_cookies": True,   # cookiehinweise.py
     "web_route": "direct",         # direct | tor
     "memory_enabled": True,
     "reminders_enabled": True,

@@ -1,6 +1,6 @@
 """Browser in der Seitenleiste – Nutzer und Modell teilen ihn: Das Modell liest, klickt und füllt aus, Anmeldungen
 und Captchas erledigt der Nutzer (browser_nutzer_fragen). pywebview in eigenem Prozess (browser_host.py); unter
-Windows in die Seitenleiste eingebettet, unter Linux ein Fenster daneben. Anmeldungen in DATA_DIR/browser."""
+Windows liegen die Tabs in der Seitenleiste, unter Linux sind es Fenster daneben. Anmeldungen in DATA_DIR/browser."""
 
 import importlib.util
 import itertools
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
+import time
 from pathlib import Path
 
 import plattform
@@ -24,6 +25,7 @@ PACKAGE = "pywebview"
 LINUX_PACKAGES = "python3-webview gir1.2-webkit2-4.1"  # Debian/Ubuntu: pywebview samt WebKitGTK aus dem System
 TEXT_CHARS = 6000                          # so viel Seitentext je browser_lesen
 MAX_ITEMS = 80                             # so viele Bedienelemente je browser_lesen
+MAX_TABS = 12
 EMBED = plattform.WINDOWS                  # unter Linux lässt sich das GTK-Fenster nicht in Tk setzen
 
 
@@ -89,6 +91,7 @@ def normalize_url(url: str) -> str:
 # ---------------------------------------------------------------- Startseite
 
 START_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title><style>
+html{{color-scheme:{scheme}}}
 html,body{{height:100%;margin:0;background:{bg};color:{fg};font-family:"Segoe UI",system-ui,sans-serif}}
 main{{max-width:540px;margin:16vh auto 0;padding:0 24px}}
 h1{{font-weight:600;font-size:22px;margin:0 0 18px}}
@@ -114,6 +117,7 @@ def start_page(colors: dict) -> str:
         title=esc(tr('Browser')), placeholder=esc(tr('Suchen oder Adresse eingeben')), go=esc(tr('Los')),
         hint=esc(tr('Das Modell kann hier Seiten öffnen, lesen und bedienen – frag im Chat zum Beispiel „Googel nach …“ '
                     'oder „Öffne …“. Anmeldungen und Captchas erledigst du selbst, danach oben „Fertig – weiter“.')),
+        scheme="dark" if colors["dark"] else "light",
         **{k: colors[k] for k in ("bg", "fg", "muted", "border", "surface", "accent", "accent_fg")})
 
 
@@ -123,13 +127,26 @@ KINDS = {"link": "Link", "button": "Knopf", "field": "Eingabefeld", "select": "A
          "radio": "Option", "password": "Passwortfeld"}
 
 
+def tab_name(tab: dict) -> str:
+    name = tab.get("title") or re.sub(r"^https?://(www\.)?", "", tab.get("url") or "").replace("about:blank", "") or "leer"
+    return name if len(name) <= 60 else name[:59] + "…"
+
+
+def tab_list(tabs: list[dict], current: int | None = None) -> str:
+    """Offene Tabs für das Modell; ihre Nummern bleiben, solange sie offen sind."""
+    return "Offene Tabs: " + ", ".join(f"{t['tab']} „{tab_name(t)}“" + (" (dieser)" if t["tab"] == current else "")
+                                       for t in tabs)
+
+
 def page_text(page: dict, start: int = 0, chars: int = TEXT_CHARS, items: int = MAX_ITEMS) -> str:
     """Seite (READ_JS) als Text für das Modell: Titel, Adresse, Text ab start und nummerierte Bedienelemente – mit
-    Hinweis, wenn der Nutzer etwas tun muss."""
+    Hinweis, wenn der Nutzer etwas tun muss, und den offenen Tabs, wenn es mehrere sind."""
     text = re.sub(r"\n{3,}", "\n\n", (page.get("text") or "").strip())
     start = max(0, min(int(start), len(text)))
     part = text[start:start + chars]
-    lines = [f"Seite: {page.get('title') or '(ohne Titel)'}", f"Adresse: {page.get('url') or ''}", ""]
+    tabs = page.get("tabs") or []
+    lines = [tab_list(tabs, page.get("tab"))] if len(tabs) > 1 else []
+    lines += [f"Seite: {page.get('title') or '(ohne Titel)'}", f"Adresse: {page.get('url') or ''}", ""]
     lines.append(part if part else "(kein Text)")
     if start + chars < len(text):
         lines.append(f"…(weiter mit browser_lesen, start={start + chars}; insgesamt {len(text)} Zeichen)")
@@ -150,6 +167,9 @@ def page_text(page: dict, start: int = 0, chars: int = TEXT_CHARS, items: int = 
             lines.append(desc)
         if len(controls) > items:
             lines.append(f"…und {len(controls) - items} weitere")
+    if page.get("wall"):
+        lines += ["", "Hinweis: Diese Seite verlangt, Cookies zuzustimmen oder ein Abo abzuschließen. Stimme nicht zu, "
+                      "sondern nimm eine andere Quelle oder lass den Nutzer mit browser_nutzer_fragen entscheiden."]
     need = []
     if page.get("password"):
         need.append("ein Passwortfeld")
@@ -164,13 +184,12 @@ def page_text(page: dict, start: int = 0, chars: int = TEXT_CHARS, items: int = 
 # ---------------------------------------------------------------- Prozess
 
 class Host:
-    """Der Browser-Prozess. request() wartet auf die Antwort (Hintergrund-Thread); on_event bekommt ready, loaded,
-    closed aus dem Lese-Thread."""
+    """Der Browser-Prozess. request() wartet auf die Antwort (Hintergrund-Thread), tell() nicht; on_event bekommt tab,
+    loaded, title, closed (je mit der Nummer tab), ready und exit aus dem Lese-Thread."""
 
     def __init__(self, on_event=None):
         self.on_event = on_event or (lambda msg: None)
         self.proc: subprocess.Popen | None = None
-        self.hwnd: int | None = None
         self.ready = threading.Event()
         self._ids = itertools.count(1)
         self._waiting: dict[int, queue.Queue] = {}
@@ -179,18 +198,17 @@ class Host:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self, size=(900, 800), pos=(0, 0), start_page: str = "", argv: list[str] | None = None):
-        """Startet den Browser, falls er nicht läuft. start_page: HTML der Startseite; argv nur für Tests."""
+    def start(self, colors: dict, size=(900, 800), pos=(0, 0), decline: bool = True, argv: list[str] | None = None):
+        """Startet den Browser, falls er nicht läuft. colors: Palette für die Startseite, decline: Cookie-Meldungen
+        ablehnen, argv nur für Tests."""
         if self.running():
             return
         STORAGE.mkdir(parents=True, exist_ok=True)
-        page = STORAGE / "start.html"
-        if start_page:
-            page.write_text(start_page, encoding="utf-8")
-        args = argv or [python_exe(), str(HOST), str(STORAGE), "1" if EMBED else "0",
-                        *(str(int(v)) for v in (*size, *pos)), *([str(page)] if start_page else [])]
+        self.write_start_page(colors)
+        args = argv or [python_exe(), str(HOST), json.dumps({
+            "storage": str(STORAGE), "embedded": EMBED, "size": [int(v) for v in size], "pos": [int(v) for v in pos],
+            "start": str(STORAGE / "start.html"), "decline": decline, "limit": MAX_TABS})]
         self.ready.clear()
-        self.hwnd = None
         self.proc = plattform.popen(args, bound=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, cwd=str(HOST.parent))
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
@@ -208,7 +226,6 @@ class Host:
                     box.put(msg)
                 continue
             if msg.get("event") == "ready":
-                self.hwnd = msg.get("hwnd")
                 self.ready.set()
             self.on_event(msg)
         proc.stdout.close()
@@ -219,7 +236,26 @@ class Host:
         self.ready.set()
         self.on_event({"event": "exit"})
 
-    def request(self, op: str, timeout: float = 45, **args):
+    def write_start_page(self, colors: dict):
+        """Startseite für neue Tabs, im Design von Monhip."""
+        if STORAGE.is_dir():
+            (STORAGE / "start.html").write_text(start_page(colors), encoding="utf-8")
+
+    def tell(self, op: str, **args):
+        """Befehl ohne Antwort; startet der Browser noch, führt er ihn danach aus."""
+        if self.running():
+            try:
+                self._write({"op": op, **args})
+            except OSError:
+                pass
+
+    def _write(self, cmd: dict):
+        with self._lock:
+            self.proc.stdin.write((json.dumps(cmd) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+
+    def request(self, op: str, timeout: float = 45, stop: threading.Event | None = None, **args):
+        """Befehl ausführen und auf die Antwort warten – höchstens timeout Sekunden oder bis stop gesetzt ist."""
         if not self.running():
             raise ToolError("Der Browser ist nicht geöffnet.")
         if not self.ready.wait(30) or not self.running():
@@ -228,18 +264,21 @@ class Host:
         with self._lock:
             self._waiting[rid] = box
         try:
-            self.proc.stdin.write((json.dumps({"id": rid, "op": op, **args}) + "\n").encode("utf-8"))
-            self.proc.stdin.flush()
+            self._write({"id": rid, "op": op, **args})
         except OSError:
             with self._lock:
                 self._waiting.pop(rid, None)
             raise ToolError("Der Browser wurde geschlossen.") from None
-        try:
-            msg = box.get(timeout=timeout)
-        except queue.Empty:
-            with self._lock:
-                self._waiting.pop(rid, None)
-            raise ToolError("Der Browser antwortet nicht.") from None
+        msg, end = None, time.monotonic() + timeout
+        while msg is None:
+            try:
+                msg = box.get(timeout=max(0.01, min(0.2, end - time.monotonic())))
+            except queue.Empty:
+                stopped = stop is not None and stop.is_set()
+                if stopped or time.monotonic() >= end:
+                    with self._lock:
+                        self._waiting.pop(rid, None)
+                    raise ToolError("Abgebrochen." if stopped else "Der Browser antwortet nicht.") from None
         if not msg.get("ok"):
             raise ToolError(msg.get("error") or "Fehler im Browser.")
         return msg.get("data")
@@ -273,22 +312,31 @@ if plattform.WINDOWS:
     _user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
     _user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     _user32.SetParent.argtypes = [wintypes.HWND, wintypes.HWND]
-    _user32.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                   wintypes.BOOL]
-    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_int, wintypes.UINT]
+    _user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
 
 
-def embed(hwnd: int, parent: int):
-    """Browserfenster ohne Rahmen als Kind in parent (winfo_id eines Tk-Frames) setzen."""
+def embed(hwnd: int | None, parent: int):
+    """Fenster eines Tabs ohne Rahmen als Kind in parent (winfo_id eines Tk-Frames) setzen; sichtbar mit show."""
     if not plattform.WINDOWS or not hwnd:
         return
     GWL_STYLE, WS_CHILD, WS_POPUP, WS_CAPTION, WS_THICKFRAME = -16, 0x40000000, 0x80000000, 0x00C00000, 0x00040000
-    style = _user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+    GWL_EXSTYLE, WS_EX_NOACTIVATE = -20, 0x08000000  # ohne Fokus entstanden, ab jetzt soll er hinein
+    style, extra = _user32.GetWindowLongPtrW(hwnd, GWL_STYLE), _user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
     _user32.SetWindowLongPtrW(hwnd, GWL_STYLE, (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD)
+    _user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extra & ~WS_EX_NOACTIVATE)
     _user32.SetParent(hwnd, parent)
-    _user32.ShowWindow(hwnd, 5)  # SW_SHOW
 
 
-def fit(hwnd: int, width: int, height: int):
+def fit(hwnd: int | None, width: int, height: int):
+    """Größe der Seitenleiste übernehmen, über den anderen Tabs. Ohne zu warten: Eine hängende Seite soll Monhip nicht
+    anhalten."""
     if plattform.WINDOWS and hwnd:
-        _user32.MoveWindow(hwnd, 0, 0, max(1, width), max(1, height), True)
+        SWP_NOACTIVATE, SWP_ASYNCWINDOWPOS = 0x0010, 0x4000
+        _user32.SetWindowPos(hwnd, None, 0, 0, max(1, width), max(1, height), SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+
+
+def show(hwnd: int | None, visible: bool = True):
+    if plattform.WINDOWS and hwnd:
+        _user32.ShowWindowAsync(hwnd, 8 if visible else 0)  # SW_SHOWNA: zeigen, ohne den Fokus zu nehmen

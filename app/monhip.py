@@ -60,7 +60,7 @@ from sprache import SpracheMixin
 from teamwork import RoomMode
 from themes import FAMILY, ThemeManager, mix_hex, start_key
 from werkzeugtexte import describe_call, format_args, result_ok
-from widgets import EditMenu, LevelSlider, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
+from widgets import EditMenu, GrowingText, LevelSlider, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
 VERSION = "0.1.5"  # daran erkennt das Update ein neues Release
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
@@ -123,7 +123,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._transcribing = False
         self.speaker = sprachausgabe.Speaker(on_error=lambda text: self.ui(self._tts_error, text),
                                              log=lambda t: self.events.put(("log", t)))
-        self.talk_mode = False   # Gesprächsmodus: Diktat geht gleich ab, die Antwort wird vorgelesen
         self._tts_live = False   # die laufende Antwort wird schon beim Entstehen vorgelesen
         self.background(images.cleanup_temp)
         self.models: list[Path] = []
@@ -367,8 +366,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         inp = ttk.Frame(main, style="Composer.TFrame", padding=(12, 8, 12, 10))
         inp.pack(side=tk.BOTTOM, fill=tk.X)
         self._inp_frame = inp
-        self.input = tk.Text(inp, height=2, width=1, wrap=tk.WORD, font=(FAMILY, 11), padx=8, pady=4)
-        self.input.pack(side=tk.TOP, fill=tk.X, pady=(3, 5))
+        self.input = GrowingText(inp, width=1, wrap=tk.WORD, font=(FAMILY, 11), padx=8, pady=4)
+        self.input.pack(side=tk.TOP, fill=tk.X, padx=(0, round(12 * self.ui_scale)), pady=(3, 5))
         self.input.bind("<Return>", self._on_enter)
         self.input.bind("<<Paste>>", self._on_paste)
         self.input.bind("<KeyRelease>", self._typing)
@@ -376,17 +375,12 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         inp.bind("<Button-1>", lambda e: self.input.focus_set())
         self.send_btn = ttk.Button(inp, text=tr('Senden'), style="Send.TButton", command=self._send_or_stop)
         self.send_btn.pack(side=tk.RIGHT)
+        self.mic_btn = ttk.Button(inp, text=tr('Diktieren'), style="Send.TButton", command=self.toggle_dictation)
+        self.mic_btn.pack(side=tk.RIGHT)
         self.attach_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.pick_attachments,
                                      **icons.only("add", size=18))
         self.attach_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        self.mic_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_dictation,
-                                  **icons.only("mic", size=18))
-        self.mic_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        # Gesprächsmodus
-        self.talk_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_talk,
-                                   **icons.only("headset", size=18))
-        self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        # gewählte Denkstufe, links neben „Senden“ (_show_think); ein Klick öffnet den Regler
+        # gewählte Denkstufe, links neben dem Mikrofon (_show_think); ein Klick öffnet den Regler
         self.think_btn = ttk.Button(inp, style="Level.TButton", **icons.opts("think", "muted", 14))
         self.think_bar = LevelSlider(main, self.think_btn, self.set_think_level, self.input, self.ui_scale)
         inp.bind("<Configure>", lambda e: self._fit_think(), add="+")
@@ -459,12 +453,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             self.images.hide()
         self.refresh_send()
         self.question.place()
-        if mode == "chat":
-            if not self.talk_btn.winfo_manager():
-                self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8), after=self.mic_btn)
-        else:
-            self._end_talk()
-            self.talk_btn.pack_forget()
         self.update_title()
         (self.images.prompt if images else self.input).focus_set()
 
@@ -1215,11 +1203,11 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     def _fit_think(self):
         """Die Denkstufe bekommt den Platz, den die Knöpfe übrig lassen."""
         btn, s = self.think_btn, self.ui_scale
-        taken = sum(b.winfo_reqwidth() for b in (btn, self.send_btn, self.attach_btn, self.mic_btn, self.talk_btn))
+        taken = sum(b.winfo_reqwidth() for b in (btn, self.send_btn, self.mic_btn, self.attach_btn))
         if not self.think_bar.items or taken + 60 * s > self._inp_frame.winfo_width():
             btn.pack_forget()
         elif not btn.winfo_manager():
-            btn.pack(side=tk.RIGHT, padx=(round(6 * s), round(10 * s)), after=self.send_btn)
+            btn.pack(side=tk.RIGHT, padx=(round(6 * s), round(10 * s)), after=self.mic_btn)
 
     def think_hint(self) -> str:
         level = self.think_bar.hover or self.think_bar.value

@@ -1,4 +1,4 @@
-"""Diktat, Vorlesen, Gesprächsmodus und Hörbücher. Teil von monhip.App (SpracheMixin)."""
+"""Diktat, Vorlesen und Hörbücher. Teil von monhip.App (SpracheMixin)."""
 
 import threading
 import time
@@ -8,7 +8,6 @@ import dialogs
 import downloads
 import hoerbuch
 import hoerbuchtext
-import icons
 import pdftext
 import pdfwerk
 import plattform
@@ -30,8 +29,8 @@ class SpracheMixin:
         return model, speech.LANGUAGES.get(self.speech_lang_var.get(), "de")
 
     def toggle_dictation(self):
-        """Mikrofon: Aufnahme starten bzw. beim zweiten Klick abschreiben und ins Eingabefeld setzen (im Gesprächsmodus
-        abschicken); beendet laufendes Vorlesen."""
+        """Mikrofon: Aufnahme starten bzw. beim zweiten Klick abschreiben und ins Eingabefeld setzen; beendet laufendes
+        Vorlesen."""
         if self._transcribing:
             return
         self.speaker.stop()  # nicht die eigene Stimme aufnehmen
@@ -40,11 +39,11 @@ class SpracheMixin:
             try:
                 path = self.recorder.stop()
             except RuntimeError as e:
-                self.mic_btn.configure(width=2, **icons.only("mic", size=18, label=tr("Diktieren")))
+                self.show_mic()
                 dialogs.showerror(tr('Spracherkennung'), tr('Die Aufnahme konnte nicht gespeichert werden: {0}', e))
                 return
             self._transcribing = True
-            self.mic_btn.configure(text="…", width=2, image="")
+            self.show_mic()
 
             def work():
                 try:
@@ -81,33 +80,43 @@ class SpracheMixin:
     def _tick_recording(self):
         if not self.recorder.active:
             return
-        secs = int(self.recorder.seconds())
-        if secs >= 600:  # höchstens 10 Minuten am Stück
+        if self.recorder.seconds() >= 600:  # höchstens 10 Minuten am Stück
             return self.toggle_dictation()
-        self.mic_btn.configure(text=f"{secs // 60}:{secs % 60:02d}", width=5, **icons.opts("stop", size=18))
+        self.show_mic()
         self.root.after(250, self._tick_recording)
+
+    def show_mic(self):
+        """Runder Knopf neben „Senden“: Mikrofon, während der Aufnahme Stopp und die Zeit, beim Abschreiben Punkte."""
+        text, kind = tr("Diktieren"), "wait" if self._transcribing else "mic"
+        if self.recorder.active:
+            secs = int(self.recorder.seconds())
+            text, kind = f"{secs // 60}:{secs % 60:02d}", "record"
+        self.mic_btn.configure(text=text, image=self.layout.round_image(kind),
+                               compound="right" if kind == "record" else "image")
+        self._fit_think()
+
+    def mic_hint(self) -> str:
+        if self.recorder.active:
+            return tr('Aufnahme beenden und abschreiben')
+        return tr('Schreibe die Aufnahme ab …') if self._transcribing else tr("Diktieren")
 
     def _dictated(self, text: str, err: str | None):
         self._transcribing = False
         self.refresh_status()
-        self.mic_btn.configure(width=2, **icons.only("mic", size=18, label=tr("Diktieren")))
+        self.show_mic()
         if err:
             dialogs.showerror(tr('Spracherkennung'), err)
             return
         spoken = " ".join(text.split())
         if not spoken:
-            if self.talk_mode:  # im Gespräch kein Dialog – einfach noch einmal versuchen
-                self.view.note(tr('Nichts verstanden – zum Sprechen noch einmal aufs Mikrofon klicken.'))
-                return
             dialogs.showinfo(tr('Spracherkennung'), tr('Es wurde nichts erkannt. War das Mikrofon an (und nicht stumm)?'))
             return
         before = self.input.get("insert-1c", "insert")
         self.input.insert("insert", (" " if before and not before.isspace() else "") + spoken)
+        self.input.see("insert")
         self.input.focus_set()
         if self.question.open:
             self.refresh_send()
-        if self.talk_mode and self.mode == "chat" and (not self.busy or self.question.open):
-            self.send()
 
     def download_speech(self, confirm=True):
         model = self._speech_settings()[0]
@@ -115,10 +124,10 @@ class SpracheMixin:
             self.speech_btn, self.speech_status, tr('Spracherkennung'), lambda: speech.plan(model),
             lambda plan: downloads.file_lines((f"whisper.cpp {plan['tag']} ({plan['kind']})", plan["program"]),
                                               (tr('Modell {0}', model), plan["weights"])), speech.install,
-            lambda *_: tr('Installiert: {0} – zum Diktieren auf das Mikrofon neben dem Eingabefeld klicken.',
+            lambda *_: tr('Installiert: {0} – zum Diktieren auf das Mikrofon neben „Senden“ klicken.',
                           speech.describe(model)), lambda _p: speech.describe(model), confirm=confirm)
 
-    # ---------------------------------------------------------------- Sprachausgabe (Piper) und Gesprächsmodus
+    # ---------------------------------------------------------------- Sprachausgabe (Piper)
 
     def _tts_voice(self) -> str:
         """Schlüssel in sprachausgabe.VOICES – nur im Tk-Thread lesen."""
@@ -145,9 +154,9 @@ class SpracheMixin:
         self.speaker.say(text, voice, sprachausgabe.speed_value(self._tts_speed_key()), tag=text)
 
     def _start_live_tts(self):
-        """Zu Beginn einer Antwort: im Gesprächsmodus bzw. mit „automatisch vorlesen“ schon mitlesen."""
+        """Zu Beginn einer Antwort: mit „automatisch vorlesen“ schon mitlesen."""
         self._tts_live = False
-        if not (self.talk_mode or self.tts_auto_var.get()):
+        if not self.tts_auto_var.get():
             return
         voice = self._tts_voice()
         if sprachausgabe.ready(voice):
@@ -169,41 +178,6 @@ class SpracheMixin:
     def _tts_error(self, text: str):
         self._tts_live = False
         dialogs.showerror(tr('Sprachausgabe'), text)
-
-    def toggle_talk(self):
-        """Gesprächsmodus an/aus: zuhören, ein Klick aufs Mikrofon schickt ab, die Antwort wird vorgelesen."""
-        if self.talk_mode:
-            self._end_talk()
-            return
-        model, voice = self._speech_settings()[0], self._tts_voice()
-        missing = [name for name, ok in ((tr('Spracherkennung (etwa 0,5–1,5 GB)'), speech.ready(model)),
-                                         (tr('Sprachausgabe (etwa 20–135 MB)'), sprachausgabe.ready(voice))) if not ok]
-        if missing:
-            if dialogs.askyesno(tr('Gesprächsmodus'), tr(
-                    'Für den Gesprächsmodus fehlt noch: {0}. Beides läuft komplett auf deinem PC.\n\nJetzt '
-                    'herunterladen?', ", ".join(missing))):
-                self.open_settings("speech")
-                if not speech.ready(model):
-                    self.download_speech(confirm=False)
-                if not sprachausgabe.ready(voice):
-                    self.download_tts(confirm=False)
-            return
-        self.talk_mode = True
-        self.talk_btn.configure(**icons.only("headset", "accent", size=18, label=tr("Gesprächsmodus")))
-        self.view.note(tr('Gesprächsmodus: Sprich einfach – ein Klick aufs Mikrofon schickt ab, die Antwort wird '
-                          'vorgelesen. Der Kopfhörer-Knopf beendet ihn.'))
-        if not (self.recorder.active or self._transcribing or self.busy):
-            self.toggle_dictation()
-
-    def _end_talk(self):
-        if not self.talk_mode:
-            return
-        self.talk_mode = False
-        self.talk_btn.configure(**icons.only("headset", size=18, label=tr("Gesprächsmodus")))
-        if self.recorder.active:
-            self.recorder.cancel()
-            self.mic_btn.configure(width=2, **icons.only("mic", size=18, label=tr("Diktieren")))
-        self.speaker.stop()
 
     def download_tts(self, confirm=True):
         voice = self._tts_voice()

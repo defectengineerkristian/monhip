@@ -714,21 +714,24 @@ class Agent:
 
     # ------------------------------------------------------------ Web-Werkzeuge (nur lesend)
 
-    def tool_browser_oeffnen(self, url):
-        return self.browser.open(url)
+    def tool_browser_oeffnen(self, url, neuer_tab=False):
+        return self.browser.open(url, bool(neuer_tab))
 
-    def tool_browser_lesen(self, start=0):
-        return self.browser.read(int(start or 0))
+    def tool_browser_lesen(self, start=0, tab=None):
+        return self.browser.read(int(start or 0), tab)
 
-    def tool_browser_klicken(self, nr):
-        if not self._ok(tr('Im Browser klicken?'), self.browser.describe(nr)):
+    def tool_browser_klicken(self, nr, tab=None):
+        if not self._ok(tr('Im Browser klicken?'), self.browser.describe(nr, tab)):
             return "Vom Nutzer abgelehnt."
-        return self.browser.click(nr)
+        return self.browser.click(nr, tab)
 
-    def tool_browser_eingeben(self, nr, text, enter=False):
-        if not self._ok(tr('Im Browser eingeben?'), self.browser.describe(nr) + "\n\n" + str(text)):
+    def tool_browser_eingeben(self, nr, text, enter=False, tab=None):
+        if not self._ok(tr('Im Browser eingeben?'), self.browser.describe(nr, tab) + "\n\n" + str(text)):
             return "Vom Nutzer abgelehnt."
-        return self.browser.type(nr, text, enter)
+        return self.browser.type(nr, text, enter, tab)
+
+    def tool_browser_tabs(self, aktion, tab=None):
+        return self.browser.tabs(aktion, tab)
 
     def tool_browser_nutzer_fragen(self, nachricht):
         return self.browser.ask_user(nachricht, self.stop)
@@ -1746,6 +1749,8 @@ def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_e
     tools = agent.tools if agent else None
     if agent:
         agent.stop = stop
+        if agent.browser:
+            agent.browser.begin(stop)
     prepare = prepare or (lambda m: compact(m, budget) if budget else m)
     for _ in range(MAX_STEPS if tools else 1):
         on_event("assistant_start", "")

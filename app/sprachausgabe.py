@@ -1,4 +1,4 @@
-"""Sprachausgabe mit Piper: Antworten vorlesen und Gesprächsmodus. Programm nach server/piper-b<build>-cpu/, Stimmen aus
+"""Sprachausgabe mit Piper: Antworten vorlesen. Programm nach server/piper-b<build>-cpu/, Stimmen aus
 rhasspy/piper-voices v1.0.0 nach modelle/stimmen/ (neuere laufen nur mit dem Python-Piper). Ablauf: Antwort → vorlesbare
 Sätze (SpeechStream) → piper schreibt je Zeile eine WAV → Wiedergabe; Erzeugen und Abspielen laufen in zwei Threads."""
 

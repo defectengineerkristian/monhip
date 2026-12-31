@@ -1,20 +1,166 @@
-"""Seitenleiste „Browser“ rechts im Chat: Kopfzeile mit Zurück/Vor/Neu laden/Adresse, darunter der Browser. Wartet
-das Modell auf den Nutzer (Anmeldung, Captcha), steht oben „Fertig – weiter“. BrowserTools: die Seite des Modells."""
+"""Seitenleiste „Browser“ rechts im Chat: Tabs, Zeile mit Zurück/Vor/Neu laden/Adresse, darunter die Seite. Wartet das
+Modell auf den Nutzer (Anmeldung, Captcha), steht oben „Fertig – weiter“. BrowserTools: die Seite des Modells."""
 
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 import webbrowser
+from dataclasses import dataclass
 from tkinter import ttk
 
 import browser
 import dialogs
 import icons
 import plattform
+from chatlayout import name_button
 from fehler import ToolError
 from i18n import tr
+from themes import FAMILY
+from widgets import rounded
 
 WIDTH_SHARE = 0.5  # höchstens dieser Anteil am Fenster; der Chat behält seine Kopfzeile ganz (main_need)
 MIN_WIDTH, MAX_WIDTH = 420, 980  # Breite höchstens bzw. mindestens (Pixel bei 100 %)
+
+
+@dataclass
+class Tab:
+    number: int             # bleibt, solange der Tab offen ist
+    hwnd: int | None        # sein Fenster (Windows)
+    opener: int | None = None
+    url: str = ""
+    title: str = ""
+
+    def name(self) -> str:
+        blank = self.url in ("", "about:blank")
+        return tr('Neuer Tab') if blank else self.title or self.url.split("//")[-1].removeprefix("www.")
+
+
+class TabStrip(tk.Canvas):
+    """Tabs über der Adresse: Ein Klick wechselt, ✕ oder die mittlere Maustaste schließt, + öffnet einen neuen."""
+
+    def __init__(self, app, master, select, close, new):
+        s = self.s = app.ui_scale
+        super().__init__(master, height=round(32 * s), highlightthickness=1, borderwidth=0, takefocus=True)
+        self.app, self.select, self.close, self.new = app, select, close, new
+        self.tabs: list[Tab] = []
+        self.shown: int | None = None
+        self.hover: tuple = (None, False)  # (Nummer des Tabs oder "new", über seinem ✕)
+        self.font = tkfont.Font(root=self, family=FAMILY, size=9)
+        self._cells: list[tuple[int, float, float]] = []  # (Nummer, x, Breite)
+        self._cache: dict = {}
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Motion>", lambda e: self._set_hover(self._at(e.x)))
+        self.bind("<Leave>", lambda e: self._set_hover((None, False)))
+        self.bind("<Button-1>", self._click)
+        self.bind("<Button-2>", self._middle)
+        for key, step in (("<Left>", -1), ("<Right>", 1), ("<Home>", -99), ("<End>", 99)):
+            self.bind(key, lambda e, step=step: self.step(step))
+        self.bind("<Delete>", lambda e: self.shown and self.close(self.shown))
+        name_button(self, self._hint, lambda: app.theme.pal["look"]["tip"], self._span)
+
+    def update_tabs(self, tabs: list[Tab], shown: int | None):
+        self.tabs, self.shown = list(tabs), shown
+        self.draw()
+
+    def step(self, step: int):
+        """Mit den Pfeiltasten zum Tab daneben."""
+        numbers = [tab.number for tab in self.tabs]
+        if self.shown in numbers:
+            self.select(numbers[max(0, min(len(numbers) - 1, numbers.index(self.shown) + step))])
+
+    # ------------------------------------------------------------ Zeichnen
+
+    def draw(self):
+        self.delete("all")
+        p, s, w, h = self.app.theme.pal, self.s, self.winfo_width(), self.winfo_height()
+        self.configure(background=p["sidebar"], highlightbackground=p["sidebar"], highlightcolor=p["look"]["focus"])
+        self._cells = []
+        if w <= 1 or not self.tabs:
+            return
+        gap, size = round(3 * s), h - 2  # size: Höhe eines Tabs und Breite von +
+        width = min(round(190 * s), (w - 2 - size) // len(self.tabs) - gap)
+        x = 1
+        for tab in self.tabs:
+            self._cells.append((tab.number, x, width))
+            on, (at, cross) = tab.number == self.shown, self.hover
+            over = at == tab.number
+            fill = p["side_sel"] if on else p["side_hover"] if over else p["sidebar"]
+            if on or over:
+                rounded(self, self._cache, x, 1, width, size, round(8 * s), fill, p["sidebar"])
+            closing = (on or over) and width > 40 * s
+            if closing:
+                left = x + width - self._cross()
+                if cross and over:
+                    d = round(20 * s)
+                    rounded(self, self._cache, left + (self._cross() - d) / 2 - 2 * s, (h - d) / 2, d, d, round(6 * s),
+                            p["side_hover"] if on else p["side_sel"], fill)
+                self._icon("close", left + self._cross() / 2 - 2 * s, h / 2, "fg" if cross and over else "muted", 9)
+            room = width - 20 * s - (self._cross() - 8 * s if closing else 0)
+            self.create_text(x + 10 * s, h / 2, anchor="w", text=self._short(tab.name(), room), font=self.font,
+                             fill=p["fg"] if on or over else p["muted"])
+            x += width + gap
+        if len(self.tabs) < browser.MAX_TABS:
+            self._cells.append(("new", x, size))
+            if self.hover[0] == "new":
+                rounded(self, self._cache, x, 1, size, size, round(8 * s), p["side_hover"], p["sidebar"])
+            self._icon("add", x + size / 2, h / 2, "fg" if self.hover[0] == "new" else "muted", 13)
+
+    def _cross(self) -> float:
+        return 26 * self.s
+
+    def _icon(self, name: str, x: float, y: float, role: str, size: int):
+        if img := icons.image(name, role, size):
+            self.create_image(x, y, image=img)
+        else:
+            self.create_text(x, y, text=icons.GLYPHS[name][1], font=self.font, fill=self.app.theme.pal[role])
+
+    def _short(self, text: str, room: float) -> str:
+        if self.font.measure(text) <= room:
+            return text
+        while text and self.font.measure(text + "…") > room:
+            text = text[:-1]
+        return text.rstrip() + "…" if text else ""
+
+    # ------------------------------------------------------------ Maus
+
+    def _at(self, x: float) -> tuple:
+        for number, left, width in self._cells:
+            if left <= x < left + width:
+                return number, number != "new" and width > 40 * self.s and x >= left + width - self._cross()
+        return None, False
+
+    def _set_hover(self, hover: tuple):
+        if hover != self.hover:
+            self.hover = hover
+            self.configure(cursor="hand2" if hover[0] else "")
+            self.draw()
+            self.event_generate("<<Hover>>" if hover[0] else "<<Unhover>>")  # Hinweis zeigen bzw. weg
+
+    def _click(self, e):
+        number, cross = self._at(e.x)
+        if number == "new":
+            self.new()
+        elif number and cross:
+            self.close(number)
+        elif number and number != self.shown:
+            self.select(number)
+
+    def _middle(self, e):
+        number, _cross = self._at(e.x)
+        if number and number != "new":
+            self.close(number)
+
+    def _hint(self) -> str:
+        number, cross = self.hover
+        if number == "new":
+            return tr('Neuer Tab')
+        if cross:
+            return tr('Tab schließen')
+        return next((tab.name() for tab in self.tabs if tab.number == number), "")
+
+    def _span(self) -> tuple[float, float]:
+        """(x, Breite) dessen, worauf die Maus zeigt – dort steht der Hinweis."""
+        return next(((x, width) for number, x, width in self._cells if number == self.hover[0]), (0, self.winfo_width()))
 
 
 class BrowserPanel:
@@ -25,6 +171,8 @@ class BrowserPanel:
         self._closing = False
         s = self.s = app.ui_scale
         self.host = browser.Host(on_event=lambda msg: app.ui(self._on_event, msg))
+        self.tabs: list[Tab] = []
+        self.shown: int | None = None                 # Nummer des sichtbaren Tabs
         self.visible = False
         self.url_var = tk.StringVar()
         self._installing = False
@@ -35,11 +183,12 @@ class BrowserPanel:
         self.outer = ttk.Frame(app.root, style="Sidebar.TFrame", width=round(620 * s))
         self.outer.pack_propagate(False)
         self.sep = ttk.Separator(app.root, orient=tk.VERTICAL)
+        self.strip = TabStrip(app, self.outer, self.show_tab, self.close_tab, self.new_tab)
         head = self.head = ttk.Frame(self.outer, style="Sidebar.TFrame", padding=(8, 8, 8, 6))
         head.pack(side=tk.TOP, fill=tk.X)
-        for name, cmd in (("chev_left", lambda: self._nav("back")), ("chev_right", lambda: self._nav("forward")),
-                          ("refresh", lambda: self._nav("reload"))):
-            ttk.Button(head, style="Sidebar.TButton", width=3, command=cmd, **icons.only(name)).pack(side=tk.LEFT)
+        for name, where in (("chev_left", "back"), ("chev_right", "forward"), ("refresh", "reload")):
+            ttk.Button(head, style="Sidebar.TButton", width=3, command=lambda where=where: self.host.tell(
+                "go", tab=self.shown, where=where), **icons.only(name)).pack(side=tk.LEFT)
         ttk.Button(head, style="Sidebar.TButton", width=3, command=self.hide, **icons.only("close")).pack(
             side=tk.RIGHT)
         ttk.Button(head, style="Sidebar.TButton", width=3, command=self._external, **icons.only("globe")).pack(
@@ -47,6 +196,9 @@ class BrowserPanel:
         self.url_entry = ttk.Entry(head, textvariable=self.url_var)
         self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 0))
         self.url_entry.bind("<Return>", lambda e: self.navigate(self.url_var.get()))
+        for widget in (self.strip, self.url_entry):
+            widget.bind("<Control-t>", lambda e: self.new_tab() or "break")
+            widget.bind("<Control-w>", lambda e: self.close_tab(self.shown) or "break")
 
         # Hinweis, wenn das Modell auf den Nutzer wartet (Anmeldung, Captcha)
         self.banner = ttk.Frame(self.outer, style="Sidebar.TFrame", padding=(12, 4, 8, 8))
@@ -62,7 +214,7 @@ class BrowserPanel:
         # Fläche für den Browser; solange er (noch) nicht da ist, ein Hinweis darin
         self.view = app.theme.register_frame(tk.Frame(self.outer, borderwidth=0, highlightthickness=0))
         self.view.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        self.view.bind("<Configure>", lambda e: browser.fit(self.host.hwnd, e.width, e.height))
+        self.view.bind("<Configure>", lambda e: self._fit())
         self.note = ttk.Frame(self.view, padding=20)
         self.note_var = tk.StringVar()
         ttk.Label(self.note, textvariable=self.note_var, style="Muted.TLabel", wraplength=round(420 * s),
@@ -105,13 +257,15 @@ class BrowserPanel:
 
     # ------------------------------------------------------------ Browser starten, Ereignisse
 
-    def _show_note(self):
+    def _show_note(self, closed: bool = False):
         if not browser.available():
             self.note_var.set(tr('Für den Browser braucht Monhip die Zusatzbibliothek pywebview (einmalig, etwa 20 MB).')
                               if plattform.WINDOWS else
                               tr('Für den Browser braucht Monhip pywebview: sudo apt install {0}', browser.LINUX_PACKAGES))
             if plattform.WINDOWS:
                 self.install_btn.pack(pady=(12, 0))
+        elif closed:
+            self.note_var.set(tr('Der Browser ist zu. Gib oben eine Adresse ein, um ihn wieder zu öffnen.'))
         elif not browser.EMBED:
             self.note_var.set(tr('Der Browser öffnet sich unter Linux als eigenes Fenster.'))
             self.install_btn.pack_forget()
@@ -128,7 +282,7 @@ class BrowserPanel:
         size = (round(MAX_WIDTH * self.s * 0.8), root.winfo_height())
         pos = (root.winfo_rootx() + root.winfo_width(), root.winfo_rooty())  # Linux: rechts neben Monhip
         try:
-            self.host.start(size=size, pos=pos, start_page=browser.start_page(self.app.theme.pal))
+            self.host.start(self.app.theme.pal, size, pos, self.app.cfg["web_decline_cookies"])
         except OSError as e:
             self.note_var.set(tr('Der Browser ließ sich nicht starten: {0}', e))
             return
@@ -138,16 +292,86 @@ class BrowserPanel:
         """Ereignisse des Browsers (im Tk-Thread)."""
         if self._closing:
             return
-        event = msg.get("event")
-        if event == "ready" and browser.EMBED and self.host.hwnd:
+        event, tab = msg.get("event"), self.tab(msg.get("tab"))
+        if event == "tab":
+            self._add_tab(msg)
+        elif event in ("loaded", "title") and tab:
+            tab.url, tab.title = msg.get("url") or "", msg.get("title") or ""
+            if tab.number == self.shown:
+                self._show_address()
+            self.strip.update_tabs(self.tabs, self.shown)
+        elif event == "closed" and tab:
+            self._remove_tab(tab)
+        elif event == "exit":
+            self.tabs, self.shown = [], None
+            self.strip.pack_forget()
+            self.url_var.set("")
+            self._show_note(closed=True)
+
+    # ------------------------------------------------------------ Tabs
+
+    def tab(self, number: int | None) -> Tab | None:
+        return next((tab for tab in self.tabs if tab.number == number), None)
+
+    def _add_tab(self, msg: dict):
+        tab = Tab(msg["tab"], msg.get("hwnd"), msg.get("opener"))
+        at = next((i + 1 for i, other in enumerate(self.tabs) if other.number == tab.opener), len(self.tabs))
+        while tab.opener and at < len(self.tabs) and self.tabs[at].opener == tab.opener:
+            at += 1  # neben die Seite, die ihn geöffnet hat, hinter deren übrige
+        self.tabs.insert(at, tab)
+        browser.embed(tab.hwnd, self.view.winfo_id())
+        if not self.strip.winfo_manager():
+            self.strip.pack(side=tk.TOP, fill=tk.X, before=self.head, padx=round(8 * self.s), pady=(round(6 * self.s), 0))
+        if msg.get("front", True) or self.shown is None:
+            self.show_tab(tab.number)
+        self.strip.update_tabs(self.tabs, self.shown)
+
+    def _remove_tab(self, tab: Tab):
+        at = self.tabs.index(tab)
+        self.tabs.remove(tab)
+        if tab.number == self.shown and self.tabs:  # zurück zur Seite, die ihn geöffnet hat, sonst zum Nachbarn
+            self.show_tab(tab.opener if self.tab(tab.opener) else self.tabs[min(at, len(self.tabs) - 1)].number)
+        self.strip.update_tabs(self.tabs, self.shown)
+
+    def show_tab(self, number: int):
+        tab, before = self.tab(number), self.tab(self.shown)
+        if tab is None:
+            return
+        self.shown = number
+        if browser.EMBED:
+            self._fit()
+            browser.show(tab.hwnd)
+            if before and before is not tab:
+                browser.show(before.hwnd, False)
             self.note.place_forget()
-            browser.embed(self.host.hwnd, self.view.winfo_id())
-            browser.fit(self.host.hwnd, self.view.winfo_width(), self.view.winfo_height())
-        elif event == "loaded":
-            if self.app.root.focus_get() is not self.url_entry:
-                self.url_var.set("" if msg.get("url") == "about:blank" else msg.get("url", ""))
-        elif event in ("closed", "exit"):
-            self._show_note()
+        self.host.tell("show", tab=number)
+        self._show_address(switched=True)
+        self.strip.update_tabs(self.tabs, number)
+
+    def new_tab(self):
+        self.show()
+        if len(self.tabs) < browser.MAX_TABS:
+            self.host.tell("new")
+            self.url_entry.focus_set()
+
+    def close_tab(self, number: int | None):
+        """Der letzte Tab bleibt offen und zeigt wieder die Startseite."""
+        if number:
+            self.host.tell("close", tab=number)
+
+    def _fit(self):
+        if tab := self.tab(self.shown):
+            browser.fit(tab.hwnd, self.view.winfo_width(), self.view.winfo_height())
+
+    def _show_address(self, switched: bool = False):
+        """Adresse des sichtbaren Tabs – außer der Nutzer tippt dort gerade und ist noch im selben Tab."""
+        tab = self.tab(self.shown)
+        if tab and (switched or str(self.app.root.tk.call("focus")) != str(self.url_entry)):
+            self.url_var.set("" if tab.url == "about:blank" else tab.url)
+
+    def refresh_theme(self):
+        self.strip.draw()
+        self.host.write_start_page(self.app.theme.pal)
 
     def install(self):
         if self._installing:
@@ -178,18 +402,7 @@ class BrowserPanel:
         self.url_var.set(url)
         self.show()
         self.app.root.focus_set()
-        if self.host.running():
-            threading.Thread(target=self._quiet, args=("open",), kwargs={"url": url}, daemon=True).start()
-
-    def _nav(self, op: str):
-        if self.host.running():
-            threading.Thread(target=self._quiet, args=(op,), daemon=True).start()
-
-    def _quiet(self, op: str, **args):
-        try:
-            self.host.request(op, **args)
-        except ToolError:
-            pass
+        self.host.tell("go", tab=self.shown, where=url)
 
     def _external(self):
         url = self.url_var.get().strip()
@@ -221,7 +434,14 @@ class BrowserTools:
     def __init__(self, panel: BrowserPanel):
         self.panel = panel
         self.app = panel.app
-        self.page: dict = {}   # zuletzt gelesene Seite (für die Bestätigung: was wird geklickt?)
+        self.pages: dict[int, dict] = {}   # zuletzt gelesene Seite je Tab (für die Bestätigung: was wird geklickt?)
+        self.tab: int | None = None        # Tab, den das Modell zuletzt gelesen hat
+        self.working = False               # hat es in dieser Antwort schon einen Tab benutzt?
+        self.stop: threading.Event | None = None
+
+    def begin(self, stop: threading.Event | None):
+        """Neue Antwort: Das Modell beginnt in dem Tab, den der Nutzer gerade sieht. stop bricht das Warten ab."""
+        self.stop, self.working = stop, False
 
     def is_open(self) -> bool:
         """Ist die Seitenleiste gerade offen? Dann soll das Modell den Browser auch für Suchen nehmen."""
@@ -238,49 +458,106 @@ class BrowserTools:
             self.app.ui(lambda: (self.panel.show(), started.set()))
             started.wait(10)
 
-    def open(self, url: str) -> str:
+    def _request(self, op: str, **args) -> dict:
+        return self.panel.host.request(op, stop=self.stop, **args) or {}
+
+    def _number(self, tab) -> int | None:
+        """Nummer eines offenen Tabs; ohne Angabe der, in dem das Modell gerade arbeitet, sonst der sichtbare (None)."""
+        numbers = [t.number for t in self.panel.tabs]
+        if tab in (None, ""):
+            return self.tab if self.working and self.tab in numbers else None
+        try:
+            number = int(tab)
+        except (TypeError, ValueError):
+            raise ToolError(f"tab ist die Nummer eines Tabs, nicht {tab!r}.") from None
+        if number not in numbers:
+            raise ToolError(f"Tab {number} gibt es nicht (mehr). {self._open_tabs()}")
+        return number
+
+    def _open_tabs(self) -> str:
+        return browser.tab_list(self._request("tabs").get("tabs") or [], self.panel.shown)
+
+    def _front(self, tab: int | None):
+        """Der Nutzer sieht den Tab, in dem das Modell arbeitet."""
+        if tab and tab != self.panel.shown:
+            self.app.ui(self.panel.show_tab, tab)
+
+    def open(self, url: str, new_tab: bool = False) -> str:
         url = browser.normalize_url(url)
         self._ensure()
-        self.app.ui(self.panel.url_var.set, url)
-        result = self.panel.host.request("open", url=url)
-        text = self.read()
+        tab = self._number(None)
+        if new_tab:
+            tabs = self._request("tabs").get("tabs") or []
+            if len(tabs) > 1 or tabs and tabs[0].get("url") not in ("", "about:blank"):  # sonst ist noch einer frei
+                tab = self._request("new").get("tab")
+        self._front(tab)
+        result = self._request("open", tab=tab, url=url, timeout=60)
+        text = self.read(tab=result.get("tab"))
         return text if result.get("loaded") else "Hinweis: Die Seite lädt noch.\n\n" + text
 
-    def read(self, start: int = 0) -> str:
+    def read(self, start: int = 0, tab=None) -> str:
         self._ensure()
-        self.page = self.panel.host.request("read") or {}
-        if not self.page.get("title") and not (self.page.get("text") or "").strip():  # lädt gerade (Weiterleitung)
-            self.panel.host.request("settle", timeout=10)
-            self.page = self.panel.host.request("read") or {}
-        return browser.page_text(self.page, start)
+        number = self._number(tab)
+        self._front(number)
+        page = self._request("read", tab=number)
+        if not page.get("title") and not (page.get("text") or "").strip():  # lädt gerade (Weiterleitung)
+            self._request("settle", tab=number)
+            page = self._request("read", tab=number)
+        self.tab, self.working = page.get("tab"), True
+        self.pages[self.tab] = page
+        return browser.page_text(page, start)
 
-    def describe(self, nr) -> str:
+    def tabs(self, action: str, tab=None) -> str:
+        """Offene Tabs zeigen, zu einem wechseln oder einen schließen."""
+        self._ensure()
+        action = str(action or "").strip().lower()
+        if action.startswith("wechs"):
+            return self.read(tab=tab)
+        if action.startswith("schl"):
+            number = self._number(tab) or self.panel.shown
+            self.pages.pop(number, None)
+            left = self._request("close", tab=number).get("tabs") or []
+            return f"Tab {number} geschlossen. " + browser.tab_list(left)
+        return self._open_tabs()
+
+    def describe(self, nr, tab=None) -> str:
         """Was hinter Nummer nr steckt – für die Rückfrage vor dem Klicken bzw. Eingeben."""
-        item = next((i for i in self.page.get("items") or [] if i.get("nr") == int(nr)), None)
-        where = f"{self.page.get('title') or ''}\n{self.page.get('url') or ''}".strip()
+        page = self.pages.get(self._number(tab) or self.tab, {})
+        item = next((i for i in page.get("items") or [] if i.get("nr") == int(nr)), None)
+        where = f"{page.get('title') or ''}\n{page.get('url') or ''}".strip()
         if not item:
             return f"[{nr}]\n{where}"
         return f"[{nr}] {browser.KINDS.get(item.get('kind'), 'Element')}: {item.get('label') or ''}\n{where}"
 
-    def click(self, nr) -> str:
+    def _act(self, op: str, tab, **args) -> tuple[dict, int | None]:
+        """Klick oder Eingabe in dem Tab, aus dem die Nummer stammt. → (Ergebnis, Tab, in dem es weitergeht)"""
         self._ensure()
-        out = self.panel.host.request("click", nr=int(nr))
-        if out.get("result") == "missing":
-            raise ToolError(f"Element [{nr}] gibt es nicht (mehr) – erst browser_lesen.")
-        return ("Geklickt." if not out.get("navigated") else "Geklickt, neue Seite geladen.") + "\n\n" + self.read()
-
-    def type(self, nr, text: str, enter: bool = False) -> str:
-        self._ensure()
-        out = self.panel.host.request("type", nr=int(nr), text=str(text), enter=bool(enter))
+        number = self._number(tab) or (self.tab if self.panel.tab(self.tab) else None)
+        self._front(number)
+        out = self._request(op, tab=number, **args)
         if out.get("result") == "password":
             raise ToolError("Passwörter gibt der Nutzer selbst ein – bitte ihn mit browser_nutzer_fragen.")
         if out.get("result") == "missing":
-            raise ToolError(f"Element [{nr}] gibt es nicht (mehr) – erst browser_lesen.")
-        return "Eingegeben." + ("\n\n" + self.read() if enter else "")
+            raise ToolError(f"Element [{args['nr']}] gibt es nicht (mehr) – erst browser_lesen.")
+        opened = (out.get("opened") or [None])[-1]
+        if opened:
+            self._request("settle", tab=opened)
+        return out, opened or number
+
+    def click(self, nr, tab=None) -> str:
+        out, number = self._act("click", tab, nr=int(nr))
+        done = (f"Geklickt, neuer Tab {number} geöffnet." if out.get("opened") else
+                "Geklickt, neue Seite geladen." if out.get("navigated") else "Geklickt.")
+        return f"{done}\n\n{self.read(tab=number)}"
+
+    def type(self, nr, text: str, enter: bool = False, tab=None) -> str:
+        _out, number = self._act("type", tab, nr=int(nr), text=str(text), enter=bool(enter))
+        return "Eingegeben." + (f"\n\n{self.read(tab=number)}" if enter else "")
 
     def ask_user(self, message: str, stop: threading.Event | None = None) -> str:
         """Hinweis zeigen und warten, bis der Nutzer „Fertig – weiter“ oder „Abbrechen“ drückt (oder gestoppt wird)."""
         self._ensure()
+        self._front(self._number(None))
         answer = threading.Event()
         self.app.ui(self.panel.ask, str(message).strip() or tr('Bitte im Browser weitermachen.'), answer)
         while not answer.wait(0.25):

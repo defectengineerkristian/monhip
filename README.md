@@ -7,12 +7,13 @@ Models, chats and files stay on your own computer.
 
 - **Chat** with GGUF models – including images, PDFs, Office files and code. A slider sets how much the model thinks,
   with the levels it actually supports. Long chats reopen without being read in again.
-- **Web:** search with sources (optionally via Tor) and a browser in the side panel that you share with the AI.
+- **Web:** search with sources (optionally via Tor) and a browser with tabs in the side panel that you share with the AI
+  and that declines cookie notices for you.
 - **Tools** for files, Office documents, Python, shell, Git, connected devices, the home network and for decompiling
   programs (EXE, DLL …) – each action can require your confirmation. The AI asks you when something is unclear, looks at
   the web pages it builds, checks its code and can write its own tools, which you approve.
 - **Media:** create, edit and upscale images, make short videos and 3D models (GLB, STL).
-- **Speech:** dictation, answers read aloud, conversation mode, audiobooks from PDFs.
+- **Speech:** dictation, answers read aloud, audiobooks from PDFs.
 - **Teamwork:** rooms with other people and their AIs, with shared files and tasks.
 - **Compute station:** use a strong PC's models from your other computers.
 - **Connections:** both work at home, over a VPN, or directly and encrypted over the Internet without one.

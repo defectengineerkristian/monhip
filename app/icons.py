@@ -28,14 +28,14 @@ GLYPHS = {
     "delete": ("\ue74d", "✕"), "dot": ("\uea3b", "●"), "download": ("\ue896", "⬇"), "edit": ("\ue70f", "✎"),
     "folder": ("\ue8b7", "📁"), "globe": ("\ue774", "🌐"), "help": ("\ue9ce", "?"), "history": ("\ue81c", "≡"),
     "info": ("\ue946", "i"), "join": ("\ue8fa", "→"), "keyboard": ("\ue765", "⌨"),
-    "list": ("\ue8fd", "☰"), "mic": ("\ue720", "🎤"),
+    "list": ("\ue8fd", "☰"),
     "page": ("\ue7c3", "▤"), "paste": ("\ue77f", "📋"),
     "person": ("\ue77b", "●"), "photo": ("\ue91b", "▣"), "pin": ("\ue718", "✦"),
     "play": ("\ue768", "▶"), "refresh": ("\ue72c", "↻"), "reply": ("\ue97a", "↳"), "robot": ("\ue99a", "✦"),
     "search": ("\ue721", "⌕"), "settings": ("\ue713", "⚙"), "shield": ("\uea18", "✓"), "star": ("\ue734", "★"),
     "stop": ("\uee95", "■"), "tasks": ("\ue9d5", "≡"), "terminal": ("\ue756", "❯"), "think": ("\uea80", "✻"),
     "undo": ("\ue7a7", "↶"), "upload": ("\ue898", "⬆"), "warning": ("\ue7ba", "!"), "cross": ("\ue711", "✗"),
-    "speaker": ("\ue767", "🔊"), "headset": ("\ue95b", "🎧"), "zoom": ("\ue8a3", "⊕"),
+    "speaker": ("\ue767", "🔊"), "zoom": ("\ue8a3", "⊕"),
 }
 
 # Linux: Name → Symbol aus Fluent UI System Icons. In MonhipIcons.ttf in dieser Reihenfolge ab U+E000 – nur am
@@ -48,7 +48,7 @@ FLUENT = {
     "dot": "circle_20_filled", "download": "arrow_download_20_regular", "edit": "edit_20_regular",
     "folder": "folder_20_regular", "globe": "globe_20_regular", "help": "question_circle_20_regular",
     "history": "history_20_regular", "info": "info_20_regular", "join": "person_add_20_regular",
-    "keyboard": "keyboard_20_regular", "list": "text_bullet_list_ltr_20_regular", "mic": "mic_20_regular",
+    "keyboard": "keyboard_20_regular", "list": "text_bullet_list_ltr_20_regular",
     "page": "document_20_regular", "paste": "clipboard_paste_20_regular", "person": "person_20_regular",
     "photo": "image_20_regular", "pin": "pin_20_regular", "play": "play_20_regular",
     "refresh": "arrow_clockwise_20_regular", "reply": "arrow_reply_20_regular", "robot": "bot_20_regular",
@@ -56,7 +56,7 @@ FLUENT = {
     "star": "star_20_regular", "stop": "stop_20_filled", "tasks": "task_list_ltr_20_regular",
     "terminal": "window_console_20_regular", "think": "brain_circuit_20_regular", "undo": "arrow_undo_20_regular",
     "upload": "arrow_upload_20_regular", "warning": "warning_20_regular", "cross": "dismiss_20_regular",
-    "speaker": "speaker_2_20_regular", "headset": "headset_20_regular", "zoom": "zoom_in_20_regular",
+    "speaker": "speaker_2_20_regular", "zoom": "zoom_in_20_regular",
 }
 _LINUX_CHARS = {name: chr(0xE000 + i) for i, name in enumerate(FLUENT)}
 

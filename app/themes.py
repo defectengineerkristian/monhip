@@ -529,9 +529,14 @@ class ThemeManager:
         self._round("MS.Composer.field", 20, p["bg"], [(None, paper, look["composer"])])
         s.layout("Composer.TFrame", [("MS.Composer.field", {"sticky": "nswe"})])
         s.configure("Composer.TFrame", background=paper)
+        self._round("MS.Composer.thumb", 4, paper, [
+            ("pressed", look["composer"], look["composer"]), ("active", look["composer"], look["composer"]),
+            (None, p["hover"], p["hover"])], padding=0, mid=32, wide=4)
+        s.layout("Composer.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("MS.Composer.thumb", {"expand": "1", "sticky": "nswe"})]})])
         s.layout("Send.TButton", [("Button.padding", {"sticky": "nswe", "children": [  # nur der Kreis, ohne Kasten
             ("Button.label", {"sticky": "nswe"})]})])
-        s.configure("Send.TButton", background=paper, padding=3)
+        s.configure("Send.TButton", background=paper, foreground=ink, padding=3, font=FONT)
         for name, under, fill, border, radius, pad in [
                 ("Tool", paper, paper, paper, 12, (7, 6)),
                 ("Header", p["bg"], p["bg"], p["bg"], 9, (7, 6)),

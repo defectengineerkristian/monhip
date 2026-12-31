@@ -159,10 +159,8 @@ class Design(unittest.TestCase):
             before = v.t.get("1.0", "end")
             for theme in ("mint", "day", "dark"):
                 select(theme)
-                app.set_mode("room")
-                self.assertFalse(app.talk_btn.winfo_manager())
-                app.set_mode("chat")
-                self.assertTrue(app.talk_btn.winfo_manager())
+                for mode in ("room", "chat"):
+                    app.set_mode(mode)
             self.assertEqual(before, v.t.get("1.0", "end"))
             self.assertEqual(len(v.single.buttons), 3)
             self.assertEqual(app.input.get("1.0", "end-1c"), "Entwurf")
@@ -179,11 +177,70 @@ class Design(unittest.TestCase):
             tag = next(t for t in v.t.tag_names() if t.startswith("tbl:"))
             stop = int(str(root.tk.splitlist(v.t.tag_cget(tag, "tabs"))[0]))
             self.assertGreater(stop, v.f_base.measure("Monhip"))
+            self.check_input(app, root)
+            self.check_dictation(app, root)
             self.check_think_slider(app, root)
             self.check_loaded(app, root)
             self.assertEqual(errors, [])
         finally:
             app.on_close()
+
+    def check_input(self, app, root):
+        """Die Eingabe ist eine Zeile hoch und wächst mit dem Text; ist er zu lang, kommt ein Scrollbalken."""
+        field = app.input
+
+        def look(text):
+            field.delete("1.0", "end")
+            field.insert("1.0", text)
+            root.update()
+            return int(field.cget("height")), bool(field.bar.winfo_ismapped())
+
+        before = field.get("1.0", "end-1c")
+        for text, shown in (("", (1, False)), ("kurz", (1, False)), ("a\nb\nc", (3, False)), ("a\n", (2, False)),
+                            ("\n".join("abcde"), (5, False))):
+            self.assertEqual(look(text), shown, text)
+        self.assertGreater(look("viele Wörter in einem Absatz " * 12)[0], 1)  # Umbrüche zählen mit
+        most, bar = look("Zeile\n" * 60)
+        self.assertTrue(bar)
+        self.assertTrue(5 <= most <= field.most, most)
+        self.assertGreaterEqual(field.bar.winfo_rootx(), field.winfo_rootx() + field.winfo_width())
+        self.assertLessEqual(field.bar.winfo_rootx() + field.bar.winfo_width(),
+                             app._inp_frame.winfo_rootx() + app._inp_frame.winfo_width())
+        self.assertEqual(look("wieder kurz"), (1, False))
+        self.assertEqual(look(before), (1, False))
+
+    def check_dictation(self, app, root):
+        """Das Mikrofon steht rund und gleich groß links neben „Senden“ und zeigt Aufnahme und Abschreiben."""
+        from types import SimpleNamespace
+        from i18n import tr
+        mic, send = app.mic_btn, app.send_btn
+        self.assertEqual(mic.winfo_rootx() + mic.winfo_width(), send.winfo_rootx())
+        self.assertEqual((mic.winfo_width(), mic.winfo_height(), mic.winfo_rooty()),
+                         (send.winfo_width(), send.winfo_height(), send.winfo_rooty()))
+        self.assertEqual((mic.cget("style"), str(mic.cget("compound"))), (send.cget("style"), "image"))
+        idle = str(mic.cget("image"))
+        for active, writing, label, hint in ((True, False, "1:05", tr('Aufnahme beenden und abschreiben')),
+                                             (False, True, None, tr('Schreibe die Aufnahme ab …'))):
+            with mock.patch.object(app, "recorder", SimpleNamespace(active=active, seconds=lambda: 65.4)), \
+                    mock.patch.object(app, "_transcribing", writing):
+                app.show_mic()
+                root.update()
+                self.assertEqual(app.mic_hint(), hint)
+                self.assertNotEqual(str(mic.cget("image")), idle)
+                if label:
+                    self.assertEqual((mic.cget("text"), str(mic.cget("compound"))), (label, "right"))
+        before = app.input.get("1.0", "end-1c")
+        app.input.mark_set("insert", "end")
+        app._dictated(" Hallo \n Welt ", None)
+        self.assertEqual(app.input.get("1.0", "end-1c"), before + " Hallo Welt")
+        app._dictated("viele Wörter " * 400, None)
+        root.update()
+        self.assertTrue(app.input.dlineinfo("insert"))  # auch bei langem Text ist zu sehen, wo es weitergeht
+        self.assertEqual(app.input.yview()[1], 1)
+        app.input.delete("1.0", "end")
+        app.input.insert("1.0", before)
+        self.assertEqual((str(mic.cget("image")), app.mic_hint()), (idle, tr("Diktieren")))
+        self.assertFalse(app._transcribing)
 
     def check_loaded(self, app, root):
         """Oben steht das geladene Modell; der Kontext nur unter der Eingabe."""

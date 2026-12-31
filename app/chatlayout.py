@@ -1,5 +1,5 @@
-"""Chatansicht: Knöpfe unter den Antworten, runder Senden-Knopf, Hinweise und die Breite von Kopfzeile und Eingabe.
-Farben: themes.THEMES[…]["look"]."""
+"""Chatansicht: Knöpfe unter den Antworten, die runden Knöpfe der Eingabe, Hinweise und die Breite von Kopfzeile und
+Eingabe. Farben: themes.THEMES[…]["look"]."""
 import functools
 import math
 import tkinter as tk
@@ -13,43 +13,52 @@ from themes import FAMILY, mix, mix_hex, pixels, rgb
 from widgets import bind_wheel
 
 
-@functools.lru_cache(maxsize=12)
-def _send_png(size, stop, under, colors, glyph, shade=None):
-    """Runder Senden-Knopf mit Pfeil bzw. Stopp, kantengeglättet. shade: dunkler bei Fokus."""
-    paper, white = rgb(under), rgb(glyph)
-    left, right = ((mix(rgb(c), rgb(shade), 0.6) if shade else rgb(c)) for c in colors)
-    half, pen = size / 2, 0.031 * size
-    lines = [(x * size, y * size, vx * size, vy * size, (vx * vx + vy * vy) * size * size)
-             for x, y, vx, vy in ((0, 0.21, 0, -0.42), (0, -0.21, -0.18, 0.18), (0, -0.21, 0.18, 0.18))]
+@functools.lru_cache(maxsize=24)
+def _round_png(size, kind, under, colors, ink):
+    """Runder Knopf, kantengeglättet: Kreis im Verlauf colors auf der Farbe under, darin das Zeichen kind."""
+    paper, ink, (left, right) = rgb(under), rgb(ink), map(rgb, colors)
+    half, mark = size / 2, _mark(kind, size)
     reach = 0.33 * size  # weiter außen liegt kein Teil des Zeichens
 
     def pixel(x, y):
         dx, dy = x - half, y - half
-        ax, ay = abs(dx), abs(dy)
-        edge = half - math.hypot(ax, ay) + 0.5
+        edge = half - math.hypot(dx, dy) + 0.5
         if edge <= 0:
             return paper
         color = mix(left, right, (x + y) / (size * 2))
-        if ax < reach and ay < reach:
-            if stop:
-                ink = 0.16 * size - max(ax, ay) + 0.5
-            else:
-                near = reach
-                for lx, ly, vx, vy, square in lines:
-                    px, py = dx - lx, dy - ly
-                    t = min(1, max(0, (vx * px + vy * py) / square))
-                    near = min(near, math.hypot(px - t * vx, py - t * vy))
-                ink = pen - near + 0.5
-            if ink > 0:
-                color = mix(color, white, min(1, ink))
+        if abs(dx) < reach and abs(dy) < reach and (cover := mark(dx, dy) + 0.5) > 0:
+            color = mix(color, ink, min(1, cover))
         return color if edge >= 1 else mix(paper, color, edge)
 
     return png(size, size, pixels(size, size, pixel))
 
 
-def name_button(button, label, colors):
+def _mark(kind, size):
+    """Zeichen eines runden Knopfs: Funktion (x, y ab der Mitte) → Pixel, die der Punkt innerhalb liegt."""
+    def line(x, y, ax, ay, bx, by):  # Abstand zur Strecke a–b
+        vx, vy = bx - ax, by - ay
+        t = min(1, max(0, (vx * (x - ax) + vy * (y - ay)) / (vx * vx + vy * vy)))
+        return math.hypot(x - ax - t * vx, y - ay - t * vy)
+
+    if kind == "stop":
+        return lambda x, y: 0.16 * size - max(abs(x), abs(y))
+    if kind == "wait":  # drei Punkte
+        gap = 0.13 * size
+        return lambda x, y: 0.04 * size - math.hypot(min(abs(x), abs(abs(x) - gap)), y)
+    if kind == "mic":
+        u = 0.022 * size
+
+        def mic(x, y):
+            bow = abs(math.hypot(x, y) - 7 * u) if y > 0 else math.hypot(abs(x) - 7 * u, max(0, -y - 2 * u))
+            return 1.1 * u - min(abs(line(x, y, 0, -7 * u, 0, 0) - 3 * u), bow, line(x, y, 0, 7 * u, 0, 10 * u))
+        return mic
+    top, wing = 0.21 * size, 0.18 * size  # Pfeil nach oben, spiegelgleich
+    return lambda x, y: 0.031 * size - min(line(x, y, 0, top, 0, -top), line(abs(x), y, 0, -top, wing, wing - top))
+
+
+def name_button(button, label, colors, span=None):
     """Sprechender ttk-Text auch bei compound=image. Hinweis bei Fokus oder Maus; colors() → (Fläche, Schrift). label
-    darf eine Funktion sein, die den Hinweis liefert."""
+    darf eine Funktion sein, die den Hinweis liefert; span() → (x, Breite) der Stelle, über der er stehen soll."""
     if not callable(label) and button.cget("image"):
         button.configure(text=label)
     tip = timer = None
@@ -76,7 +85,8 @@ def name_button(button, label, colors):
         paper, ink = colors()
         tk.Label(tip, text=text, bg=paper, fg=ink, font=(FAMILY, 9), padx=8, pady=4, justify=tk.LEFT).pack()
         tip.update_idletasks()
-        x = button.winfo_rootx() + (button.winfo_width() - tip.winfo_reqwidth()) // 2
+        left, width = span() if span else (0, button.winfo_width())
+        x = button.winfo_rootx() + round(left + (width - tip.winfo_reqwidth()) / 2)
         y = button.winfo_rooty() - tip.winfo_reqheight() - 5
         if y < 0:
             y = button.winfo_rooty() + button.winfo_height() + 5
@@ -89,7 +99,7 @@ def name_button(button, label, colors):
 
     for event in ("<Enter>", "<FocusIn>", "<<Hover>>"):
         button.bind(event, schedule, add="+")
-    for event in ("<Leave>", "<FocusOut>", "<ButtonPress>", "<Unmap>", "<Escape>"):
+    for event in ("<Leave>", "<FocusOut>", "<ButtonPress>", "<Unmap>", "<Escape>", "<<Unhover>>"):
         button.bind(event, hide, add="+")
 
 
@@ -100,24 +110,27 @@ class Layout:
         self.app = app
         self.pal = None
         self.compact = False
-        self.send_images = {}
+        self.images = {}  # Bilder der runden Knöpfe
         for btn, label in ((app.unload_btn, tr("Modell entladen")), (app.sources_btn, tr("Quellen & Recherche")),
                            (app.browser_btn, tr("Browser")), (app.attach_btn, tr("Dateien anhängen")),
-                           (app.mic_btn, tr("Diktieren")), (app.talk_btn, tr("Gesprächsmodus")),
-                           (app.send_btn, tr("Senden"))):
+                           (app.mic_btn, app.mic_hint), (app.send_btn, tr("Senden"))):
             name_button(btn, label, lambda: self.pal["look"]["tip"])
         name_button(app.think_bar, app.think_hint, lambda: self.pal["look"]["tip"])
         name_button(app.think_btn, lambda: "" if app.think_bar.open else app.think_hint(), lambda: self.pal["look"]["tip"])
         app.main_content.bind("<Configure>", lambda e: self.align(e.width), add="+")
 
-    def send_image(self, stop):
-        if stop not in self.send_images:
-            look, size = self.pal["look"], round(38 * self.app.ui_scale)
-            normal, active = [tk.PhotoImage(master=self.app.root, format="png", data=_send_png(
-                size, stop, self.pal["surface"], look["send"], look["glyph"], shade))
-                for shade in (None, look["send_focus"])]
-            self.send_images[stop] = (normal, "active", active, "focus", active)
-        return self.send_images[stop]
+    def round_image(self, kind):
+        """Bilder eines runden Knopfs: send und stop in der Farbe des Designs, mic, record und wait (Diktieren) ruhig."""
+        if kind not in self.images:
+            p, look, size = self.pal, self.pal["look"], round(38 * self.app.ui_scale)
+            if kind in ("send", "stop"):
+                fills, ink = (look["send"], tuple(mix_hex(c, look["send_focus"], 0.6) for c in look["send"])), look["glyph"]
+            else:
+                fills, ink = ((p["raised"],) * 2, (p["hover"],) * 2), look["label"] if kind == "record" else p["fg"]
+            normal, active = [tk.PhotoImage(master=self.app.root, format="png", data=_round_png(
+                size, "stop" if kind == "record" else kind, p["surface"], fill, ink)) for fill in fills]
+            self.images[kind] = (normal, "active", active, "focus", active)
+        return self.images[kind]
 
     def _header(self, compact):
         if self.compact == compact:
@@ -141,6 +154,7 @@ class Layout:
         for w in (a._inp_frame, a.attach_bar, a.question.bar, a._meter):
             if w.winfo_manager():
                 w.pack_configure(padx=(margin, margin + sb))
+        a.input.fit()  # die Fensterhöhe begrenzt sie
 
     def apply(self, pal):
         a = self.app
@@ -151,8 +165,9 @@ class Layout:
                                muted=pal["muted"])
         if self.pal is not pal:
             self.pal = pal
-            _keep, self.send_images = self.send_images, {}  # leben, bis der Knopf ein neues Bild hat (sonst Tk-Fehler)
+            _keep, self.images = self.images, {}  # leben, bis die Knöpfe neue Bilder haben (sonst Tk-Fehler)
             a.refresh_send()
+            a.show_mic()
 
 
 class SingleChat:

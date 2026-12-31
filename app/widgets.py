@@ -1,5 +1,5 @@
-"""Eigene Bedienelemente: Felder mit Scrollbalken, abgerundete Rechtecke, ModeSwitch, LevelSlider, PopupMenu,
-EditMenu."""
+"""Eigene Bedienelemente: Felder mit Scrollbalken, GrowingText, abgerundete Rechtecke, ModeSwitch, LevelSlider,
+PopupMenu, EditMenu."""
 
 import ctypes
 import math
@@ -74,6 +74,55 @@ def scrolled(parent, widget=tk.Text, **kw):
     sb.pack(side=tk.RIGHT, fill=tk.Y)
     w.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
     return frame, w
+
+
+class GrowingText(tk.Text):
+    """Eingabefeld, das mit dem Text wächst: anfangs eine Zeile hoch, höchstens most Zeilen und ein Drittel des Fensters.
+    Ist der Text länger, steht rechts daneben ein Scrollbalken (dafür Platz lassen)."""
+
+    def __init__(self, parent, most: int = 10, **kw):
+        super().__init__(parent, height=1, **kw)
+        self.most = most
+        self.bar = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.yview, style="Composer.Vertical.TScrollbar")
+        self.configure(yscrollcommand=self.bar.set)
+        self._line = tkfont.Font(root=self, font=self.cget("font")).metrics("linespace")
+        self._wide = 0
+        self.bind("<<Modified>>", self._changed)
+        self.bind("<Configure>", self._resized)
+
+    def _changed(self, _e):
+        if self.edit_modified():
+            self.edit_modified(False)  # sonst meldet Tk die nächste Änderung nicht
+            self.fit()
+
+    def _resized(self, e):
+        if e.width != self._wide:  # andere Breite, andere Umbrüche
+            self._wide = e.width
+            self.fit()
+
+    def _lines(self, most: int) -> int:
+        """Zeilen samt Umbrüchen, höchstens most + 1. Gezählt wird nur, wenn nicht alles zu sehen ist (das kostet)."""
+        first, last = self.dlineinfo("1.0"), self.dlineinfo("end-1c")
+        if first and last:
+            return round((last[1] - first[1]) / self._line) + 1
+        if self.compare(f"1.0 + {most} display lines", "<=", "end-1c"):
+            return most + 1
+        wraps = self.tk.call(self._w, "count", "-displaylines", "1.0", "end-1c")
+        return 1 + int((wraps[0] if isinstance(wraps, tuple) else wraps) or 0)
+
+    def fit(self):
+        """Höhe an den Text anpassen."""
+        if self.winfo_width() <= 1:  # noch nicht angezeigt
+            return
+        most = max(2, min(self.most, self.winfo_toplevel().winfo_height() // (3 * self._line)))
+        lines = self._lines(most)
+        if int(self.cget("height")) != min(lines, most):
+            self.configure(height=min(lines, most))
+        if lines > most:
+            self.bar.place(in_=self, relx=1, relheight=1, bordermode="outside")
+        else:
+            self.bar.place_forget()
+            self.yview_moveto(0)
 
 
 def _pixel(under: str, fill: str, outline: str | None, width: int, r: int, d: float) -> str:

@@ -9,7 +9,8 @@ Models, chats and files stay on your own computer.
   with the levels it actually supports. Long chats reopen without being read in again.
 - **Web:** search with sources (optionally via Tor) and a browser in the side panel that you share with the AI.
 - **Tools** for files, Office documents, Python, shell, Git, connected devices, the home network and for decompiling
-  programs (EXE, DLL …) – each action can require your confirmation.
+  programs (EXE, DLL …) – each action can require your confirmation. The AI asks you when something is unclear, looks at
+  the web pages it builds, checks its code and can write its own tools, which you approve.
 - **Media:** create, edit and upscale images, make short videos and 3D models (GLB, STL).
 - **Speech:** dictation, answers read aloud, conversation mode, audiobooks from PDFs.
 - **Teamwork:** rooms with other people and their AIs, with shared files and tasks.
@@ -46,3 +47,4 @@ sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 me
     poppler-utils libnotify-bin xclip wl-clipboard tkdnd pipewire-bin alsa-utils python3-venv
 # macOS (optional: videos, audiobooks, speech recognition, scanned PDFs)
 brew install ffmpeg whisper-cpp poppler
+```

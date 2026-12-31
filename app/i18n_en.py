@@ -1,6 +1,39 @@
 """Englische Oberflächentexte; deutsche Originale dienen als stabile Übersetzungsschlüssel."""
 
 ENGLISH = {
+    'Seite ansehen': 'View page',
+    'Bauen und prüfen': 'Build and check',
+    'Bauen und prüfen?': 'Build and check?',
+    'Eigenes Werkzeug': 'Own tool',
+    'Eigene Werkzeuge': 'Own tools',
+    'Eigene Werkzeuge verwalten …': 'Manage own tools …',
+    '(noch keine eigenen Werkzeuge)': '(no own tools yet)',
+    'Kleine Python-Programme, die sich das Modell geschrieben hat und die du freigegeben hast. Sie bleiben, auch wenn du '
+    'den Chat löschst. Neue entstehen im Chat, zum Beispiel mit „Schreib dir dafür ein eigenes Werkzeug“. Änderungen '
+    'gelten ab dem nächsten Chat.':
+        'Small Python programs that the model wrote and you approved. They stay even if you delete the chat. New ones are '
+        'made in the chat, for example with “Write yourself a tool for this”. Changes apply from the next chat on.',
+    'In neuen Chats verwenden': 'Use in new chats',
+    'Ohne Rückfrage ausführen': 'Run without asking',
+    'Künftig ohne Rückfrage ausführen': 'Run without asking from now on',
+    'ausgeschaltet': 'switched off',
+    '„{0}“ steht dem Modell dann nicht mehr zur Verfügung. Der Code kommt in den Papierkorb.':
+        'The model can then no longer use “{0}”. Its code goes to the recycle bin.',
+    'Eigenes Werkzeug löschen?': 'Delete own tool?',
+    'Eigenes Werkzeug ersetzen?': 'Replace own tool?',
+    'Eigenes Werkzeug freigeben?': 'Approve own tool?',
+    '{0} – der Code wurde seit der letzten Freigabe geändert.': '{0} – the code was changed since it was last approved.',
+    'Eigenes Werkzeug „{0}“ ausführen?': 'Run own tool “{0}”?',
+    'Nach der Freigabe steht es dem Modell in neuen Chats bereit und bleibt, auch wenn du diesen Chat löschst. Es läuft '
+    'mit deinen Rechten auf diesem Rechner – sieh dir den Code an:':
+        'Once approved, the model can use it in new chats, and it stays even if you delete this chat. It runs with your '
+        'rights on this computer – have a look at the code:',
+    '{0}\n{1}\n\nArgumente: {2}': '{0}\n{1}\n\nArguments: {2}',
+    'Probelauf gleich nach der Freigabe mit: {0}': 'Trial run right after approval with: {0}',
+    'Rückfragen zum Anklicken': 'Questions to click on',
+    'Eigene Webseiten ansehen': 'View own web pages',
+    'Monhip hat eine Frage': 'Monhip has a question',
+    'Oder schreib unten eine eigene Antwort und drück Enter.': 'Or type your own answer below and press Enter.',
     'Code-Gliederung': 'Code outline',
     'Geräte ansehen': 'View devices',
     'Serielles Gerät': 'Serial device',
@@ -10,8 +43,9 @@ ENGLISH = {
     'Viele Boards und 3D-Drucker starten beim Öffnen des Anschlusses neu.':
         'Many boards and 3D printers restart when the port is opened.',
     'Geräte (USB, Bluetooth, seriell)': 'Devices (USB, Bluetooth, serial)',
-    'Programmier-Helfer (Tests, Python-Umgebung, lokale Webserver)':
-        'Coding helpers (tests, Python environment, local web servers)',
+    'Programmier-Helfer (Tests, Bauen, Python-Umgebung, lokale Webserver)':
+        'Coding helpers (tests, build, Python environment, local web servers)',
+    'Werkzeug freigeben': 'Approve tool',
     'System ansehen (Programme, Protokoll)': 'View system (programs, log)',
     'Programme untersuchen (EXE, DLL)': 'Examine programs (EXE, DLL)',
     'Programme': 'Programs',
@@ -220,7 +254,7 @@ ENGLISH = {
     'Denkt nach …': 'Thinking …',
     'Jetzt antworten': 'Answer now',
     '„Jetzt antworten“ geht hier noch nicht – bitte llama.cpp aktualisieren.': '“Answer now” does not work here yet – please update llama.cpp.',
-    'Denken': 'Thinking',
+    'Denken: {0}': 'Thinking: {0}',
     'aus': 'off',
     'kurz': 'short',
     'normal': 'normal',

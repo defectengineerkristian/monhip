@@ -536,13 +536,22 @@ class ThemeManager:
                 ("Tool", paper, paper, paper, 12, (7, 6)),
                 ("Header", p["bg"], p["bg"], p["bg"], 9, (7, 6)),
                 ("Load", p["bg"], paper, p["border"], 10, (12, 6)),
+                ("Answer", paper, paper, p["border"], 10, (12, 7)),
                 ("Reply", p["bg"], paper, p["border"], 13, (10, 4))]:
             self._round_button(name + ".TButton", f"MS.{name}.border", radius, under, [
                 ("focus", hover, focus), ("pressed", look["pressed"], focus),
                 ("active", hover, hover_line), (None, fill, border)], mid=32, wide=128)
             s.configure(name + ".TButton", padding=pad, foreground=ink, font=FONT)
+        self._round_button("Level.TButton", "MS.Level.border", 13, paper, [
+            ("pressed", look["pressed"], hover_line), ("selected", hover, hover_line), ("focus", hover, focus),
+            ("active", hover, hover_line), (None, paper, p["border"])], mid=32, wide=128)
+        s.configure("Level.TButton", padding=(9, 3), foreground=p["muted"], font=FONT)
+        s.map("Level.TButton", foreground=[("selected", ink), ("active", ink)])
         s.configure("Load.TButton", foreground=look["label"], font=(FAMILY, 9, "bold"))
         s.configure("Reply.TButton", foreground=p["muted"])
+        s.configure("Answer.TButton", anchor="w", font=(FAMILY, 10))
+        s.configure("Question.TLabel", background=paper, foreground=ink, font=(FAMILY, 11))
+        s.configure("QuestionHint.TLabel", background=paper, foreground=p["muted"], font=(FAMILY, 9))
 
     def _style_ttk(self, p: dict):
         s = self.style

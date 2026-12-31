@@ -10,11 +10,9 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
 import socket
-import ssl
 import threading
 from collections import deque
 from time import perf_counter
@@ -22,6 +20,7 @@ from time import perf_counter
 from direkt_ice import Ice
 from direkt_kanal import Streams
 from i18n import tr
+from web_socket import WebSocket
 
 SERVICE = ("0.peerjs.com", 443, True)     # Host, Port, TLS
 CONNECT_WITHIN = 20               # Sekunden, bis ein Weg gefunden sein muss
@@ -233,113 +232,19 @@ def _unpack(message: dict, kind: str, src: str, dst: str, key: bytes) -> tuple[s
     return (sdp, [c for c in candidates if isinstance(c, str)]) if isinstance(candidates, list) else None
 
 
-class _Wire:
-    """WebSocket (RFC 6455) zum Vermittlungsdienst; nur für einen Thread."""
+class _Wire(WebSocket):
+    """Verbindung zum Vermittlungsdienst."""
 
     def __init__(self, address: str, token: str):
         host, port, secure = SERVICE
-        self._sock = socket.create_connection((host, port), 10)
-        self._buffer, self._parts = b"", b""
-        self.heard = perf_counter()
+        super().__init__(host, port, f"/peerjs?key=peerjs&id={address}&token={token}", secure, MAX_MESSAGE)
         try:
-            if secure:
-                self._sock = ssl.create_default_context().wrap_socket(self._sock, server_hostname=host)
-            nonce = base64.b64encode(os.urandom(16)).decode()
-            self._sock.sendall((
-                f"GET /peerjs?key=peerjs&id={address}&token={token} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
-                f"Connection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-            while b"\r\n\r\n" not in self._buffer:
-                if not self._fetch(10) or len(self._buffer) > 16384:
-                    raise ConnectionError("keine Antwort")
-            head, _, self._buffer = self._buffer.partition(b"\r\n\r\n")
-            proof = hashlib.sha1((nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
-            if b" 101 " not in head.split(b"\r\n")[0] or base64.b64encode(proof) not in head:
-                raise ConnectionError(head.split(b"\r\n")[0].decode("latin-1")[:80])
             first = self.read(10) or {}
             if first.get("type") != "OPEN":
                 raise ConnectionError(str(first.get("type") or "keine Antwort")[:40])
         except BaseException:
             self._sock.close()
             raise
-
-    def _fetch(self, wait: float) -> bool:
-        """Auf neue Daten warten; False, wenn keine kamen."""
-        self._sock.settimeout(max(0.001, wait))
-        try:
-            data = self._sock.recv(65536)
-        except TimeoutError:
-            return False
-        if not data:
-            raise ConnectionError("Verbindung beendet")
-        self._buffer += data
-        self.heard = perf_counter()
-        return True
-
-    def read(self, wait: float) -> dict | None:
-        """Nächste Nachricht; None, wenn in der Zeit keine kam. OSError am Ende der Verbindung."""
-        end = perf_counter() + wait
-        while True:
-            frame = self._frame()
-            if frame is None:
-                left = end - perf_counter()
-                if left <= 0 or not self._fetch(left):
-                    return None
-                continue
-            kind, final, data = frame
-            if kind == 8:
-                raise ConnectionError("Verbindung beendet")
-            if kind == 9:
-                self._write(10, data)
-            elif kind in (0, 1, 2):
-                self._parts += data
-                if len(self._parts) > MAX_MESSAGE:
-                    raise ConnectionError("Nachricht zu groß")
-                if final:
-                    text, self._parts = self._parts, b""
-                    try:
-                        message = json.loads(text)
-                    except (ValueError, RecursionError):
-                        continue
-                    if isinstance(message, dict):
-                        return message
-
-    def _frame(self) -> tuple[int, bool, bytes] | None:
-        b = self._buffer
-        if len(b) < 2:
-            return None
-        n, i = b[1] & 127, 2
-        if n > 125:
-            i = 4 if n == 126 else 10
-            if len(b) < i:
-                return None
-            n = int.from_bytes(b[2:i])
-        if n > MAX_MESSAGE or b[1] & 128:        # nur wir maskieren
-            raise ConnectionError("ungültige Nachricht")
-        if len(b) < i + n:
-            return None
-        self._buffer = b[i + n:]
-        return b[0] & 15, bool(b[0] & 128), b[i:i + n]
-
-    def _write(self, kind: int, data: bytes):
-        n, mask = len(data), os.urandom(4)
-        head = bytes((128 | kind, 128 | n)) if n < 126 else (
-            bytes((128 | kind, 254)) + n.to_bytes(2) if n < 65536 else bytes((128 | kind, 255)) + n.to_bytes(8))
-        masked = int.from_bytes(data) ^ int.from_bytes((mask * (n // 4 + 1))[:n])
-        self._sock.settimeout(10)
-        self._sock.sendall(head + mask + masked.to_bytes(n))
-
-    def send(self, message: dict):
-        self._write(1, json.dumps(message, ensure_ascii=False).encode())
-
-    def ping(self):
-        self._write(9, b"")
-
-    def close(self):
-        try:
-            self._write(8, b"")
-        except OSError:
-            pass
-        self._sock.close()
 
 
 # ---------------------------------------------------------------- Gastgeber

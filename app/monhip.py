@@ -39,6 +39,7 @@ import rechenstand
 import rechenstation
 import rechenstation_netz as station_net
 import reminders
+import rueckfrage
 import sprachausgabe
 import spracherkennung as speech
 import teamwork_netz as room_net
@@ -385,12 +386,13 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.talk_btn = ttk.Button(inp, style="Tool.TButton", width=2, command=self.toggle_talk,
                                    **icons.only("headset", size=18))
         self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-        # Denkregler, links neben „Senden“ (_show_think)
-        self.think_bar = LevelSlider(inp, tr('Denken'), self.set_think_level, self.ui_scale, denkstufen.OFF)
-        self.think_bar.bind("<Button-1>", lambda e: self.input.focus_set(), add="+")
+        # gewählte Denkstufe, links neben „Senden“ (_show_think); ein Klick öffnet den Regler
+        self.think_btn = ttk.Button(inp, style="Level.TButton", **icons.opts("think", "muted", 14))
+        self.think_bar = LevelSlider(main, self.think_btn, self.set_think_level, self.input, self.ui_scale)
         inp.bind("<Configure>", lambda e: self._fit_think(), add="+")
         # Anhänge und Zitat
         self.attach_bar = ttk.Frame(main, padding=(0, 6, 0, 6))
+        self.question = rueckfrage.Question(self, main)
 
         # ---- Verlauf: Chat und Gruppenchat übereinander
         box = self.theme.register_frame(tk.Frame(main, borderwidth=0, highlightthickness=0))
@@ -455,7 +457,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             self.images.show()
         else:
             self.images.hide()
-        self._send_label(self.busy and mode == "chat")
+        self.refresh_send()
+        self.question.place()
         if mode == "chat":
             if not self.talk_btn.winfo_manager():
                 self.talk_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8), after=self.mic_btn)
@@ -790,8 +793,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                         self.view.markdown(content)
                     for c in m.get("tool_calls") or []:
                         fn = c.get("function", {})
-                        icon, label, detail = describe_call(fn.get("name", ""), fn.get("arguments", ""))
                         res = results.get(c.get("id"))
+                        icon, label, detail = describe_call(fn.get("name", ""), fn.get("arguments", ""), res)
                         self.view.tool_static(label, detail, format_args(fn.get("arguments", "")), res,
                                               result_ok(res), icon)
                     if content and not m.get("tool_calls"):
@@ -1203,24 +1206,24 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         m.pack_propagate(False)
 
     def _show_think(self):
-        """Denkregler: die Stufen des geladenen Modells. Ohne Modell, oder wenn es nicht denkt, ist er nicht da."""
+        """Denkstufe des geladenen Modells. Ohne Modell, oder wenn es nicht denkt, ist sie nicht da."""
         levels = self.server.thinking.levels if self.server.model else ()
         self.think_bar.set_levels([(level, denkstufen.label(level)) for level in levels],
                                   self._think_level() if levels else None, animate=not self.theme.reduce_motion)
         self._fit_think()
 
     def _fit_think(self):
-        """Der Regler bekommt den Platz, den die Knöpfe übrig lassen."""
-        bar, s = self.think_bar, self.ui_scale
-        taken = sum(b.winfo_reqwidth() for b in (self.send_btn, self.attach_btn, self.mic_btn, self.talk_btn))
-        if not bar.fit(self._inp_frame.winfo_width() - taken - 80 * s):
-            bar.pack_forget()
-        elif not bar.winfo_manager():
-            bar.pack(side=tk.RIGHT, padx=(round(6 * s), round(14 * s)), after=self.send_btn)
+        """Die Denkstufe bekommt den Platz, den die Knöpfe übrig lassen."""
+        btn, s = self.think_btn, self.ui_scale
+        taken = sum(b.winfo_reqwidth() for b in (btn, self.send_btn, self.attach_btn, self.mic_btn, self.talk_btn))
+        if not self.think_bar.items or taken + 60 * s > self._inp_frame.winfo_width():
+            btn.pack_forget()
+        elif not btn.winfo_manager():
+            btn.pack(side=tk.RIGHT, padx=(round(6 * s), round(10 * s)), after=self.send_btn)
 
     def think_hint(self) -> str:
-        bar = self.think_bar
-        return denkstufen.hint(bar.hover or bar.value, self.server.thinking.own)
+        level = self.think_bar.hover or self.think_bar.value
+        return tr('Denken: {0}', denkstufen.label(level)) + "\n" + denkstufen.hint(level, self.server.thinking.own)
 
     def _draw_meter(self):
         """„Kontext 9.800 / 16.384 · 60 %“ mit Balken; im Teamwork der eigenen KI."""
@@ -1377,23 +1380,27 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     # ================================================================ Bestätigungen
 
-    def _confirm_from_worker(self, title, text) -> str:
-        """Aus einem Hintergrund-Thread: wartet auf "yes", "no" oder "all"."""
+    def _confirm_from_worker(self, title, text, release: bool = False) -> str:
+        """Aus einem Hintergrund-Thread: wartet auf die Antwort von ask_confirm."""
         done, box = threading.Event(), {}
-        self.events.put(("confirm", (title, text, done, box)))
+        self.events.put(("confirm", (title, text, done, box, release)))
         done.wait()
         return box.get("answer", "no")
 
-    def ask_confirm(self, title: str, text: str) -> str:
-        """Bestätigungsdialog mit Vorschau, z. B. Dateiinhalt oder Befehl."""
+    def ask_confirm(self, title: str, text: str, release: bool = False) -> str:
+        """Bestätigungsdialog mit Vorschau, z. B. Dateiinhalt oder Befehl → "yes", "no" oder "all". release: Freigabe
+        eines eigenen Werkzeugs → "yes", "no" oder "free" (künftig ohne Rückfrage)."""
         win = dialogs.window(title, self.root, resizable=True)
         body = ttk.Frame(win, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text=title, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(body, text=tr('Das Modell möchte folgende Aktion ausführen:'), style="Muted.TLabel").pack(
+        intro = tr('Nach der Freigabe steht es dem Modell in neuen Chats bereit und bleibt, auch wenn du diesen Chat löschst. '
+                   'Es läuft mit deinen Rechten auf diesem Rechner – sieh dir den Code an:') if release else tr(
+            'Das Modell möchte folgende Aktion ausführen:')
+        ttk.Label(body, text=intro, style="Muted.TLabel", wraplength=round(620 * self.ui_scale)).pack(
             anchor="w", pady=(2, 8))
         lines = text.count("\n") + 1
-        frame, box = scrolled(body, wrap=tk.WORD, width=88, height=max(4, min(lines + 1, 18)),
+        frame, box = scrolled(body, wrap=tk.WORD, width=88, height=max(4, min(lines + 1, 26 if release else 18)),
                               font=(plattform.MONO_FONT, 9), padx=8, pady=6)
         frame.pack(fill=tk.BOTH, expand=True)
         box.insert("1.0", text)
@@ -1408,11 +1415,17 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         bf = ttk.Frame(body)
         bf.pack(fill=tk.X, pady=(12, 0))
         ttk.Button(bf, text=tr('Ablehnen'), command=lambda: answer("no")).pack(side=tk.RIGHT)
-        ttk.Button(bf, text=tr('Alle erlauben'), command=lambda: answer("all")).pack(side=tk.RIGHT, padx=(0, 6))
-        ok = ttk.Button(bf, text=tr('Erlauben'), style="Accent.TButton", command=lambda: answer("yes"))
+        if release:
+            free = tk.BooleanVar(master=win, value=False)
+            ok = ttk.Button(bf, text=tr('Werkzeug freigeben'), style="Accent.TButton",
+                            command=lambda: answer("free" if free.get() else "yes"))
+            ttk.Checkbutton(bf, text=tr('Künftig ohne Rückfrage ausführen'), variable=free).pack(side=tk.LEFT)
+        else:
+            ttk.Button(bf, text=tr('Alle erlauben'), command=lambda: answer("all")).pack(side=tk.RIGHT, padx=(0, 6))
+            ok = ttk.Button(bf, text=tr('Erlauben'), style="Accent.TButton", command=lambda: answer("yes"))
+            ttk.Label(bf, text=tr('„Alle erlauben“ gilt bis zum Ende dieser Antwort.'), style="Muted.TLabel").pack(
+                side=tk.LEFT)
         ok.pack(side=tk.RIGHT, padx=(0, 6))
-        ttk.Label(bf, text=tr('„Alle erlauben“ gilt bis zum Ende dieser Antwort.'), style="Muted.TLabel").pack(
-            side=tk.LEFT)
         win.bind("<Escape>", lambda e: answer("no"))
         win.protocol("WM_DELETE_WINDOW", lambda: answer("no"))
         self.notify_done(tr('Monhip wartet auf deine Bestätigung'), title)
@@ -1422,7 +1435,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Event-Schleife
 
     STREAM_EVENTS = {"assistant_start", "request", "reasoning", "content", "tool_call", "tool_result", "stats", "info",
-                     "error", "confirm", "done", "usage", "compress", "compressed", "context_full", "progress"}
+                     "error", "confirm", "question", "done", "usage", "compress", "compressed", "context_full",
+                     "progress"}
 
     def _poll_events(self):
         """Ereignisse aus den Threads abholen; die nächste Runde wird zuerst geplant (auch bei offenem Dialog)."""

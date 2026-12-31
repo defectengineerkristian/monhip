@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 import arbeitsplan
+import eigenwerkzeuge
 import plattform
 import projektvorlagen as projects
 import systemblick
@@ -471,6 +472,36 @@ SERIAL_TOOLS = [  # mit Befehlen: sendet an Geräte
           warten_ms={"type": "integer", "description": "vor dem Senden (Standard 1500)"}),
 ]
 
+ASK_TOOLS = [  # nur im Chat
+    _tool("nutzer_fragen", "Stellt dem Nutzer mitten in der Arbeit eine Frage mit fertigen Antworten zum Anklicken und "
+          "wartet, bis er antwortet (er kann auch selbst etwas schreiben). Nimm es, wenn eine Aufgabe mehrere Ergebnisse "
+          "zulässt, und statt jeder Frage im Text („Soll ich …?“). Eine Frage je Aufruf.",
+          frage={"type": "string", "description": "ein bis zwei kurze Sätze"},
+          antworten={"type": "array", "items": STR, "description": "2–4 kurze Antworten, deine Empfehlung zuerst"}),
+]
+PREVIEW_TOOLS = [  # mit Dateizugriff oder Befehlen
+    _tool("webseite_ansehen", "Öffnet eine Seite, die du baust, unsichtbar in einem Browser: je ein Bild in PC- und "
+          "Handybreite (mit Bildverständnis, sonst der sichtbare Text), JavaScript-Fehler, fehlende Dateien, "
+          "Konsolenausgaben und zu breite Inhalte. Nur Seiten auf diesem PC.", optional=("ansicht", "ganze_seite"),
+          seite={"type": "string", "description": "HTML-Datei (relativ zum Arbeitsordner oder absolut) oder Adresse wie "
+                                                  "http://localhost:5173"},
+          ansicht={"type": "string", "enum": ["beide", "pc", "handy"], "description": "Standard: beide"},
+          ganze_seite={"type": "boolean", "description": "die ganze Seite statt nur des oberen Teils"}),
+]
+OWN_TOOLS = [  # nur im Chat, mit Befehlen
+    _tool("eigenes_werkzeug", "Verwaltet Werkzeuge, die du dir selbst schreibst. speichern: neu anlegen oder ersetzen "
+          "(name, beschreibung, code) – der Nutzer gibt es frei, in neuen Chats steht es dann als eigen_<name> bereit. "
+          "ansehen: Code eines Werkzeugs, ohne name die Liste. loeschen.",
+          optional=("name", "beschreibung", "code", "beispiel"),
+          aktion={"type": "string", "enum": ["speichern", "ansehen", "loeschen"]},
+          name={"type": "string", "description": "z. B. rechnungen_umbenennen"},
+          beschreibung={"type": "string", "description": "ein bis zwei Sätze: was es tut und wann man es nimmt"},
+          code={"type": "string", "description": "Python nur mit Standardbibliothek: def werkzeug(ordner: str, muster: "
+                "str = '*.pdf') -> str – die Parameter mit Typ (str, int, float, bool, list) sind die Argumente, "
+                "erklärt im Docstring je Zeile als 'ordner: …'; zurück kommt das Ergebnis als Text"},
+          beispiel={"type": "object", "description": "Argumente für einen Probelauf; nur wenn er klappt, wird gespeichert"}),
+]
+
 DEV_TOOLS = [  # nur mit Befehlen
     _tool("tests_ausfuehren", "Startet die Tests eines Projekts und zeigt nur das Wesentliche: Ergebnis, "
           "fehlgeschlagene Tests und die betroffenen Codestellen. Erkennt pytest, unittest, npm, cargo, go, dotnet, "
@@ -478,6 +509,12 @@ DEV_TOOLS = [  # nur mit Befehlen
           path={"type": "string", "description": "Projektordner (Standard: Arbeitsordner)"},
           befehl={"type": "string", "description": "eigener Testbefehl, falls nichts erkannt wird"},
           filter={"type": "string", "description": "nur Tests, deren Name dies enthält"},
+          timeout_seconds={"type": "integer", "description": "Standard 600, höchstens 1800"}),
+    _tool("bauen_pruefen", "Baut ein Projekt bzw. prüft seinen Code, ohne ihn zu starten, und zeigt nur Compiler- und "
+          "Typfehler mit ihren Codestellen. Erkennt Python, TypeScript, npm, cargo, go, dotnet, Maven, Gradle, CMake und "
+          "make selbst.", optional=("path", "befehl", "timeout_seconds"),
+          path={"type": "string", "description": "Projektordner (Standard: Arbeitsordner)"},
+          befehl={"type": "string", "description": "eigener Befehl, falls nichts erkannt wird"},
           timeout_seconds={"type": "integer", "description": "Standard 600, höchstens 1800"}),
     _tool("python_umgebung", "Legt im Projektordner eine eigene Python-Umgebung (.venv) an und installiert Pakete "
           "hinein. Befehle, run_python, Tests und Prozesse in diesem Ordner laufen danach automatisch darin.",
@@ -537,7 +574,7 @@ CONFIRMS_ITSELF = frozenset({
 
 # Abschaltbare Werkzeuggruppen (jede kostet Kontext); Agent(groups={name: False})
 TOOL_GROUPS = ("calc", "checkpoints", "plan", "office", "organize", "media", "processes", "download", "clipboard",
-               "network", "devices", "dev", "system", "programs")
+               "network", "devices", "dev", "system", "programs", "ask", "preview", "own")
 
 LABELS = {
     "list_directory": tr('Ordner ansehen'), "read_file": tr('Datei lesen'), "write_file": tr('Datei schreiben'),
@@ -578,7 +615,9 @@ LABELS = {
     "tests_ausfuehren": tr('Tests ausführen'), "python_umgebung": tr('Python-Umgebung'),
     "webserver_pruefen": tr('Lokalen Webserver prüfen'), "system_ansehen": tr('System ansehen'),
     "systemprotokoll": tr('Systemprotokoll'), "programm_ansehen": tr('Programm ansehen'),
-    "programm_dekompilieren": tr('Programm dekompilieren'),
+    "programm_dekompilieren": tr('Programm dekompilieren'), "nutzer_fragen": tr('Frage'),
+    "webseite_ansehen": tr('Seite ansehen'), "bauen_pruefen": tr('Bauen und prüfen'),
+    "eigenes_werkzeug": tr('Eigenes Werkzeug'),
 }
 ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "browser_lesen": "🌐", "browser_klicken": "🌐",
          "browser_eingeben": "🌐", "browser_nutzer_fragen": "🌐", "search_files": "⌕", "write_file": "✎", "edit_file": "✎",
@@ -594,7 +633,8 @@ ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "
          "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "video_erzeugen": "▶", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐",
          "code_gliederung": "☰", "geraete_ansehen": "🔌", "seriell": "🔌", "tests_ausfuehren": "❯",
          "python_umgebung": "❯", "webserver_pruefen": "🌐", "system_ansehen": "⌕", "systemprotokoll": "⌕",
-         "programm_ansehen": "⌕", "programm_dekompilieren": "☰"}
+         "programm_ansehen": "⌕", "programm_dekompilieren": "☰", "nutzer_fragen": "?", "webseite_ansehen": "▣",
+         "bauen_pruefen": "❯", "eigenes_werkzeug": "★"}
 
 FILE_PROMPT = (
     "Du arbeitest auf dem {system}-PC des Nutzers.\n"
@@ -657,6 +697,19 @@ SERIAL_PROMPT = ("Mikrocontroller (Arduino, ESP32 …): Code schreiben, mit run_
 TESTS_PROMPT = ("Tests startest du mit tests_ausfuehren statt mit run_command – es zeigt nur Fehlschläge mit "
                 "Codestelle. Schlagen Tests fehl oder soll etwas repariert werden: zuerst tests_ausfuehren, dann gezielt "
                 "lesen.")
+BUILD_PROMPT = ("Hast du Code geschrieben oder geändert, prüfst du ihn mit bauen_pruefen (Compiler- und Typfehler mit "
+                "Codestelle), bevor du ihn startest oder fertig meldest.")
+ASK_PROMPT = ("Rückfragen: Lässt eine Aufgabe offen, was herauskommen soll (z. B. wonach sortiert wird, welcher Stil, was "
+              "auf eine Seite gehört), dann frag mit nutzer_fragen, bevor du etwas änderst. Auch was du am Ende einer "
+              "Aufgabe noch fragen würdest („Soll ich …?“), fragst du damit und machst dann weiter, statt es in den Text "
+              "zu schreiben. Kleinigkeiten entscheidest du selbst, und was du nachsehen kannst, siehst du nach. Um "
+              "Erlaubnis für Aktionen fragst du nicht, das macht das Programm selbst.")
+PREVIEW_PROMPT = ("Webseiten, die du baust oder änderst, siehst du dir mit webseite_ansehen an, bevor du sie fertig meldest, "
+                  "und behebst, was nicht stimmt. Mit einem eigenen Server: erst prozess_starten, dann die "
+                  "localhost-Adresse ansehen.")
+OWN_PROMPT = ("Eigene Werkzeuge: Möchte der Nutzer etwas immer wieder erledigt haben, schreib dafür ein Werkzeug – den Code "
+              "erst mit run_python ausprobieren, dann mit eigenes_werkzeug speichern. In diesem Chat steht es noch nicht "
+              "bereit, erst in neuen.")
 VENV_PROMPT = ("Python-Pakete installierst du nie ins System-Python: python_umgebung legt im Projektordner eine .venv "
                "an – Befehle, run_python, Tests und Prozesse in diesem Ordner laufen dann automatisch darin.")
 LOCALWEB_PROMPT = "Eigene Webserver auf diesem PC (localhost) prüfst du mit webserver_pruefen – fetch_url sperrt localhost."
@@ -826,15 +879,19 @@ def _args(raw: str) -> dict:
         return {"": raw}
 
 
-def describe_call(name: str, raw_args: str) -> tuple[str, str, str]:
-    """(Symbol, Name, kurze Angabe wie Pfad oder Befehl) für die Kopfzeile im Chat."""
+ANSWER = "Antwort des Nutzers: "
+
+
+def describe_call(name: str, raw_args: str, result: str | None = None) -> tuple[str, str, str]:
+    """(Symbol, Name, kurze Angabe wie Pfad oder Befehl) für die Kopfzeile im Chat; mit result nach dem Aufruf."""
     a = _args(raw_args)
-    label = LABELS.get(name, name)
+    own = name.startswith(eigenwerkzeuge.PREFIX)
+    label = name.removeprefix(eigenwerkzeuge.PREFIX).replace("_", " ").capitalize() if own else LABELS.get(name, name)
     if "source" in a and "destination" in a:
         detail = f"{a['source']} → {a['destination']}"
     else:
         detail = next((str(a[k]) for k in ("path", "command", "query", "url", "name", "pattern", "text", "suchbegriffe",
-                                           "datei", "ordner", "ki") if a.get(k)), "")
+                                           "datei", "ordner", "ki", "seite") if a.get(k)), "")
         if not detail and a.get("id") is not None:
             detail = f"[{a['id']}]"
         if not detail and a.get("nr") is not None:  # Aufgabe
@@ -850,6 +907,13 @@ def describe_call(name: str, raw_args: str) -> tuple[str, str, str]:
             detail = str(a.get("nachricht") or "")
         if name == "rechnen":
             detail = str(a.get("ausdruck") or "")
+        if name == "nutzer_fragen":
+            detail = str(a.get("frage") or "")
+            if result and result.startswith(ANSWER):
+                short = " ".join(detail.split())
+                detail = (short if len(short) <= 42 else short[:41] + "…") + " → " + result.removeprefix(ANSWER)
+        if own and not detail:
+            detail = next((v for v in a.values() if isinstance(v, str) and v.strip()), "")
         if name == "plan_setzen":
             detail = arbeitsplan.current(a.get("schritte"))
         if name == "dateien_ordnen" and isinstance(a.get("verschiebungen"), list):
@@ -872,7 +936,7 @@ def describe_call(name: str, raw_args: str) -> tuple[str, str, str]:
         elif name == "fetch_url" and a.get("start"):
             detail = tr('{0}  ·  ab Zeichen {1}', detail, a['start'])
     detail = detail.splitlines()[0] if detail else ""
-    return ICONS.get(name, "▤"), label, detail if len(detail) <= 70 else detail[:69] + "…"
+    return "★" if own else ICONS.get(name, "▤"), label, detail if len(detail) <= 70 else detail[:69] + "…"
 
 
 def format_args(raw_args: str) -> str:

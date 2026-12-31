@@ -26,6 +26,7 @@ from i18n import LANGUAGES as UI_LANGUAGES, tr, tr_in
 from konfig import same_path
 from modelle import custom_server_label
 from themes import FAMILY, label_to_key, THEMES
+from eigenwerkzeuge_fenster import OwnToolsWindow
 from werkzeugtexte import TOOL_GROUPS
 from widgets import scrolled
 
@@ -256,12 +257,16 @@ class EinstellungenMixin:
                 ("media", tr('PDFs & Bilder bearbeiten')), ("processes", tr('Hintergrund-Prozesse')),
                 ("download", tr('Dateien herunterladen')), ("clipboard", tr('Zwischenablage')),
                 ("network", tr('Netzwerk ansehen')), ("devices", tr('Geräte (USB, Bluetooth, seriell)')),
-                ("dev", tr('Programmier-Helfer (Tests, Python-Umgebung, lokale Webserver)')),
+                ("dev", tr('Programmier-Helfer (Tests, Bauen, Python-Umgebung, lokale Webserver)')),
                 ("system", tr('System ansehen (Programme, Protokoll)')),
-                ("programs", tr('Programme untersuchen (EXE, DLL)')))):
+                ("programs", tr('Programme untersuchen (EXE, DLL)')),
+                ("ask", tr('Rückfragen zum Anklicken')), ("preview", tr('Eigene Webseiten ansehen')),
+                ("own", tr('Eigene Werkzeuge')))):
             box = ttk.Checkbutton(gf, text=label, variable=self.group_vars[g])
             box.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 18), pady=(2, 0))
             self._group_boxes[g] = box
+        ttk.Button(gf, text=tr('Eigene Werkzeuge verwalten …'), command=lambda: OwnToolsWindow(self)).grid(
+            row=i // 3, column=2, sticky="w", pady=(4, 0))
         for var in (self.agent_var, self.cmd_var, self.web_var):
             var.trace_add("write", lambda *a: self._update_group_boxes())
         self._update_group_boxes()
@@ -787,7 +792,8 @@ class EinstellungenMixin:
         """Werkzeuggruppen ohne ihre Voraussetzung sperren."""
         files, cmd, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
         needs = {"checkpoints": files, "office": files, "organize": files, "media": files, "processes": cmd, "dev": cmd,
-                 "plan": files or cmd, "download": files and web_access, "programs": files}
+                 "plan": files or cmd, "download": files and web_access, "programs": files, "preview": files or cmd,
+                 "own": cmd}
         for g, box in self._group_boxes.items():
             box.state(["!disabled"] if needs.get(g, True) else ["disabled"])
 

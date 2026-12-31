@@ -50,6 +50,8 @@ class ToolSmoke(unittest.TestCase):
                         mock.patch.object(checkpoints, "DIR", self.tmp / "checkpoints"),
                         mock.patch.object(images, "TEMP_DIR", self.tmp / "temp"),
                         mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.tmp / "share")})]
+        if (plattform.WINDOWS or plattform.MAC) and not os.environ.get("CI"):  # der echte Papierkorb nur bei GitHub
+            self.patches.append(mock.patch.object(plattform, "recycle", lambda p: p.unlink()))
         for p in self.patches:
             p.start()
 

@@ -15,6 +15,18 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.1.5
+- 31.12.2026: Ist etwas unklar, fragt die KI mitten in der Arbeit nach – mit fertigen Antworten zum Anklicken oder mit
+  einer eigenen Antwort in der Eingabe.
+- 31.12.2026: Die KI sieht sich Webseiten, die sie baut, in PC- und Handybreite an, samt JavaScript-Fehlern und fehlenden
+  Dateien. Dafür muss Edge, Chrome, Chromium, Brave oder Firefox installiert sein.
+- 31.12.2026: „Bauen und prüfen“ zeigt der KI Compiler- und Typfehler mit ihren Codestellen. Stürzt ein Python-Programm
+  ab, sieht sie auch die Werte der Variablen (ohne solche, die nach Kennwort oder Schlüssel heißen).
+- 31.12.2026: Die KI kann sich eigene Werkzeuge schreiben. Du siehst den Code und gibst sie frei; danach stehen sie in
+  jedem neuen Chat bereit, bis du sie in den Einstellungen unter „Werkzeuge“ löschst.
+- 31.12.2026: Neben „Senden“ steht die Denkstufe jetzt in einem kleinen Kästchen. Ein Klick darauf öffnet den neuen
+  Regler, der alle Stufen des Modells mit Namen zeigt.
+
 ## v0.1.5
 - 30.12.2026: Der Experimentelle Modus („Modell wachsen lassen“) ist wieder entfernt. Dort gewachsene Modelle bleiben
   als Dateien liegen, lassen sich aber nicht mehr laden.

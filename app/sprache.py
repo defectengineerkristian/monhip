@@ -104,7 +104,9 @@ class SpracheMixin:
         before = self.input.get("insert-1c", "insert")
         self.input.insert("insert", (" " if before and not before.isspace() else "") + spoken)
         self.input.focus_set()
-        if self.talk_mode and self.mode == "chat" and not self.busy:
+        if self.question.open:
+            self.refresh_send()
+        if self.talk_mode and self.mode == "chat" and (not self.busy or self.question.open):
             self.send()
 
     def download_speech(self, confirm=True):

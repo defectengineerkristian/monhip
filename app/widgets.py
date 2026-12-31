@@ -10,7 +10,8 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from themes import FAMILY, mix_hex
+from icons import png
+from themes import FAMILY, mix, mix_hex, rgb
 
 WATCH_MS = 150  # so oft prüft ein offenes Menü, ob das Programm noch vorn ist
 
@@ -101,10 +102,10 @@ def _corners(master, cache: dict, r: int, fill: str, under: str, outline: str | 
     return cache[key]
 
 
-def rounded(canvas: tk.Canvas, cache: dict, x: float, y: float, w: float, h: float, r: int, fill: str, under: str,
-            tags=(), outline: str | None = None, width: int = 1):
+def rounded(canvas: tk.Canvas, cache: dict, x: float, y: float, w: float, h: float, r: int, fill: str,
+            under: str | tuple[str, str], tags=(), outline: str | None = None, width: int = 1):
     """Abgerundetes Rechteck mit glatten Ecken; der Rand in einem Stück – sonst übermalen die inneren Ecken die Glättung
-    der äußeren."""
+    der äußeren. under: Farbe dahinter, auch (oben, unten)."""
     x, y, w, h = round(x), round(y), round(w), round(h)
     r = max(1, min(r, w // 2, h // 2))
     if outline:
@@ -116,7 +117,9 @@ def rounded(canvas: tk.Canvas, cache: dict, x: float, y: float, w: float, h: flo
     else:
         canvas.create_rectangle(x + r, y, x + w - r, y + h, fill=fill, outline="", tags=tags)
         canvas.create_rectangle(x, y + r, x + w, y + h - r, fill=fill, outline="", tags=tags)
-    nw, ne, sw, se = _corners(canvas, cache, r, fill, under, outline, width if outline else 0)
+    top, bottom = (under, under) if isinstance(under, str) else under
+    nw, ne, *_ = _corners(canvas, cache, r, fill, top, outline, width if outline else 0)
+    *_, sw, se = _corners(canvas, cache, r, fill, bottom, outline, width if outline else 0)
     canvas.create_image(x, y, image=nw, anchor="nw", tags=tags)
     canvas.create_image(x + w - r, y, image=ne, anchor="nw", tags=tags)
     canvas.create_image(x, y + h - r, image=sw, anchor="nw", tags=tags)
@@ -313,155 +316,218 @@ class ModeSwitch(tk.Canvas):
 
 
 class LevelSlider(tk.Canvas):
-    """Regler mit festen Stufen: Beschriftung, Bahn mit einem Punkt je Stufe und der Name der Stufe – unter der Maus der
-    Name jener, auf die sie zeigt. command(Stufe) meldet eine andere Wahl."""
+    """Regler mit festen Stufen. Zu sehen ist nur der Knopf button mit der gewählten Stufe; ein Klick darauf öffnet
+    darüber die Bahn mit einem Punkt und dem Namen je Stufe. command(Stufe) meldet eine andere Wahl; back ist die
+    Eingabe, in der es danach weitergeht."""
 
-    def __init__(self, master, caption: str, command, scale: float = 1.0, quiet: tuple[str, ...] = ()):
-        super().__init__(master, width=1, height=round(30 * scale), highlightthickness=0, borderwidth=0, takefocus=True)
-        self.s, self.caption, self.command = scale, caption, command
-        self.quiet = quiet  # Stufen mit grauem Griff („aus“)
+    def __init__(self, master, button: ttk.Button, command, back: tk.Text, scale: float = 1.0):
+        super().__init__(master, highlightthickness=0, borderwidth=0, takefocus=True)
+        self.button, self.command, self.back, self.s = button, command, back, scale
         self.items: list[tuple[str, str]] = []  # (Stufe, Name)
         self.value: str | None = None
         self.hover: str | None = None
-        self.col = {"bg": "#30302e", "track": "#57544d", "accent": "#d97757", "fg": "#ece9e1", "muted": "#9d998e"}
+        self.col = {"bg": "#262624", "paper": "#30302e", "line": "#57544d", "rim": "#8e8c87", "fill": "#d0704a",
+                    "dot": "#fff8f3", "fg": "#ece9e1", "muted": "#9d998e"}
         self.font = tkfont.Font(root=self, family=FAMILY, size=9)
-        self._show = (True, True)  # Beschriftung, Name
+        self.bold = tkfont.Font(root=self, family=FAMILY, size=9, weight="bold")
         self._pos = 0.0            # Griff, gemessen in Stufen
-        self._anim = None
-        self._drag = False
+        self._anim, self._animate = None, True
+        self._grip: tuple[int, int] | None = None  # (x beim Drücken, Abstand zur Mitte des Griffs)
+        self._drag = False         # der Griff folgt der Maus
         self._cache: dict = {}
+        button.configure(command=self.toggle)
+        button.bind("<Return>", lambda e: self.toggle() or "break")
         self.bind("<Button-1>", self._press)
-        self.bind("<B1-Motion>", lambda e: self._drag and self._choose(self._nearest(e.x)))
-        self.bind("<Motion>", lambda e: self._set_hover(self._at(e.x)))
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Motion>", lambda e: self._set_hover(self._at(e.x, e.y)))
         self.bind("<Leave>", lambda e: self._set_hover(None))
-        for keys, step in ((("<Left>", "<Down>"), -1), (("<Right>", "<Up>"), 1)):
+        for keys, step in ((("<Left>", "<Down>"), -1), (("<Right>", "<Up>"), 1), (("<Home>",), -99), (("<End>",), 99)):
             for key in keys:
                 self.bind(key, lambda e, step=step: self._choose(self._index() + step))
-        for event in ("<FocusIn>", "<FocusOut>"):
-            self.bind(event, lambda e: self._redraw())
+        for key in ("<Escape>", "<Return>", "<KP_Enter>"):
+            self.bind(key, lambda e: self.close(True))
+        self.bind("<Key>", self._typed)
+        self.bind("<FocusOut>", lambda e: self.after(10, self._check_focus))
+        self.winfo_toplevel().bind("<Button>", self._elsewhere, add="+")
+        master.bind("<Configure>", lambda e: self.close(), add="+")
+        button.bind("<Unmap>", lambda e: self.close(), add="+")
 
     # ------------------------------------------------------------ Außen
+
+    @property
+    def open(self) -> bool:
+        return bool(self.winfo_manager())
 
     def set_colors(self, **colors):
         self.col.update(colors)
         self._cache.clear()
-        self.configure(background=self.col["bg"])
         self._redraw()
 
     def set_levels(self, items: list[tuple[str, str]], value: str | None, animate: bool = True):
-        """Stufen und die gewählte; ohne Stufen bleibt der Regler leer."""
+        """Stufen und die gewählte."""
+        self._animate = animate
         if items != self.items:
-            self.items, self.hover, animate = items, None, False
+            self.items, self.hover = items, None
+            self.close()
         elif value == self.value:
             return
         self.value = value
-        if not animate or not self.winfo_ismapped():
-            self._pos = self._index()
-            self._redraw()
-        elif self._anim is None:
-            self._glide()
+        self.button.configure(text=dict(items).get(value, ""))
+        if not self._drag:
+            self._settle()
 
-    def fit(self, space: float) -> bool:
-        """Dem Platz anpassen: Erst fällt die Beschriftung weg, dann der Name. False: auch das ist noch zu breit."""
-        for show in ((True, True), (False, True), (False, False)) if self.items else ():
-            width = round(self._measure(show)[2])
-            if width <= space:
-                if (show, width) != (self._show, int(self.cget("width"))):
-                    self._show = show
-                    self.configure(width=width)
-                    self._redraw()
-                return True
-        return False
+    def toggle(self):
+        if self.open:
+            self.close(True)
+            return
+        self._pos = self._index()
+        width, height = self._layout()[2], round(57 * self.s) + self.font.metrics("linespace")
+        self.configure(width=width, height=height)
+        btn, box, (left, top) = self.button, self.button.master, (self.master.winfo_rootx(), self.master.winfo_rooty())
+        self.place(x=max(box.winfo_rootx(), btn.winfo_rootx() + btn.winfo_width() - width) - left,
+                   y=max(0, btn.winfo_rooty() - round(6 * self.s) - height - top), width=width, height=height)
+        tk.Misc.tkraise(self)
+        self.button.state(["selected"])
+        self.focus_set()
+        self._redraw()
+
+    def close(self, back: bool = False):
+        """back: weiter in der Eingabe."""
+        if self.open:
+            self._grip, self._drag, self.hover = None, False, None
+            self.place_forget()
+            self.button.state(["!selected"])
+        if back:
+            self.back.focus_set()
+        return "break"
 
     # ------------------------------------------------------------ Aufteilung & Zeichnen
 
     def _index(self) -> int:
         return next((i for i, (key, _) in enumerate(self.items) if key == self.value), 0)
 
-    def _measure(self, show: tuple[bool, bool]) -> tuple[float, float, float]:
-        """(Mitte des ersten Punkts, Abstand der Punkte, Breite des Ganzen)."""
-        s, (caption, name) = self.s, show
-        first = 10 * s + (self.font.measure(self.caption) + 6 * s if caption else 0)
-        width = first + 26 * s * (len(self.items) - 1) + 10 * s
-        if name:
-            width += 6 * s + max(self.font.measure(text) for _, text in self.items)
-        return first, 26 * s, width
+    def _layout(self) -> tuple[int, float, int, bool]:
+        """(Mitte der ersten Stufe, Abstand der Stufen, Breite des Ganzen, Platz für alle Namen?)"""
+        s, names, gaps = self.s, [self.bold.measure(text) for _, text in self.items], max(1, len(self.items) - 1)
+        first = round(14 * s + max(names[0], names[-1], 22 * s) / 2)
+        step = min(max(54 * s, max(names) + 16 * s), (self.button.master.winfo_width() - 2 * first) / gaps)
+        return first, step, round(2 * first + step * (len(self.items) - 1)), step > max(names)
 
-    def _glide(self):
+    def _halt(self):
+        if self._anim:
+            self.after_cancel(self._anim)
+            self._anim = None
+
+    def _settle(self):
         """Der Griff gleitet zur gewählten Stufe und bremst dabei ab."""
+        self._halt()
         goal = self._index()
         self._pos += (goal - self._pos) * 0.35
-        if abs(goal - self._pos) < 0.02:
-            self._pos, self._anim = goal, None
+        if not self._animate or not self.open or abs(goal - self._pos) < 0.02:
+            self._pos = goal
         else:
-            self._anim = self.after(14, self._glide)
+            self._anim = self.after(14, self._settle)
         self._redraw()
 
     def _redraw(self):
         self.delete("all")
-        if not self.items:
+        if not self.open or not self.items:
             return
-        s, c, y = self.s, self.col, int(self.cget("height")) / 2
-        first, step, width = self._measure(self._show)
-        knob, end = first + self._pos * step, first + step * (len(self.items) - 1)
-        shown = self.hover or self.value
-        accent = c["muted"] if self.value in self.quiet else c["accent"]
+        s, c = self.s, self.col
+        first, step, width, named = self._layout()
+        height, y, r, rim, knob = int(self.cget("height")), round(26 * s), round(7 * s), max(1, round(1.5 * s)), round(11 * s)
+        rounded(self, self._cache, 0, 0, width, height, round(14 * s), c["paper"], (c["bg"], c["paper"]),
+                outline=c["line"], width=max(1, round(s)))
+        x, last = round(first + self._pos * step), round(first + step * (len(self.items) - 1))
+        for end, fill in ((last + r, c["bg"]), (x, c["fill"])):  # leere Bahn, darauf der gefüllte Teil bis unter den Griff
+            rounded(self, self._cache, first - r, y - r, end - first + r, 2 * r, r, fill, c["paper"], outline=c["rim"],
+                    width=rim)
+        for i, (key, text) in enumerate(self.items):
+            at, chosen, hover = round(first + i * step), key == self.value, key == self.hover
+            if abs(at - x) > knob:
+                paper, ink = (c["fill"], c["dot"]) if at < x else (c["bg"], c["fg"])
+                dot = round((3 if hover else 2) * s)
+                rounded(self, self._cache, at - dot, y - dot, 2 * dot, 2 * dot, dot, mix_hex(paper, ink, 0.75), paper)
+            if named or hover or chosen and not self.hover:
+                font = self.bold if chosen else self.font
+                half = font.measure(text) / 2
+                self.create_text(min(max(at, half + 10 * s), width - half - 10 * s), y + round(17 * s), text=text,
+                                 anchor="n", font=font, fill=c["fg"] if chosen or hover else c["muted"])
+        self.create_image(x, y, image=self._knob(knob, max(2, round(3.5 * s))))
 
-        def circle(x, r, color):
-            rounded(self, self._cache, x - r, y - r, 2 * r, 2 * r, round(r), color, c["bg"])
-
-        clear = 10 * s  # so weit um den Griff bleibt die Bahn frei
-        for a, b, color in ((first, knob - clear, accent), (knob + clear, end, c["track"])):
-            if b > a:
-                self.create_rectangle(round(a), round(y - s), round(b), round(y + s), fill=color, outline="")
-        for i, (key, _) in enumerate(self.items):
-            x = first + i * step
-            if abs(x - knob) > clear:
-                circle(x, 3 * s, c["fg"] if key == self.hover else accent if x < knob else c["track"])
-        if str(self.tk.call("focus")) == str(self):  # focus_get() scheitert, solange eine Auswahlliste offen ist
-            circle(knob, 10 * s, mix_hex(c["bg"], accent, 0.35))
-        circle(knob, 7 * s, accent)
-        if self._show[0]:
-            self.create_text(0, y, text=self.caption, anchor="w", fill=c["muted"], font=self.font)
-        if self._show[1]:
-            self.create_text(end + 16 * s, y, text=dict(self.items)[shown], anchor="w", font=self.font,
-                             fill=c["fg"] if shown == self.value else c["muted"])
+    def _knob(self, r: int, ring: int) -> tk.PhotoImage:
+        """Griff: Kreis mit kräftigem Rand, außen durchsichtig – er liegt auf der Bahn."""
+        if "knob" not in self._cache:
+            edge, fill, rows = rgb(self.col["fg"]), rgb(self.col["paper"]), []
+            for y in range(2 * r):
+                away = [math.hypot(x + 0.5 - r, y + 0.5 - r) for x in range(2 * r)]
+                rows.append(b"".join(bytes((*mix(edge, fill, max(0.0, min(1.0, r - ring - d + 0.5))),
+                                            round(255 * max(0.0, min(1.0, r - d + 0.5))))) for d in away))
+            self._cache["knob"] = tk.PhotoImage(master=self, data=png(2 * r, 2 * r, rows, alpha=True), format="png")
+        return self._cache["knob"]
 
     # ------------------------------------------------------------ Maus & Tasten
 
-    def _nearest(self, x: float) -> int:
-        first, step, _width = self._measure(self._show)
-        return round((x - first) / step)
-
-    def _at(self, x: float) -> int | None:
-        """Punkt bei x oder None neben der Bahn."""
-        if not self.items:
-            return None
-        first, step, _width = self._measure(self._show)
-        reach = 13 * self.s
-        return self._nearest(x) if first - reach <= x <= first + step * (len(self.items) - 1) + reach else None
+    def _at(self, x: float, y: float) -> int | None:
+        """Stufe an dieser Stelle; None über der Bahn."""
+        first, step, _width, _named = self._layout()
+        return max(0, min(len(self.items) - 1, round((x - first) / step))) if y > 11 * self.s else None
 
     def _press(self, e):
-        at = self._at(e.x)
-        self._drag = at is not None
+        first, step, _width, _named = self._layout()
+        at, off = self._at(e.x, e.y), first + self._pos * step - e.x
+        self._drag, self._grip = False, None
+        self.focus_set()
+        if at is not None:
+            on_knob = abs(off) <= 11 * self.s
+            self._grip = e.x, off if on_knob else 0
+            if not on_knob:
+                self._choose(at)
+
+    def _move(self, e):
+        if self._grip and (self._drag or abs(e.x - self._grip[0]) > 3 * self.s):
+            first, step, _width, _named = self._layout()
+            self._drag, self.hover = True, None
+            self._halt()
+            self._pos = max(0.0, min(len(self.items) - 1, (e.x + self._grip[1] - first) / step))
+            self._choose(round(self._pos))
+            self._redraw()
+
+    def _release(self, _event):
+        self._grip = None
         if self._drag:
-            self._choose(at)
+            self._drag = False
+            self._settle()
 
     def _choose(self, index: int):
-        if self.items:
-            key = self.items[max(0, min(len(self.items) - 1, index))][0]
-            if key != self.value:
-                self.hover = None
-                self.command(key)
+        key = self.items[max(0, min(len(self.items) - 1, index))][0]
+        if key != self.value:
+            self.command(key)
         return "break"
 
     def _set_hover(self, index: int | None):
-        key = None if index is None else self.items[max(0, min(len(self.items) - 1, index))][0]
+        key = None if index is None else self.items[index][0]
         if key != self.hover:
             self.hover = key
             self.configure(cursor="hand2" if key else "")
             self._redraw()
             self.event_generate("<<Hover>>")
+
+    def _typed(self, e):
+        """Wer nach dem Einstellen weiterschreibt, landet in der Eingabe."""
+        if e.char and e.char.isprintable():
+            self.close(True)
+            self.back.insert(tk.INSERT, e.char)
+            self.back.see(tk.INSERT)
+
+    def _elsewhere(self, e):
+        if self.open and str(e.widget) not in (str(self), str(self.button)):
+            self.close()
+
+    def _check_focus(self):
+        if self.open and str(self.tk.call("focus")) not in (str(self), str(self.button)):
+            self.close()
 
 
 def _work_area(x: int, y: int, widget: tk.Misc) -> tuple[int, int, int, int]:

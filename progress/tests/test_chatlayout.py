@@ -100,7 +100,7 @@ class Design(unittest.TestCase):
                 self.assertEqual(str(v.t.tag_cget(tag, "background")), "")
             self.assertEqual(str(v.t.cget("background")), pal["bg"])
             self.assertTrue(app.send_btn.cget("image"))
-            self.assertEqual(str(app.think_bar.cget("background")), pal["surface"])
+            self.assertEqual((app.think_bar.col["paper"], app.think_bar.col["fill"]), (pal["surface"], pal["look"]["send"][0]))
             style, name = app.theme.style, app.send_btn.cget("style")
             self.assertNotIn("border", str(style.layout(name)))  # nur der Kreis, auch unter der Maus und mit Fokus
             for state in ([], ["active"], ["focus"], ["pressed", "active"]):
@@ -206,50 +206,64 @@ class Design(unittest.TestCase):
             self.assertEqual((ask.call_count, search.call_count, failed.call_count), (asked, searched, 1 - asked))
 
     def check_think_slider(self, app, root):
-        """„Denken“ neben „Senden“: die Stufen des geladenen Modells."""
+        """Kästchen mit der Denkstufe neben „Senden“; ein Klick öffnet darüber den Regler."""
         import denkstufen
         import konfig
-        bar = app.think_bar
-        self.assertFalse(bar.winfo_manager())  # kein Modell geladen
+        bar, box = app.think_bar, app.think_btn
+        self.assertFalse(box.winfo_manager())  # kein Modell geladen
 
         def load(*levels, default="normal"):
             app.server.model, app.server.thinking = Path("m.gguf"), denkstufen.Thinking(levels, default)
             app._draw_meter()
             root.update()
 
-        def press(x):
-            bar.event_generate("<Button-1>", x=round(x), y=5)
+        def mouse(event, stufe, y=26):
+            first, step, _width, _named = bar._layout()
+            bar.event_generate(event, x=round(first + stufe * step), y=round(y * bar.s))
+            root.update()
 
         load("off", "low", "high", "xhigh", default="high")
+        self.assertTrue(box.winfo_ismapped())
+        self.assertFalse(bar.open)
+        self.assertEqual((box.cget("text"), app.sampling()["reasoning_effort"]), (denkstufen.label("high"), "high"))
+        box.invoke()
+        root.update()
         self.assertTrue(bar.winfo_ismapped())
-        self.assertEqual((bar.value, app.sampling()["reasoning_effort"]), ("high", "high"))
-        first, step, _width = bar._measure(bar._show)
-        press(first + step)
+        self.assertLessEqual(bar.winfo_rooty() + bar.winfo_height(), box.winfo_rooty())
+        shown = [bar.itemcget(i, "text") for i in bar.find_all() if bar.type(i) == "text"]
+        self.assertEqual(shown, [denkstufen.label(level) for level in ("off", "low", "high", "xhigh")])
+        mouse("<Button-1>", 1)
         self.assertEqual((bar.value, app.sampling()["reasoning_effort"]), ("low", "low"))
+        self.assertEqual(box.cget("text"), denkstufen.label("low"))
         self.assertEqual(konfig.load_config()["think_levels"], {"off low high xhigh": "low"})
-        bar.event_generate("<B1-Motion>", x=round(first + 9 * step), y=5)  # über das Ende hinaus gezogen
-        self.assertEqual(bar.value, "xhigh")
-        press(2)  # auf der Beschriftung
+        mouse("<B1-Motion>", 2.4)
+        self.assertEqual((bar.value, round(bar._pos, 1)), ("high", 2.4))  # folgt der Maus …
+        mouse("<B1-Motion>", 9)  # über das Ende hinaus
+        mouse("<ButtonRelease-1>", 9)
+        self.assertEqual((bar.value, bar._pos), ("xhigh", 3))  # … und rastet ein
+        mouse("<Button-1>", 1, y=3)  # auf dem Rand
         self.assertEqual(bar.value, "xhigh")
         for _ in range(9):
             bar._choose(bar._index() - 1)
         self.assertEqual((bar.value, app.sampling()["chat_template_kwargs"]), ("off", {"enable_thinking": False}))
+        box.invoke()
+        self.assertFalse(bar.open)
+        for close in (lambda: app.input.event_generate("<Button-1>"), lambda: bar.close(True), lambda: load("off", "low")):
+            box.invoke()
+            self.assertTrue(bar.open)
+            close()
+            root.update()
+            self.assertFalse(bar.open)
         app.set_mode("room")
-        self.assertTrue(bar.winfo_manager())  # gilt auch für die eigene KI im Teamwork
+        self.assertTrue(box.winfo_manager())  # gilt auch für die eigene KI im Teamwork
         app.set_mode("chat")
         load("off", "short", "normal", "open")  # ohne eigene Stufen: eigene Wahl
         self.assertEqual((bar.value, "reasoning_effort" in app.sampling()), ("normal", False))
         load("off", "low", "high", "xhigh", default="high")
         self.assertEqual(bar.value, "off")
-        widths = [round(bar._measure(show)[2]) for show in ((True, True), (False, True), (False, False))]
-        self.assertEqual(widths, sorted(set(widths), reverse=True))
-        for width in widths:  # wird es eng, fallen erst die Beschriftung und dann der Name weg
-            self.assertTrue(bar.fit(width))
-            self.assertEqual(int(bar.cget("width")), width)
-        self.assertFalse(bar.fit(widths[-1] - 1))
         saved = konfig.load_config()["think_levels"]
         load()  # denkt nicht
-        self.assertFalse(bar.winfo_manager())
+        self.assertFalse(box.winfo_manager())
         app.set_think_level("low")  # noch am Regler gezogen, als das Modell schon entladen war
         self.assertEqual(konfig.load_config()["think_levels"], saved)
         app.server.model = None

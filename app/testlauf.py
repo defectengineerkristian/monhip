@@ -23,7 +23,7 @@ def quote(value: str) -> str:
     return plattform.ps_quote(value) if plattform.WINDOWS else shlex.quote(value)
 
 
-def _run_exe(path: str) -> str:
+def run_exe(path: str) -> str:
     """Programm mit Pfad als Befehl (PowerShell braucht dafür „&“)."""
     return ("& " if plattform.WINDOWS else "") + quote(path)
 
@@ -39,11 +39,11 @@ def _test_dirs(root: Path) -> list[Path]:
     return found
 
 
-def _has_pytest(python: str | None) -> bool:
-    if python:  # Projekt-Umgebung: liegt pytest darin?
+def has_module(python: str | None, name: str) -> bool:
+    if python:  # Projekt-Umgebung
         venv = Path(python).parent.parent
-        return any(venv.glob("Lib/site-packages/pytest")) or any(venv.glob("lib/python*/site-packages/pytest"))
-    return importlib.util.find_spec("pytest") is not None
+        return any(venv.glob(f"Lib/site-packages/{name}")) or any(venv.glob(f"lib/python*/site-packages/{name}"))
+    return importlib.util.find_spec(name) is not None
 
 
 def detect(root: Path, python: str, venv_python: str | None = None, name_filter: str = "") -> tuple[str, str] | None:
@@ -68,12 +68,12 @@ def detect(root: Path, python: str, venv_python: str | None = None, name_filter:
         return "Maven", "mvn -B -q test" + (f" -Dtest={quote(f)}" if f else "")
     if has("build.gradle", "build.gradle.kts"):
         wrapper = root / ("gradlew.bat" if plattform.WINDOWS else "gradlew")
-        exe = _run_exe(str(wrapper)) if wrapper.exists() else "gradle"
+        exe = run_exe(str(wrapper)) if wrapper.exists() else "gradle"
         return "Gradle", f"{exe} test" + (f" --tests {quote(f)}" if f else "")
     dirs = _test_dirs(root)
     if dirs or has("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "conftest.py"):
-        py = _run_exe(venv_python or python)
-        if _has_pytest(venv_python):
+        py = run_exe(venv_python or python)
+        if has_module(venv_python, "pytest"):
             return "pytest", f"{py} -m pytest -q -rfE --tb=short -p no:cacheprovider" + (f" -k {quote(f)}" if f else "")
         start = dirs[0] if len(dirs) == 1 else root
         rel = start.relative_to(root).as_posix() if start != root else "."
@@ -145,45 +145,63 @@ def _shorten(block: list[str]) -> str:
     return "\n".join([head] + [("  " + x.strip())[:240] for x in out[:BLOCK_LINES]])
 
 
+def own_file(name: str, root: Path, roots) -> Path | None:
+    """Datei des Projekts in einem freigegebenen Ordner – nicht aus einer Bibliothek."""
+    p, root = Path(name.strip()), root.resolve()
+    try:
+        p = (p if p.is_absolute() else root / p).resolve()
+        if not p.is_file():
+            return None
+    except (OSError, ValueError):
+        return None
+    allowed = [Path(r).resolve() for r in roots] or [root]
+    if not any(p == a or a in p.parents for a in allowed) or SKIP_PARTS & set(short_path(p, root).parts):
+        return None
+    return p
+
+
+def short_path(p: Path, root: Path) -> Path:
+    root = root.resolve()
+    return p.relative_to(root) if root in p.parents else p
+
+
+def excerpt(p: Path, line: int, context: int = CONTEXT) -> str:
+    """Zeile mit ihrer Umgebung, sie selbst mit „>“ markiert – leer, wenn es sie nicht gibt."""
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    if not 0 < line <= len(lines):
+        return ""
+    return "\n".join(f"{'>' if i == line else ' '} {i:>4} | {lines[i - 1].rstrip()[:160]}"
+                     for i in range(max(1, line - context), min(len(lines), line + context) + 1))
+
+
 def code_places(text: str, root: Path, roots) -> list[str]:
     """Bis zu MAX_PLACES Stellen im eigenen Code (nicht in Bibliotheken) mit ein paar Zeilen drumherum."""
-    allowed = [Path(r).resolve() for r in roots] or [root.resolve()]
-    found, out = [], []
-    for pattern in PLACES:
-        for m in pattern.finditer(text):
-            found.append((m.start(), m.group(1), int(m.group(2))))
-    for _, name, line in sorted(found):
-        p = Path(name.strip())
-        p = (p if p.is_absolute() else root / p)
-        try:
-            p = p.resolve()
-        except OSError:
+    found = sorted((m.start(), m.group(1), int(m.group(2))) for pattern in PLACES for m in pattern.finditer(text))
+    out, seen = [], set()
+    for _, name, line in found:
+        p = own_file(name, root, roots)
+        if not p or (p, line) in seen:
             continue
-        if (not p.is_file() or not any(p == a or a in p.parents for a in allowed)
-                or SKIP_PARTS & set(p.relative_to(root.resolve()).parts if root.resolve() in p.parents else p.parts)):
-            continue
-        key = f"{p}:{line}"
-        if any(o.startswith(key + "\n") for o in out):
-            continue
-        try:
-            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        if not 0 < line <= len(lines):
-            continue
-        lo, hi = max(1, line - CONTEXT), min(len(lines), line + CONTEXT)
-        rel = p.relative_to(root.resolve()).as_posix() if root.resolve() in p.parents else str(p)
-        snippet = "\n".join(f"{'>' if i == line else ' '} {i:>4} | {lines[i - 1].rstrip()[:160]}"
-                            for i in range(lo, hi + 1))
-        out.append(f"{key}\n{rel}:{line}\n{snippet}")
+        seen.add((p, line))
+        snippet = excerpt(p, line)
+        if snippet:
+            rel = short_path(p, root)
+            out.append(f"{rel if rel.is_absolute() else rel.as_posix()}:{line}\n{snippet}")
         if len(out) >= MAX_PLACES:
             break
-    return [o.split("\n", 1)[1] for o in out]
+    return out
+
+
+def plain(output: str) -> str:
+    """Ohne Farbcodes, mit einheitlichen Zeilenenden."""
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", output.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def summarize(kind: str, command: str, code: int, output: str, seconds: float, root: Path, roots=()) -> str:
-    text = output.replace("\r\n", "\n").replace("\r", "\n")
-    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)  # Farbcodes
+    text = plain(output)
     lines = text.splitlines()
     ok = code == 0
     parts = [f"Tests ({kind}) – {'bestanden' if ok else 'fehlgeschlagen'}, Exit-Code {code}, {seconds:.1f} s",

@@ -1492,12 +1492,14 @@ class ChatView:
         self._animate()
         return n
 
-    def tool_end(self, n: int, result: str, ok: bool):
+    def tool_end(self, n: int, result: str, ok: bool, detail: str | None = None):
+        """detail: neue Angabe in der Kopfzeile, wenn erst das Ergebnis sie vollständig macht."""
         result = error_text(result) if not ok else result
         b = self.blocks.get(n)
         if not b:
             return
         b["live"], b["ok"] = False, ok
+        b["detail"] = b["detail"] if detail is None else detail
         self._live.discard(n)
         with self._edit():
             self._tool_section(n, tr("ERGEBNIS"), result, last=True)

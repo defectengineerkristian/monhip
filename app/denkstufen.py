@@ -99,9 +99,10 @@ def remember(cfg: dict, thinking: Thinking, level: str):
 
 
 def label(level: str) -> str:
-    return {"off": tr('aus'), "none": tr('aus'), "short": tr('kurz'), "normal": tr('normal'), "open": tr('unbegrenzt'),
+    text = {"off": tr('aus'), "none": tr('aus'), "short": tr('kurz'), "normal": tr('normal'), "open": tr('unbegrenzt'),
             "minimal": tr('minimal'), "low": tr('niedrig'), "medium": tr('mittel'), "high": tr('hoch'),
             "xhigh": tr('sehr hoch'), "max": tr('maximal')}[level]
+    return text[:1].upper() + text[1:]
 
 
 def hint(level: str, own: bool) -> str:

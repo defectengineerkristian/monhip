@@ -12,6 +12,7 @@ import chats
 import context
 import denkstufen
 import dialogs
+import eigenwerkzeuge
 import experte
 import rechenstand
 import web
@@ -71,8 +72,15 @@ class AntwortMixin:
         self.send()
         return "break"
 
+    def _stop_shown(self) -> bool:
+        """Hält der runde Knopf gerade die Antwort an? Bei einer Rückfrage schickt er eigenen Text ab."""
+        return self.busy and self.mode == "chat" and not (self.question.open and self.input.get("1.0", tk.END).strip())
+
+    def refresh_send(self):
+        self._send_label(self._stop_shown())
+
     def _send_or_stop(self):
-        if self.busy and self.mode == "chat":
+        if self._stop_shown():
             self.stop_event.set()
         else:
             self.send()
@@ -91,6 +99,9 @@ class AntwortMixin:
     def send(self):
         text = self.input.get("1.0", tk.END).strip()
         if self.busy and self.mode == "chat":
+            if text and self.question.open:
+                self.input.delete("1.0", tk.END)
+                self.question.answer(text)
             return
         if any(a["status"] == "loading" for a in self.attachments):
             dialogs.showinfo("Monhip", tr('Die angehängten Dokumente werden noch gelesen – einen Moment bitte.'))
@@ -221,6 +232,9 @@ class AntwortMixin:
         dev = self.group_vars["devices"].get()
         sysinfo = self.group_vars["system"].get()
         tor = web.tor_enabled()
+        chat = self.chat_data if self.history else None  # ein Chat behält die eigenen Werkzeuge, mit denen er begann
+        own = commands and self.group_vars["own"].get() and eigenwerkzeuge.active(
+            chat.get("eigene_werkzeuge", []) if chat else None)
         if not (files or commands or web_access or mem or rem or shots or control or library or net or dev or sysinfo):
             return None
         return Agent(self._confirm_from_worker, files=files, commands=commands, workspace=self.ws_var.get(),
@@ -232,7 +246,8 @@ class AntwortMixin:
                      # über Tor nie: dieser Browser ginge direkt ins Netz
                      browser=self.browser_tools if web_access and browser.available() and not tor else None,
                      browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net,
-                     devices=dev, system_info=sysinfo, attached=self._attached_files)
+                     devices=dev, system_info=sysinfo, attached=self._attached_files, ask_user=self.question.ask,
+                     own=own, approve=lambda title, text: self._confirm_from_worker(title, text, release=True))
 
     def _attached_files(self) -> dict[str, str]:
         return {f["name"]: f["path"] for m in list(self.history) for f in m.get("_files") or [] if f.get("path")}
@@ -269,6 +284,8 @@ class AntwortMixin:
             pass
 
     def _typing(self, _e=None):
+        if self.question.open:
+            self.refresh_send()
         if self._ahead != self._ahead_state() and self.input.get("1.0", "end-1c").strip():
             self.read_ahead()
 
@@ -316,6 +333,8 @@ class AntwortMixin:
         """Lässt das Modell auf den Verlauf antworten; das Ergebnis kommt als „done“."""
         self._ahead_stop.set()
         self._title_stop.set()
+        if self.chat_data is not None:
+            self.chat_data.setdefault("eigene_werkzeuge", [o.name for o in agent.own.values()] if agent else [])
         self.turn = {"step": 0, "think": None, "thinks": [], "tool": None, "tps": None, "t0": time.monotonic(),
                      "agent": agent}  # für „Rückgängig“ unter der Antwort
         self._start_live_tts()
@@ -453,11 +472,11 @@ class AntwortMixin:
             self._close_think()
             name, args = data
             icon, label, detail = describe_call(name, args)
-            self.turn["tool"] = view.tool_begin(label, detail, format_args(args), icon)
+            self.turn["tool"], self.turn["call"] = view.tool_begin(label, detail, format_args(args), icon), data
             self.sources.tool_call(name, args)
         elif kind == "tool_result":
             if self.turn.get("tool") is not None:
-                view.tool_end(self.turn["tool"], data, result_ok(data))
+                view.tool_end(self.turn["tool"], data, result_ok(data), describe_call(*self.turn["call"], data)[2])
                 self.turn["tool"] = None
             self.sources.tool_result(data)
         elif kind == "stats":
@@ -493,9 +512,14 @@ class AntwortMixin:
             view.note(tr('Fehler: {0}', data), "error")
             self.turn["failed"] = True
         elif kind == "confirm":
-            title, text, done, box = data
-            box["answer"] = self.ask_confirm(title, text)
+            title, text, done, box, release = data
+            box["answer"] = self.ask_confirm(title, text, release)
             done.set()
+        elif kind == "question":
+            self.question.show(*data)
+            if self._tts_live:
+                self.speaker.feed("\n\n" + "\n".join([data[0], *data[1]]) + "\n")
+                self.speaker.flush()
         elif kind == "done":
             self._finish_turn(data)
 
@@ -503,6 +527,7 @@ class AntwortMixin:
         if self.expert_job:
             self.expert_job.pause_chat.clear()
         self._close_think()
+        self.question.close()
         self.view.hide_pending()
         self.view.md_finish()
         self._link_citations("quellen:start")

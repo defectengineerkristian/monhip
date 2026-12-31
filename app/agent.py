@@ -2,6 +2,7 @@
 Neues Werkzeug: Methode `tool_<name>` hier, Schema und Anzeigename in werkzeugtexte.py. Bilder fürs Modell: Pfad in
 self._images (run_conversation hängt sie an)."""
 
+import dataclasses
 import json
 import os
 import re
@@ -12,14 +13,17 @@ import threading
 import time
 from pathlib import Path
 
+import absturz
 import anweisungen
 import arbeitsplan
+import bauen
 import bildwerk
 import browser
 import checkpoints
 import dateien
 import dekompiler
 import documents
+import eigenwerkzeuge
 import filedrop
 import geraete
 import gitwork
@@ -45,6 +49,7 @@ import systemblick
 import testlauf
 import umgebung
 import web
+import webansicht
 import werkzeugtexte as texte
 from backend import STOP_POLL, ContextFull, chat_turn
 from context import compact
@@ -62,6 +67,10 @@ DOWNLOAD_MAX = 500 * 1024 * 1024       # projekt_download auf einmal
 def _process_output(r: subprocess.CompletedProcess) -> str:
     out = (r.stdout + r.stderr).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
     return f"Exit-Code {r.returncode}\n{_head_tail(out) or '(keine Ausgabe)'}"
+
+
+def _output(r: subprocess.CompletedProcess) -> str:
+    return _head_tail((r.stdout + r.stderr).decode("utf-8", "replace").replace("\r\n", "\n").strip()) or "(keine Ausgabe)"
 
 
 def _head_tail(text: str, limit: int = MAX_OUTPUT - 200, head: int = OUTPUT_HEAD) -> str:
@@ -97,7 +106,8 @@ class Agent:
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
                  audiobook: bool = False, network: bool = False, send_file=None, videos: str = "",
-                 devices: bool = False, system_info: bool = False, attached=None):
+                 devices: bool = False, system_info: bool = False, attached=None, ask_user=None, own=None,
+                 approve=None):
         self.confirm = confirm              # confirm(titel, text) → "yes" | "no" | "all", blockiert bis zur Antwort
         self.groups = {g: bool((groups or {}).get(g, True)) for g in texte.TOOL_GROUPS}
         # Teamwork: always_ask=False („Alles erlauben“) fragt auch in _ask_always nicht, ask_every („Strikt“) vor jeder
@@ -119,6 +129,10 @@ class Agent:
         self.video_fn = None
         # audiobook_fn(pdf, kapitel, seiten, ziel, vorschau, ok)
         self.audiobook_fn = None
+        self.ask_user = ask_user            # ask_user(frage, antworten, stop) → Text oder None nach „Stopp“
+        # own: eigene Werkzeuge dieses Chats; approve(titel, text) → "no" | "yes" | "free" (künftig ohne Rückfrage)
+        self.own = {o.tool: o for o in own or []} if commands and self.groups["own"] else {}
+        self.approve = approve
         self.attached = attached            # attached() → {Name: Pfad} der im Chat angehängten Dateien
         self.progress = lambda text: None   # zeigt im Chat, was ein langes Werkzeug gerade macht
         # expert = experte.Library des Chats; expert_start(ordner, schwerpunkt) macht ihn zum Experten-Chat
@@ -196,7 +210,11 @@ class Agent:
             (expert, texte.EXPERT_TOOLS),
             (expert_start and files and not expert, texte.EXPERT_START_TOOLS),
             (notes, texte.NOTES_TOOLS),
-            (room, texte.ROOM_TOOLS)) if on for tool in tools]
+            (room, texte.ROOM_TOOLS),
+            (ask_user and g["ask"], texte.ASK_TOOLS),
+            ((files or commands) and g["preview"], texte.PREVIEW_TOOLS),
+            (approve and commands and g["own"], texte.OWN_TOOLS),
+            (self.own, [eigenwerkzeuge.schema(o) for o in self.own.values()])) if on for tool in tools]
         self.team_write = bool(team and team_write)
         self._web_ports: set[int] = set()  # in dieser Antwort erlaubte Ports
         self._allowed = {t["function"]["name"] for t in self.tools}
@@ -241,8 +259,11 @@ class Agent:
         add("geraete_ansehen", texte.DEVICES_PROMPT)
         add("seriell", texte.SERIAL_PROMPT)
         add("tests_ausfuehren", texte.TESTS_PROMPT)
+        add("bauen_pruefen", texte.BUILD_PROMPT)
         add("python_umgebung", texte.VENV_PROMPT)
         add("webserver_pruefen", texte.LOCALWEB_PROMPT)
+        add("webseite_ansehen", texte.PREVIEW_PROMPT)
+        add("eigenes_werkzeug", texte.OWN_PROMPT)
         add("system_ansehen", texte.SYSTEM_PROMPT)
         add("programm_ansehen", texte.PROGRAM_PROMPT)
         if self.memory:
@@ -271,7 +292,9 @@ class Agent:
                                                  overview=self.expert.prompt_block()))
         add(bool(self._allowed & texte.PARALLEL_TOOLS),
             "Unabhängige Aufrufe (z. B. mehrere Dateien oder Webseiten lesen) stellst du zusammen in einem Schritt.")
-        add(True, "Wenn die Aufgabe erledigt ist, antworte ohne weiteren Werkzeugaufruf.")
+        add("nutzer_fragen", texte.ASK_PROMPT)
+        add(True, "Wenn die Aufgabe erledigt ist" + (" und nichts mehr zu fragen bleibt" if "nutzer_fragen" in self._allowed
+                                                     else "") + ", antworte ohne weiteren Werkzeugaufruf.")
         return "\n\n".join(parts)
 
     def parallel_ok(self, name: str) -> bool:
@@ -347,7 +370,7 @@ class Agent:
                 return "Vom Nutzer abgelehnt."
             self._granted = bool(asked)  # dann entfallen die Rückfragen des Werkzeugs selbst
             try:
-                out = str(getattr(self, f"tool_{name}")(**args))
+                out = self._run_own(name, args) if name in self.own else str(getattr(self, f"tool_{name}")(**args))
             finally:
                 self._granted = False
         except ToolError as e:
@@ -646,8 +669,13 @@ class Agent:
         if not self._ok(title, tr('Ordner: {0}\n\n{1}', d, command)):
             return "Vom Nutzer abgelehnt."
         venv = self._venv(d)
-        out = _process_output(self._run(plattform.shell_argv(command), d, timeout, umgebung.env(venv) if venv else None))
+        out = _process_output(self._run(plattform.shell_argv(command), d, timeout, self._command_env(venv, command)))
         return out + (f"\n(lief in der Python-Umgebung {venv})" if venv else "")
+
+    @staticmethod
+    def _command_env(venv: Path | None, command) -> dict | None:
+        env = umgebung.env(venv) if venv else None
+        return absturz.env(env) if absturz.starts_python(str(command)) else env
 
     def _run(self, argv: list[str], cwd: Path, timeout: float, env: dict | None = None) -> subprocess.CompletedProcess:
         """Wie subprocess.run, aber „Stopp“ beendet den Prozess samt Unterprozessen sofort."""
@@ -678,7 +706,7 @@ class Agent:
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
             f.write(code)
         try:
-            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+            env = absturz.env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
             r = self._run([str(exe), f.name], d, self.cmd_timeout, umgebung.env(venv, env) if venv else env)
         finally:
             Path(f.name).unlink(missing_ok=True)
@@ -1168,6 +1196,142 @@ class Agent:
         out = (r.stdout + r.stderr).decode("utf-8", "replace")
         return _head_tail(testlauf.summarize(kind, command, r.returncode, out, time.monotonic() - t, d, self.roots))
 
+    def tool_bauen_pruefen(self, path=".", befehl="", timeout_seconds=None):
+        d = self._cwd(path)
+        venv = self._venv(d)
+        steps = [bauen.Step("Eigener Befehl", str(befehl))] if befehl else bauen.detect(
+            d, umgebung.base_python(), str(umgebung.python(venv)) if venv else None)
+        if not steps:
+            inside = bauen.nested(d, umgebung.base_python())
+            raise ToolError(f"In {d} erkenne ich nichts zum Bauen – " + (
+                "Projekte gibt es in: " + ", ".join(inside) + "; path entsprechend angeben." if inside else
+                "gib den Befehl mit befehl an."))
+        commands = [s.command for s in steps if s.command]
+        if commands and not self._ok(tr('Bauen und prüfen?'), tr('Ordner: {0}\n\n{1}', d, "\n".join(commands))):
+            return "Vom Nutzer abgelehnt."
+        timeout = max(10, min(int(timeout_seconds or max(600, self.cmd_timeout)), 1800))
+        env = bauen.environment(umgebung.env(venv) if venv else dict(os.environ))
+        parts = []
+        for step in steps:
+            t = time.monotonic()
+            if not step.command:
+                parts.append(bauen.python_report(d, *bauen.check_python(d, self.stop), time.monotonic() - t, self.roots))
+            elif step.program and not shutil.which(step.program, path=env.get("PATH")):
+                parts.append(f"{step.kind}: {step.program} ist hier nicht installiert.")
+            elif bauen.missing_packages(d, step):
+                parts.append(f"{step.kind}: node_modules fehlt – zuerst npm install in {d}.")
+            else:
+                r = self._run(plattform.shell_argv(step.command), d, timeout, env)
+                out = (r.stdout + r.stderr).decode("utf-8", "replace")
+                parts.append(bauen.summarize(step, r.returncode, out, time.monotonic() - t, d, self.roots))
+        return _head_tail("\n\n".join(parts))
+
+    def tool_webseite_ansehen(self, seite, ansicht="beide", ganze_seite=False):
+        seite, views, file, root = str(seite or "").strip().strip('"'), webansicht.views_for(ansicht), None, None
+        if re.match(r"(?i)https?://|localhost\b|127\.0\.0\.1\b|\[::1\]", seite):
+            seite, port = lokalweb.check_url(seite)
+            if not self._local_port(port, seite):
+                return "Vom Nutzer abgelehnt."
+        else:
+            file = self._path(re.sub(r"(?i)^file:/+(?=[a-z]:)|^file://", "", seite))
+            file = file / "index.html" if file.is_dir() else file
+            if not file.is_file():
+                raise FileNotFoundError(f"{file} gibt es nicht.")
+            if file.suffix.lower() not in webansicht.PAGES:
+                raise ToolError("Nur HTML-Dateien und Adressen auf diesem PC (localhost).")
+            root = max((r for r in self.roots if r in file.parents), key=lambda r: len(r.parts))
+        shots, text = webansicht.look(seite, views, _flag(ganze_seite), file, root, self._page_network(), self.vision,
+                                      self.stop)
+        self._images += [images.for_model(p) for p in shots]
+        return text
+
+    def _page_network(self) -> str:
+        """Was eine eigene Seite aus dem Internet laden darf (z. B. Schriften): wie die Websuche."""
+        if not self.web:
+            return "off"
+        if not web.tor_enabled():
+            return "direct"
+        port = web.find_tor()
+        return f"tor:{port}" if port else "off"
+
+    def tool_nutzer_fragen(self, frage, antworten=None):
+        question = str(frage or "").strip()
+        if not question:
+            raise ToolError("Die Frage fehlt.")
+        if isinstance(antworten, str):
+            antworten = [a.strip(" -•\t") for a in re.split(r"[\n;|]", antworten)]
+        answers = [" ".join(str(a.get("text") or a.get("antwort") or "" if isinstance(a, dict) else a).split())
+                   for a in antworten or []]
+        answers = [a[:200] for a in dict.fromkeys(answers) if a][:6]
+        answer = self.ask_user(question[:800], answers, self.stop)
+        return STOPPED if answer is None else texte.ANSWER + answer
+
+    # ------------------------------------------------------------ Eigene Werkzeuge
+
+    def tool_eigenes_werkzeug(self, aktion, name="", beschreibung="", code="", beispiel=None):
+        if aktion == "ansehen":
+            return eigenwerkzeuge.details(eigenwerkzeuge.get(name)) if name else eigenwerkzeuge.listing()
+        if aktion == "loeschen":
+            own = eigenwerkzeuge.get(name)
+            if not self._ask_always(tr('Eigenes Werkzeug löschen?'), f"{own.name}\n\n{own.description}"):
+                return "Vom Nutzer abgelehnt."
+            eigenwerkzeuge.remove(own.name)
+            return f"Gelöscht: {own.name} (der Code liegt im Papierkorb)."
+        if aktion != "speichern":
+            raise ToolError("aktion ist speichern, ansehen oder loeschen.")
+        own = eigenwerkzeuge.draft(name, beschreibung, code)
+        if isinstance(beispiel, str):
+            beispiel = json.loads(beispiel) if beispiel.strip() else None
+        if beispiel is not None:
+            eigenwerkzeuge.check_args(own, beispiel)
+        known = any(o.name == own.name for o in eigenwerkzeuge.items())
+        text = tr('{0}\n{1}\n\nArgumente: {2}', own.name, own.description, eigenwerkzeuge.signature(own))
+        if beispiel is not None:
+            text += "\n" + tr('Probelauf gleich nach der Freigabe mit: {0}', json.dumps(beispiel, ensure_ascii=False))
+        if self.stop is not None and self.stop.is_set():
+            return STOPPED
+        answer = self.approve(tr('Eigenes Werkzeug ersetzen?') if known else tr('Eigenes Werkzeug freigeben?'),
+                              f"{text}\n\n{own.code}")
+        if answer not in ("yes", "free") or (self.stop is not None and self.stop.is_set()):
+            return "Vom Nutzer abgelehnt."
+        done = f"Gespeichert: {own.tool} – steht in neuen Chats bereit, in diesem noch nicht."
+        if beispiel is not None:
+            r = self._start_own(own, beispiel)
+            if r.returncode:
+                raise ToolError("Der Probelauf ist fehlgeschlagen, nichts gespeichert:\n" + _process_output(r))
+            done += "\nProbelauf:\n" + _output(r)
+        eigenwerkzeuge.save(dataclasses.replace(own, ask=answer != "free"))
+        return done
+
+    def _run_own(self, name: str, args: dict) -> str:
+        own = eigenwerkzeuge.get(name)  # der Nutzer kann es inzwischen geändert, ausgeschaltet oder gelöscht haben
+        if not own.active:
+            raise ToolError("Der Nutzer hat dieses Werkzeug ausgeschaltet.")
+        eigenwerkzeuge.check_args(own, args)
+        if own.changed:
+            answer = self.approve(tr('Eigenes Werkzeug freigeben?'), tr(
+                '{0} – der Code wurde seit der letzten Freigabe geändert.', own.name) + f"\n\n{own.code}")
+            if answer not in ("yes", "free"):
+                return "Vom Nutzer abgelehnt."
+            own = dataclasses.replace(own, ask=answer != "free", changed=False)
+            eigenwerkzeuge.save(own)
+        if own.ask and not self._ok(tr('Eigenes Werkzeug „{0}“ ausführen?', own.name),
+                                    format_args(json.dumps(args, ensure_ascii=False))):
+            return "Vom Nutzer abgelehnt."
+        r = self._start_own(own, args)
+        if r.returncode:
+            raise ToolError(_process_output(r))
+        return _output(r)
+
+    def _start_own(self, own, args: dict) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory(prefix="werkzeug-") as tmp:
+            script, given = Path(tmp) / f"{own.name}.py", Path(tmp) / "argumente.json"
+            script.write_text(own.code, encoding="utf-8")
+            given.write_text(json.dumps(args), encoding="utf-8")
+            env = absturz.env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
+            return self._run(eigenwerkzeuge.command(umgebung.base_python(), script, given), self._cwd("."),
+                             max(eigenwerkzeuge.TIMEOUT, self.cmd_timeout), env)
+
     def tool_python_umgebung(self, path=".", pakete=None):
         d = self._cwd(path)
         if isinstance(pakete, str):
@@ -1184,12 +1348,17 @@ class Agent:
 
     def tool_webserver_pruefen(self, url, methode="GET", daten=None):
         url, port = lokalweb.check_url(url)
+        if not self._local_port(port, url):
+            return "Vom Nutzer abgelehnt."
+        return lokalweb.fetch(url, str(methode or "GET"), daten)
+
+    def _local_port(self, port: int, url: str) -> bool:
         if port not in self._web_ports:
             if not self._ok(tr('Lokalen Webserver abrufen?'), tr(
                     '{0}\n\nNur Adressen auf diesem PC. Monhip fragt einmal je Port und Antwort.', url)):
-                return "Vom Nutzer abgelehnt."
+                return False
             self._web_ports.add(port)
-        return lokalweb.fetch(url, str(methode or "GET"), daten)
+        return True
 
     def tool_system_ansehen(self, art="ueberblick", suche=""):
         return systemblick.report(str(art or "ueberblick"), str(suche or ""))
@@ -1330,7 +1499,7 @@ class Agent:
                 d, command)):
             return "Vom Nutzer abgelehnt."
         venv = self._venv(d)
-        p = prozesse.start(plattform.shell_argv(command), d, name or command, env=umgebung.env(venv) if venv else None)
+        p = prozesse.start(plattform.shell_argv(command), d, name or command, env=self._command_env(venv, command))
         p.wait_end(3)  # Adresse des Servers, sofortige Fehler
         return (f"Prozess [{p.nr}] „{p.name}“ – {p.status()}\n{p.read_new() or '(noch keine Ausgabe)'}\n\n"
                 f"Weiter mit prozess_ausgabe nr={p.nr}, beenden mit prozess_stoppen nr={p.nr}.")

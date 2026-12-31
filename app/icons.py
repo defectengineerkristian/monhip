@@ -95,7 +95,7 @@ else:
 SYMBOLS = {"🌐": "globe", "⌕": "search", "✎": "edit", "❯": "terminal", "▣": "photo", "✦": "pin", "⏰": "clock",
            "📁": "folder", "⬆": "upload", "⬇": "download", "📎": "attach", "⎇": "branch", "☰": "list", "↶": "undo",
            "=": "calc", "⚙": "settings", "📋": "paste", "▤": "page", "✻": "think", "≡": "history",
-           "⌨": "keyboard"}
+           "⌨": "keyboard", "?": "help", "★": "star"}
 
 # Segoe MDL2 Assets (Windows 10) kennt einzelne Zeichen nicht oder anders
 _MDL2 = {"stop": "\ue71a"}

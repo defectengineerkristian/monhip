@@ -68,9 +68,11 @@ def name_button(button, label, colors):
         timer = None
         if not button.winfo_viewable():
             return
+        text = label() if callable(label) else button.cget("image") and button.cget("text") or label
+        if not text:
+            return
         tip = tk.Toplevel(button)
         tip.overrideredirect(True)
-        text = label() if callable(label) else button.cget("image") and button.cget("text") or label
         paper, ink = colors()
         tk.Label(tip, text=text, bg=paper, fg=ink, font=(FAMILY, 9), padx=8, pady=4, justify=tk.LEFT).pack()
         tip.update_idletasks()
@@ -105,6 +107,7 @@ class Layout:
                            (app.send_btn, tr("Senden"))):
             name_button(btn, label, lambda: self.pal["look"]["tip"])
         name_button(app.think_bar, app.think_hint, lambda: self.pal["look"]["tip"])
+        name_button(app.think_btn, lambda: "" if app.think_bar.open else app.think_hint(), lambda: self.pal["look"]["tip"])
         app.main_content.bind("<Configure>", lambda e: self.align(e.width), add="+")
 
     def send_image(self, stop):
@@ -135,19 +138,21 @@ class Layout:
         self._header(width < round(760 * a.ui_scale))
         sb = a.view._sb.winfo_reqwidth()
         margin = max(round(24 * a.ui_scale), (width - sb - round(MAX_COLUMN * a.ui_scale)) // 2)
-        for w in (a._inp_frame, a.attach_bar, a._meter):
+        for w in (a._inp_frame, a.attach_bar, a.question.bar, a._meter):
             if w.winfo_manager():
                 w.pack_configure(padx=(margin, margin + sb))
 
     def apply(self, pal):
         a = self.app
         a.mode_switch.configure(highlightcolor=pal["look"]["focus"], highlightbackground=pal["sidebar"])
-        a.think_bar.set_colors(bg=pal["surface"], track=mix_hex(pal["surface"], pal["muted"], 0.45),
-                               accent=pal["accent"], fg=pal["fg"], muted=pal["muted"])
+        look = pal["look"]
+        a.think_bar.set_colors(bg=pal["bg"], paper=pal["surface"], line=look["composer"], fill=look["send"][0],
+                               dot=look["glyph"], rim=mix_hex(pal["surface"], pal["fg"], 0.5), fg=pal["fg"],
+                               muted=pal["muted"])
         if self.pal is not pal:
             self.pal = pal
             _keep, self.send_images = self.send_images, {}  # leben, bis der Knopf ein neues Bild hat (sonst Tk-Fehler)
-            a._send_label(a.busy and a.mode == "chat")
+            a.refresh_send()
 
 
 class SingleChat:

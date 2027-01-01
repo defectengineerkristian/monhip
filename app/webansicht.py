@@ -304,6 +304,7 @@ class Chromium(_Browser):
         if network != "direct":  # Adressen auf diesem PC gehen immer am Proxy vorbei, CHROMIUM_CALLS dann ins Leere
             proxy = f"socks5://127.0.0.1:{network[4:]}" if network.startswith("tor:") else "http://127.0.0.1:9"
             args += [f"--proxy-server={proxy}", f"--proxy-bypass-list={';'.join(CHROMIUM_CALLS)}",
+                     "--webrtc-ip-handling-policy=disable_non_proxied_udp",  # ältere Fassungen: mit „force“
                      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
             names = ["MAP * ~NOTFOUND", "EXCLUDE localhost", "EXCLUDE *.localhost", "EXCLUDE 127.0.0.1"]
         return args + ["--host-resolver-rules=" + " , ".join(names), "about:blank"]

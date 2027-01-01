@@ -55,6 +55,15 @@ class Urls(unittest.TestCase):
             with self.subTest(url=bad), self.assertRaises(ToolError):
                 browser.normalize_url(bad)
 
+    def test_over_tor_only_the_internet(self):
+        self.addCleanup(web.use_tor, False)
+        web.use_tor(True)
+        with mock.patch.object(browser, "CAN_TOR", True):
+            self.assertEqual(browser.normalize_url("example.org"), "https://example.org")
+            for local in ("localhost:8000", "127.0.0.1", "192.168.178.1", "http://[::1]/"):
+                with self.subTest(url=local), self.assertRaisesRegex(ToolError, "nur Seiten im Internet"):
+                    browser.normalize_url(local)
+
 
 class PageText(unittest.TestCase):
     def test_controls_and_hints(self):
@@ -181,6 +190,56 @@ class HostTabs(unittest.TestCase):
             self.assertIs(opener(), second)  # der sichtbare ist gerade zu
         for tab in (first, second):
             tab.end()
+
+
+class OverTor(unittest.TestCase):
+    """Der Browser-Prozess bekommt den Weg über tor.Proxy und ein Profil für genau eine Sitzung."""
+
+    PROXY = SimpleNamespace(port=1234, check="http://geheim.invalid/")
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        patch = mock.patch.object(browser, "STORAGE", self.dir / "store")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def options(self, proxy) -> dict:
+        host = browser.Host(proxy=proxy)
+        proc = mock.Mock(stdout=mock.MagicMock())
+        with mock.patch.object(browser.plattform, "popen", return_value=proc) as popen:
+            host.start(themes.THEMES["dark"])
+        return json.loads(popen.call_args.args[0][-1])
+
+    def test_own_profile(self):
+        direct = self.options(None)
+        self.assertEqual(direct["storage"], str(self.dir / "store"))
+        self.assertNotIn("proxy", direct)
+        first = self.options(self.PROXY)
+        self.assertEqual((first["proxy"], first["check"]), (1234, "http://geheim.invalid/"))
+        self.assertEqual(Path(first["storage"]).parent, self.dir / "store")
+        self.assertTrue(Path(first["storage"]).is_dir())
+        second = self.options(self.PROXY)
+        self.assertNotEqual(first["storage"], second["storage"])
+        self.assertFalse(Path(first["storage"]).exists())  # nichts bleibt für die nächste Sitzung
+        self.options(None)
+        self.assertFalse(Path(second["storage"]).exists())
+
+    def test_start_page(self):
+        page = browser.start_page(themes.THEMES["dark"], self.PROXY)
+        for part in ("duckduckgo.com/?q=", "http://geheim.invalid/tor", "über Tor", "kann hier Seiten öffnen"):
+            self.assertIn(part, page)
+        self.assertNotIn("google", page.replace("Googel", ""))
+        self.assertIn("www.google.com/search?q=", browser.start_page(themes.THEMES["dark"]))
+
+    def test_closes_itself_rather_than_going_direct(self):
+        (self.dir / "host.py").write_text("import json, time\nprint(json.dumps({'event': 'direct'}), flush=True)\n"
+                                          "time.sleep(0.3)\n", encoding="utf-8")
+        host = browser.Host(proxy=self.PROXY)
+        self.addCleanup(host.stop)
+        host.start(themes.THEMES["dark"], argv=[sys.executable, str(self.dir / "host.py")])
+        with self.assertRaisesRegex(ToolError, "nicht über Tor leiten"):
+            host.request("read")
 
 
 class FakeHost:
@@ -329,6 +388,17 @@ class Tools(unittest.TestCase):
         self.assertIn("gestoppt", tools.ask_user("Warte", stop))
         self.assertIsNone(panel._answer)
 
+    def test_over_tor_says_when_tor_is_missing(self, _available):
+        tools, panel = self.tools(open={"loaded": True})
+        self.addCleanup(web.use_tor, False)
+        web.use_tor(True)
+        with mock.patch.object(browser, "CAN_TOR", True), mock.patch.object(web, "find_tor", return_value=None) as tor:
+            with self.assertRaisesRegex(ToolError, "^Tor ist nicht erreichbar"):
+                tools.open("example.org")
+            self.assertEqual(panel.host.calls, [])
+            tor.return_value = 9050
+            self.assertIn("[5] Knopf: Anmelden", tools.open("example.org"))
+
     def test_not_installed(self, available):
         available.return_value = False
         tools, _panel = self.tools()
@@ -362,11 +432,25 @@ class AgentTools(unittest.TestCase):
         self.assertFalse(names(agent.Agent(lambda *a: "yes", web_access=True)) & {"browser_oeffnen"})
 
     def test_over_tor(self):
-        """Der Browser ginge direkt ins Netz: Das Modell bekommt ihn nicht, weiß aber, woran es liegt."""
+        """Dieselben Werkzeuge, gesucht wird aber mit DuckDuckGo."""
+        self.addCleanup(web.use_tor, False)
+        tools = mock.Mock()
+        google, duck = "https://www.google.com/", "https://duckduckgo.com/"
+        for tor, here, there in ((False, google, duck), (True, duck, google)):
+            web.use_tor(tor)
+            for only in (False, True):
+                a = agent.Agent(lambda *a: "yes", web_access=True, browser=tools, browser_only=only)
+                self.assertEqual(werkzeugtexte.BROWSER_OVER_TOR_PROMPT in a.system_prompt(), tor)
+                for text in (a.system_prompt(), json.dumps(a.tools)):
+                    self.assertIn(here, text)
+                    self.assertNotIn(there, text)
+
+    def test_mac_over_tor(self):
+        """Unter macOS ginge der Browser direkt ins Netz: Das Modell bekommt ihn nicht, weiß aber, woran es liegt."""
         a = agent.Agent(lambda *a: "yes", web_access=True, browser_tor=True)
         self.assertFalse([t for t in a.tools if t["function"]["name"].startswith("browser_")])
-        self.assertIn(werkzeugtexte.BROWSER_TOR_PROMPT, a.system_prompt())
-        self.assertNotIn(werkzeugtexte.BROWSER_TOR_PROMPT,
+        self.assertIn(werkzeugtexte.BROWSER_NO_TOR_PROMPT, a.system_prompt())
+        self.assertNotIn(werkzeugtexte.BROWSER_NO_TOR_PROMPT,
                          agent.Agent(lambda *a: "yes", web_access=True).system_prompt())
         self.addCleanup(web.use_tor, False)
         for tor, hint in ((True, "benutzt diesen Browser gerade nicht"), (False, "kann hier Seiten öffnen")):
@@ -422,7 +506,7 @@ class Panel(unittest.TestCase):
         self.embed, _fit, self.show = self.patch(*(mock.patch.object(browser, name) for name in ("embed", "fit", "show")))
         self.patch(mock.patch.object(browser, "available", lambda: True), mock.patch.object(browser, "EMBED", True))
         self.panel = browserpanel.BrowserPanel(app, before)
-        self.host = self.panel.host = mock.Mock()
+        self.host = self.panel.host = mock.Mock(problem="")
         self.host.running.return_value = True
         self.root.update()  # beim ersten Aufbau gibt Tk dem Fenster den Fokus
         self.panel.show()
@@ -513,6 +597,48 @@ class Panel(unittest.TestCase):
             self.panel.strip.step(step)
             self.assertEqual(self.panel.shown, shown)
 
+    def test_switching_to_tor_starts_over(self):
+        self.addCleanup(web.use_tor, False)
+        direct, started = self.host, []
+        start = lambda host, *_: started.append(host)  # noqa: E731
+        self.tab(1, "Eins")
+        with mock.patch.object(browser, "CAN_TOR", True), mock.patch.object(browser.Host, "write_start_page"), \
+                mock.patch.object(browser.Host, "start", autospec=True, side_effect=start):
+            web.use_tor(True)
+            self.panel.reroute()
+            self.addCleanup(self.panel.proxy.close)
+            self.assertEqual((self.panel.tabs, started), ([], [self.panel.host]))
+            self.assertFalse(self.panel.strip.winfo_manager())
+            self.assertIs(self.panel.host.proxy, self.panel.proxy)
+            direct.stop.assert_called_once()
+            self.panel.host.on_event({"event": "tab", "tab": 1, "hwnd": 7, "front": True})
+            self.assertEqual(len(self.panel.tabs), 1)
+            tor, self.panel.visible = self.panel.host, False  # zugeklappt: erst beim nächsten Öffnen starten
+            tor.proc = mock.Mock(poll=lambda: None)
+            web.use_tor(False)
+            with mock.patch.object(tor, "stop"):
+                self.panel.reroute()
+            self.assertIsNone(self.panel.host.proxy)
+            self.assertEqual(started, [tor])
+            tor.on_event({"event": "tab", "tab": 2, "hwnd": 8, "front": True})  # Nachzügler des alten Browsers
+            self.assertEqual(self.panel.tabs, [])
+
+    def test_opening_outside_warns_over_tor(self):
+        self.addCleanup(web.use_tor, False)
+        self.panel.url_var.set("https://example.org/")
+        with mock.patch.object(browser, "CAN_TOR", True), \
+                mock.patch.object(browserpanel.webbrowser, "open") as outside, \
+                mock.patch.object(browserpanel.dialogs, "askyesno", return_value=False) as ask:
+            self.panel._external()
+            ask.assert_not_called()
+            outside.assert_called_once_with("https://example.org/")
+            web.use_tor(True)
+            self.panel._external()
+            outside.assert_called_once()
+            ask.return_value = True
+            self.panel._external()
+            self.assertEqual(outside.call_count, 2)
+
     def test_typed_address_stays(self):
         self.tab(1, "Eins")
         self.tab(2)
@@ -523,6 +649,8 @@ class Panel(unittest.TestCase):
             self.assertEqual(self.panel.url_var.get(), "example.o")
             self.panel.show_tab(1)
             self.assertEqual(self.panel.url_var.get(), "https://eins.de/")
+            self.event(event="loaded", tab=1, url="https://eins.de/zwei", title="Eins")  # nichts getippt
+            self.assertEqual(self.panel.url_var.get(), "https://eins.de/zwei")
         self.event(event="title", tab=1, url="https://eins.de/neu", title="Neu")
         self.assertEqual((self.panel.url_var.get(), self.names()[0]), ("https://eins.de/neu", "Neu"))
 

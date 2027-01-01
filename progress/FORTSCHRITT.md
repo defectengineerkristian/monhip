@@ -15,6 +15,15 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.1.7
+- 01.01.2027: Suchst du über Tor, geht jetzt auch der Browser in der Seitenleiste über Tor, und die KI bedient ihn wie
+  sonst. Unter macOS kann er das nicht, dort benutzt sie ihn dann weiterhin nicht.
+- 01.01.2027: Über Tor hat der Browser ein eigenes Profil und vergisst Anmeldungen und Cookies am Ende. Er sucht mit
+  DuckDuckGo, das ihn anders als die Suche im Hintergrund meist nicht sperrt.
+- 01.01.2027: Kommt der Browser einmal nicht bei Tor an, bleibt er zu, statt direkt ins Netz zu gehen. Startet Tor noch,
+  warten Suche und Seiten darauf.
+- 01.01.2027: Die Vorschau selbst gebauter Webseiten konnte mit Tor über WebRTC direkt ins Netz gehen. Das ist behoben.
+
 ## v0.1.7
 - 01.01.2027: Die KI arbeitet ohne Höchstzahl an Schritten weiter, bis sie fertig ist oder du „Stopp“ drückst. Wird der
   Kontext dabei knapp, fasst Monhip ihre früheren Schritte zusammen, und sie macht danach weiter.

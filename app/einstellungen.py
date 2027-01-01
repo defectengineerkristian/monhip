@@ -10,6 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 
 import aktualisieren
+import browser
 import dialogs
 import hoerbuch
 import icons
@@ -202,7 +203,6 @@ class EinstellungenMixin:
         ttk.Checkbutton(web, text=tr('Cookie-Meldungen automatisch ablehnen (gilt für neue Tabs)'),
                         variable=self.decline_var, command=lambda: self.browser.host.tell(
                             "decline", on=self.decline_var.get())).pack(anchor="w", padx=(24, 0), pady=(4, 0))
-        # mit Tor nie heimlich direkt und ohne Browser-Seitenleiste
         route = self._route_frame = ttk.Frame(web)
         route.pack(anchor="w", padx=(24, 0), pady=(8, 0))
         ttk.Label(route, text=tr('Suchen über')).pack(side=tk.LEFT)
@@ -914,7 +914,7 @@ class EinstellungenMixin:
         self.route_var.set(route_labels()[key])
         self.cfg["web_route"] = key
         web.use_tor(key == "tor")
-        self.browser.host.write_start_page(self.theme.pal)  # sagt, ob das Modell den Browser benutzt
+        self.browser.reroute()
         if key != "tor":
             if self._tor_job:
                 self._tor_job.set()
@@ -922,9 +922,9 @@ class EinstellungenMixin:
         self.save_config()
 
     def _show_route(self, ask: bool):
-        """Mit Tor die Browser-Seitenleiste sperren (sie ginge direkt ins Netz) und Tor bereitmachen."""
+        """Mit Tor: Tor bereitmachen; kann der Browser nicht darüber gehen (macOS), nutzt ihn das Modell nicht."""
         tor_on = self._route() == "tor"
-        self.web_browser_check.state(["disabled"] if tor_on else ["!disabled"])
+        self.web_browser_check.state(["disabled"] if tor_on and not browser.CAN_TOR else ["!disabled"])
         if not tor_on:
             self.tor_row.pack_forget()
             return
@@ -934,43 +934,38 @@ class EinstellungenMixin:
 
     def _ensure_tor(self, ask: bool):
         """Läuft schon ein Tor? Sonst Monhips eigenes starten; fehlt es, fragen (ask) und laden. Abgelehnt: zurück auf
-        „direkt“."""
+        „direkt“. Suchen und Seiten warten so lange."""
         if self._tor_job and not self._tor_job.is_set():
             return
+        job = self._tor_job = threading.Event()
         self.tor_status.set(tr('Suche Tor …'))
         self.tor_btn.configure(state=tk.DISABLED)
+        web.tor_starting(True)
 
-        def found(port, _err):
+        def find_or_start():
+            try:
+                port = web.find_tor()
+                if port or job.is_set() or not tor.find_exe():
+                    return port
+                self.ui(self.tor_status.set, tr('Starte Tor und verbinde mit dem Tor-Netz …'))
+                return self.tor_proc.start(job)
+            finally:
+                web.tor_starting(False)
+
+        def done(port, err):
             self.tor_btn.configure(state=tk.NORMAL)
-            if self._route() != "tor":
-                return
-            if port:
-                self._show_tor(port)
-            elif tor.find_exe():
-                self._start_tor()
-            elif ask:
-                self._offer_tor()
-            else:
-                self._show_tor(None)
-
-        self.background(web.find_tor, found)
-
-    def _start_tor(self):
-        """Monhips eigenes Tor starten."""
-        job = self._tor_job = threading.Event()
-        self.tor_status.set(tr('Starte Tor und verbinde mit dem Tor-Netz …'))
-
-        def started(port, err):
             if job.is_set() or self._route() != "tor":
                 return
             job.set()
             if err:
                 self.tor_status.set(tr('Tor ließ sich nicht starten: {0} – bis dahin geht die KI nicht ins Internet. '
                                        '„Erneut prüfen“ versucht es noch einmal.', err))
-            else:
+            elif port or not ask:
                 self._show_tor(port)
+            else:
+                self._offer_tor()
 
-        self.background(lambda: self.tor_proc.start(job), started)
+        self.background(find_or_start, done)
 
     def _offer_tor(self):
         """Fragen, ob Monhip das offizielle Tor einrichten soll, laden und starten."""
@@ -989,7 +984,7 @@ class EinstellungenMixin:
             if err:
                 self._route_back(tr('Tor ließ sich nicht einrichten: {0}', err))
             else:
-                self._start_tor()
+                self._ensure_tor(ask=False)
 
         def planned(plan, err):
             if job.is_set() or self._route() != "tor":
@@ -1029,9 +1024,12 @@ class EinstellungenMixin:
         else:
             text = tr('Tor nicht gefunden – „Erneut prüfen“ richtet es ein. Bis dahin geht die KI nicht ins Internet '
                       '(nie ohne Tor).')
-        self.tor_status.set(text + " " + tr('Die Browser-Seitenleiste nutzt die KI dabei nicht. Hinweis: '
-                                            'DuckDuckGo lässt automatische Suchen über Tor oft nicht zu – '
-                                            'Seiten lesen und Downloads gehen trotzdem.'))
+        self.tor_status.set(text + " " + (
+            tr('Auch der Browser in der Seitenleiste geht dann über Tor; beim Umstellen schließen sich seine Tabs. '
+               'Hinweis: Manche Websites sperren Tor, und DuckDuckGo lässt Suchen im Hintergrund oft nicht zu – im '
+               'Browser klappt die Suche meist.') if browser.CAN_TOR else
+            tr('Die Browser-Seitenleiste nutzt die KI dabei nicht. Hinweis: DuckDuckGo lässt automatische Suchen über '
+               'Tor oft nicht zu – Seiten lesen und Downloads gehen trotzdem.')))
 
     def _toggle_autostart(self):
         try:

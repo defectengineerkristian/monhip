@@ -7,8 +7,8 @@ Models, chats and files stay on your own computer.
 
 - **Chat** with GGUF models – including images, PDFs, Office files and code. A slider sets how much the model thinks,
   with the levels it actually supports. Long chats reopen without being read in again.
-- **Web:** search with sources (optionally via Tor) and a browser with tabs in the side panel that you share with the AI
-  and that declines cookie notices for you.
+- **Web:** search with sources and a browser with tabs in the side panel that you share with the AI and that declines
+  cookie notices for you – both optionally via Tor.
 - **Tools** for files, Office documents, Python, shell, Git, connected devices, the home network and for decompiling
   programs (EXE, DLL …) – each action can require your confirmation. The AI asks you when something is unclear, looks at
   the web pages it builds, checks its code and can write its own tools, which you approve.

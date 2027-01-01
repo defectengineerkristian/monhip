@@ -1,10 +1,13 @@
 """Tor für „Suchen über Tor“ (web.py). Läuft schon ein Tor (Tor Browser, Tor-Dienst), nutzt Monhip es; sonst lädt es auf
 Wunsch das offizielle „Tor Expert Bundle“ (mit Prüfsumme) nach server/tor-b<Version>-expert/ – nur aus dem Programm, nie
-im Installer. Es endet mit Monhip, auch nach einem Absturz. Daten liegen in tor/."""
+im Installer. Es endet mit Monhip, auch nach einem Absturz. Daten liegen in tor/. Proxy bringt den Browser der
+Seitenleiste zu Tor."""
 
 import os
 import platform
 import re
+import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -26,6 +29,8 @@ _FOLDER_RE = re.compile(r"tor-b(\d+)-(.+)$")  # server/tor-b160004-expert
 BOOT_TIMEOUT = 180                            # so lange darf das Verbinden mit dem Tor-Netz dauern
 VERSIONS_TRIED = 3                            # so viele der neuesten Ausgaben werden nach einem Paket durchsucht
 LICENSE = "Tor: BSD-Lizenz (3 Klauseln) – The Tor Project."
+PIXEL = (b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00"
+         b"\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
 
 
 def bundle_platform(machine: str | None = None, windows: bool | None = None, mac: bool | None = None) -> str | None:
@@ -172,3 +177,105 @@ class TorProcess:
             proc, self.proc, self.port = self.proc, None, None
         web.set_own_tor(None)
         plattform.end(proc)
+
+
+class Proxy:
+    """SOCKS5 auf diesem Rechner für den Browser der Seitenleiste: Jede Verbindung geht an das Tor, das gerade läuft (es
+    darf wechseln), nie daran vorbei und nie ins eigene Netz. Unter check liegt ein Bild, das es nur hier gibt: Daran
+    erkennt browser_host.py, dass der Browser wirklich hier ankommt."""
+
+    def __init__(self):
+        self.check = f"http://{secrets.token_hex(8)}.invalid/"  # geheim: Websites sollen Monhip daran nicht erkennen
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self):
+        self.server.close()
+
+    def _serve(self):
+        while True:
+            try:
+                client, _address = self.server.accept()
+            except OSError:  # zu
+                return
+            threading.Thread(target=self._handle, args=(client,), daemon=True).start()
+
+    def _handle(self, client: socket.socket):
+        with client:
+            try:
+                client.settimeout(web.TOR_TIMEOUT)
+                host, port = self._asked(client)
+                if host == self.check.split("/")[2]:
+                    self._reply(client, 0)
+                    self._answer(client)
+                elif web.is_local(host):
+                    self._reply(client, 2)  # nicht erlaubt
+                else:
+                    self._connect(client, host, port)
+            except (OSError, ValueError):
+                pass
+
+    @staticmethod
+    def _asked(client: socket.socket) -> tuple[str, int]:
+        """Wohin der Browser will – den Namen löst erst Tor auf."""
+        web.recv_exact(client, web.recv_exact(client, 2)[1])  # angebotene Anmeldearten
+        client.sendall(b"\x05\x00")  # keine nötig
+        _version, command, _reserved, kind = web.recv_exact(client, 4)
+        if kind == 3:
+            host = web.recv_exact(client, web.recv_exact(client, 1)[0]).decode("ascii")
+        else:
+            family, size = (socket.AF_INET, 4) if kind == 1 else (socket.AF_INET6, 16)
+            host = socket.inet_ntop(family, web.recv_exact(client, size))
+        port = int.from_bytes(web.recv_exact(client, 2), "big")
+        if command != 1:
+            Proxy._reply(client, 7)
+            raise ValueError("Nur ausgehende Verbindungen (CONNECT)")
+        return host, port
+
+    @staticmethod
+    def _reply(client: socket.socket, code: int):
+        client.sendall(bytes((5, code, 0, 1, 0, 0, 0, 0, 0, 0)))
+
+    def _connect(self, client: socket.socket, host: str, port: int):
+        try:
+            tor = web.tor_connect((host, port), web.TOR_TIMEOUT)
+        except OSError:
+            self._reply(client, 4)  # nicht erreichbar
+            return
+        with tor:
+            self._reply(client, 0)
+            for sock in (client, tor):
+                sock.settimeout(None)
+            back = threading.Thread(target=self._pass_on, args=(tor, client), daemon=True)
+            back.start()
+            self._pass_on(client, tor)
+            back.join()
+
+    @staticmethod
+    def _pass_on(source: socket.socket, target: socket.socket):
+        try:
+            while data := source.recv(1 << 16):
+                target.sendall(data)
+            target.shutdown(socket.SHUT_WR)  # die Gegenrichtung läuft weiter
+        except OSError:
+            for sock in (source, target):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _answer(client: socket.socket):
+        """„/“: immer das Bild. „/tor“: nur, wenn Tor läuft – danach fragt die Startseite."""
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += web.recv_exact(client, 1)
+        status, body = b"200 OK", PIXEL
+        if request.startswith(b"GET /tor"):
+            try:
+                web.tor_port()
+            except OSError:
+                status, body = b"503 Service Unavailable", b""
+        client.sendall(b"HTTP/1.1 %s\r\nContent-Type: image/gif\r\nContent-Length: %d\r\nCache-Control: no-store\r\n"
+                       b"Connection: close\r\n\r\n%s" % (status, len(body), body))

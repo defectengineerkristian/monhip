@@ -12,6 +12,8 @@ import browser
 import dialogs
 import icons
 import plattform
+import tor
+import web
 from chatlayout import name_button
 from fehler import ToolError
 from i18n import tr
@@ -170,11 +172,13 @@ class BrowserPanel:
         self._main_need = main_need
         self._closing = False
         s = self.s = app.ui_scale
-        self.host = browser.Host(on_event=lambda msg: app.ui(self._on_event, msg))
+        self.proxy: tor.Proxy | None = None
+        self.host = self._new_host()
         self.tabs: list[Tab] = []
         self.shown: int | None = None                 # Nummer des sichtbaren Tabs
         self.visible = False
         self.url_var = tk.StringVar()
+        self._address = ""                            # steht so im Feld, bis der Nutzer dort etwas tippt
         self._installing = False
         self._answer: threading.Event | None = None   # wartet das Modell gerade auf den Nutzer?
         self._result = ""
@@ -254,8 +258,32 @@ class BrowserPanel:
         if self._answer is not None:
             self._finish(False)
         self.host.stop()
+        if self.proxy:
+            self.proxy.close()
 
     # ------------------------------------------------------------ Browser starten, Ereignisse
+
+    def _new_host(self) -> browser.Host:
+        """Ein Browser-Prozess geht bis zu seinem Ende denselben Weg: direkt oder über Tor."""
+        if browser.over_tor() and not self.proxy:
+            self.proxy = tor.Proxy()
+
+        def on_event(msg: dict):
+            self.app.ui(lambda: self._on_event(msg) if self.host is host else None)
+
+        host = browser.Host(on_event, self.proxy if browser.over_tor() else None)
+        return host
+
+    def reroute(self):
+        """„Suchen über“ ist umgestellt: Der offene Browser ginge noch den alten Weg. Ein neuer fängt leer an, damit
+        keine Seite und kein Cookie von einem Weg auf den anderen gerät."""
+        old, self.host = self.host, self._new_host()
+        self.host.write_start_page(self.app.theme.pal)
+        if old.running():
+            threading.Thread(target=old.stop, daemon=True).start()
+            self._on_event({"event": "exit"})
+            if self.visible:
+                self._start()
 
     def _show_note(self, closed: bool = False):
         if not browser.available():
@@ -265,7 +293,9 @@ class BrowserPanel:
             if plattform.WINDOWS:
                 self.install_btn.pack(pady=(12, 0))
         elif closed:
-            self.note_var.set(tr('Der Browser ist zu. Gib oben eine Adresse ein, um ihn wieder zu öffnen.'))
+            self.note_var.set(tr('Der Browser lässt sich hier nicht über Tor leiten und bleibt deshalb zu.')
+                              if self.host.problem else
+                              tr('Der Browser ist zu. Gib oben eine Adresse ein, um ihn wieder zu öffnen.'))
         elif not browser.EMBED:
             self.note_var.set(tr('Der Browser öffnet sich unter Linux als eigenes Fenster.'))
             self.install_btn.pack_forget()
@@ -305,7 +335,7 @@ class BrowserPanel:
         elif event == "exit":
             self.tabs, self.shown = [], None
             self.strip.pack_forget()
-            self.url_var.set("")
+            self._set_address("")
             self._show_note(closed=True)
 
     # ------------------------------------------------------------ Tabs
@@ -366,8 +396,13 @@ class BrowserPanel:
     def _show_address(self, switched: bool = False):
         """Adresse des sichtbaren Tabs – außer der Nutzer tippt dort gerade und ist noch im selben Tab."""
         tab = self.tab(self.shown)
-        if tab and (switched or str(self.app.root.tk.call("focus")) != str(self.url_entry)):
-            self.url_var.set("" if tab.url == "about:blank" else tab.url)
+        typing = self.url_var.get() != self._address and str(self.app.root.tk.call("focus")) == str(self.url_entry)
+        if tab and (switched or not typing):
+            self._set_address("" if tab.url == "about:blank" else tab.url)
+
+    def _set_address(self, url: str):
+        self._address = url
+        self.url_var.set(url)
 
     def refresh_theme(self):
         self.strip.draw()
@@ -399,14 +434,18 @@ class BrowserPanel:
         except ToolError as e:
             dialogs.showerror(tr('Browser'), str(e))
             return
-        self.url_var.set(url)
+        self._set_address(url)
         self.show()
         self.app.root.focus_set()
         self.host.tell("go", tab=self.shown, where=url)
 
     def _external(self):
         url = self.url_var.get().strip()
-        if url.startswith(("http://", "https://")):
+        if not url.startswith(("http://", "https://")):
+            return
+        if not browser.over_tor() or dialogs.askyesno(tr('Browser'), tr(
+                'Dein Standardbrowser geht nicht über Tor: Die Website sieht dort deine IP-Adresse. Trotzdem '
+                'öffnen?')):
             webbrowser.open(url)
 
     # ------------------------------------------------------------ Auf den Nutzer warten
@@ -453,6 +492,11 @@ class BrowserTools:
             raise ToolError(
                 "Der Browser ist noch nicht eingerichtet. Bitte den Nutzer, ihn in der Seitenleiste „Browser“ "
                 "einzurichten (Knopf „Browser einrichten“), oder lies die Seite mit fetch_url.")
+        if browser.over_tor():
+            try:
+                web.tor_port()
+            except web.TorError as e:  # sonst zeigte der Browser nur, dass die Seite nicht erreichbar ist
+                raise ToolError(str(e)) from None
         if not self.panel.host.running() or not self.panel.visible:
             started = threading.Event()
             self.app.ui(lambda: (self.panel.show(), started.set()))

@@ -16,6 +16,8 @@ import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 
+from i18n import tr
+
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
 
@@ -85,11 +87,12 @@ _opener = urllib.request.build_opener(_SafeRedirect, _PublicHTTPHandler, _Public
 TOR_PORTS = (9150, 9050)  # Tor Browser (solange er offen ist), Tor als Dienst
 TOR_TIMEOUT = 60  # Tor baut Verbindungen über drei Rechner auf – länger warten
 TOR_CHECK_SECS = 30       # so lange gilt ein gefundener Tor-Port, bevor wieder gesucht wird
-TOR_MISSING = ("Tor ist nicht erreichbar – der Tor Browser muss geöffnet sein (oder Tor als Dienst laufen). In dieser "
-               "Einstellung wird ohne Tor nicht gesucht.")
+TOR_MISSING = (f"Tor ist nicht erreichbar. In den Einstellungen unter „{tr('Werkzeuge')}“ sucht und startet es der "
+               f"Knopf „{tr('Erneut prüfen')}“; ohne Tor geht in dieser Einstellung nichts ins Internet.")
 _SOCKS_ERRORS = {1: "Fehler in Tor", 2: "nicht erlaubt", 3: "Netz nicht erreichbar", 4: "Rechner nicht erreichbar",
                  5: "Verbindung abgelehnt", 6: "Zeit abgelaufen", 7: "Befehl unbekannt", 8: "Adressart unbekannt"}
-_tor = {"on": False, "port": None, "checked": 0.0, "own": None}  # own: Port von Monhips eigenem Tor (tor.py)
+# own: Port von Monhips eigenem Tor (tor.py); starting: So oft wird Tor gerade gesucht oder gestartet
+_tor = {"on": False, "port": None, "checked": 0.0, "own": None, "starting": 0}
 _tor_lock = threading.Lock()
 
 
@@ -97,6 +100,13 @@ def set_own_tor(port: int | None):
     """Port von Monhips eigenem Tor (tor.TorProcess) bzw. None – kommt vor den festen Ports."""
     with _tor_lock:
         _tor.update(own=port, port=None, checked=0.0)
+
+
+def tor_starting(on: bool):
+    """Tor wird gerade gesucht oder gestartet: So lange warten Zugriffe darauf, statt zu scheitern. Zu jedem True gehört
+    ein False."""
+    with _tor_lock:
+        _tor["starting"] += 1 if on else -1
 
 
 class TorError(OSError):
@@ -115,7 +125,7 @@ def tor_enabled() -> bool:
     return _tor["on"]
 
 
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
+def recv_exact(sock: socket.socket, n: int) -> bytes:
     data = b""
     while len(data) < n:
         chunk = sock.recv(n - len(data))
@@ -131,49 +141,56 @@ def find_tor(timeout: float = 2.0) -> int | None:
     own = _tor["own"]
     for port in ([own] if own else []) + [p for p in TOR_PORTS if p != own]:
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+            # Hier steht eine Verbindung sofort; bei einem Port, auf dem nichts läuft, wartet Windows sonst 2 s
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5) as s:
+                s.settimeout(timeout)
                 s.sendall(b"\x05\x01\x00")
-                if _recv_exact(s, 2) == b"\x05\x00":
+                if recv_exact(s, 2) == b"\x05\x00":
                     return port
         except OSError:
             continue
     return None
 
 
-def _tor_port() -> int:
+def tor_port() -> int:
+    """Port des laufenden Tor, TorError ohne eines."""
     with _tor_lock:
         if _tor["port"] and time.time() - _tor["checked"] < TOR_CHECK_SECS:
             return _tor["port"]
-    port = find_tor()
-    if not port:
-        raise TorError(TOR_MISSING)
+    while True:
+        starting = _tor["starting"]
+        if port := find_tor():
+            break
+        if not starting:
+            raise TorError(TOR_MISSING)
+        time.sleep(0.25)
     with _tor_lock:
         _tor.update(port=port, checked=time.time())
     return port
 
 
-def _socks_connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+def tor_connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
     """Statt socket.create_connection: über Tor (SOCKS5 CONNECT) zu address = (Name, Port); den Namen löst Tor auf
     (Adressart 3), nicht dieser Rechner."""
     host, port = address
-    sock = socket.create_connection(("127.0.0.1", _tor_port()), timeout=timeout)
+    sock = socket.create_connection(("127.0.0.1", tor_port()), timeout=timeout)
     try:
         sock.sendall(b"\x05\x01\x00")  # Version 5, eine Anmeldeart: keine
-        if _recv_exact(sock, 2) != b"\x05\x00":
+        if recv_exact(sock, 2) != b"\x05\x00":
             raise TorError("Tor nimmt die Verbindung nicht an.")
         name = host.encode("idna")
         if not 0 < len(name) < 256:
             raise TorError(f"Ungültiger Rechnername: {host}")
         sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + int(port).to_bytes(2, "big"))
-        head = _recv_exact(sock, 4)  # Version, Antwort, reserviert, Adressart der gebundenen Adresse
+        head = recv_exact(sock, 4)  # Version, Antwort, reserviert, Adressart der gebundenen Adresse
         if head[0] != 5:
             raise TorError("Tor antwortet nicht wie erwartet.")
         if head[1] != 0:
             raise TorError(f"Über Tor ist {host} nicht erreichbar ({_SOCKS_ERRORS.get(head[1], head[1])}).")
         size = {1: 4, 4: 16}.get(head[3])
         if size is None:
-            size = _recv_exact(sock, 1)[0]
-        _recv_exact(sock, size + 2)  # gebundene Adresse und Port – werden nicht gebraucht
+            size = recv_exact(sock, 1)[0]
+        recv_exact(sock, size + 2)  # gebundene Adresse und Port – werden nicht gebraucht
         return sock
     except BaseException:
         sock.close()
@@ -183,7 +200,7 @@ def _socks_connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_addre
 def _via_tor(connection_class):
     def make(*args, **kwargs):
         conn = connection_class(*args, **kwargs)
-        conn._create_connection = _socks_connect
+        conn._create_connection = tor_connect
         return conn
     return make
 
@@ -273,9 +290,10 @@ def search_duckduckgo(query: str, n: int = 8) -> list[dict]:
     out = [r for r in p.results if r["url"].startswith("http") and "duckduckgo.com/y.js" not in r["url"]]
     if not out and ("anomaly" in html.lower() or "captcha" in html.lower()):
         if _tor["on"]:  # über Tor sperrt DuckDuckGo automatische Suchen meist – ehrlich sagen, nicht umgehen
-            raise RuntimeError("DuckDuckGo lässt automatische Suchen über Tor gerade nicht zu. Über Tor kann ich "
-                               "Seiten öffnen, deren Adresse du nennst, aber nicht suchen – zum Suchen in den "
-                               "Einstellungen „Suchen über“ auf „DuckDuckGo (direkt)“ stellen.")
+            raise RuntimeError("DuckDuckGo lässt automatische Suchen über Tor gerade nicht zu. Seiten mit bekannter "
+                               "Adresse gehen trotzdem. Zum Suchen nimm browser_oeffnen, wenn du den Browser hast; "
+                               "sonst kann der Nutzer in den Einstellungen „Suchen über“ auf „DuckDuckGo (direkt)“ "
+                               "stellen.")
         raise RuntimeError("DuckDuckGo blockiert gerade automatische Anfragen. Später erneut versuchen "
                            "oder über den Browser in der Seitenleiste suchen.")
     return out[:n]
@@ -324,19 +342,22 @@ class _TextExtractor(HTMLParser):
             self.parts.append(data)
 
 
+def is_local(host: str) -> bool:
+    """Gerät im eigenen Netz? Nach Adresse bzw. Name, ohne Namensauflösung – sie verriete die Seite an Tor vorbei."""
+    host = host.rstrip(".").lower()
+    try:
+        return _blocked(host)
+    except ValueError:  # ein Name, keine Adresse
+        return host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".home.arpa"))
+
+
 def _check_public(url: str):
-    """Verhindert, dass Webseiten das Modell auf Geräte im eigenen Netz lenken. Über Tor ohne Namensauflösung hier (sie
-    verriete die Seite am Tor vorbei) – abgewiesen werden private Adressen und lokale Namen."""
+    """Verhindert, dass Webseiten das Modell auf Geräte im eigenen Netz lenken."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Nur http(s)-Adressen sind erlaubt.")
     if _tor["on"]:
-        host = parsed.hostname.rstrip(".").lower()
-        try:
-            private = _blocked(host)
-        except ValueError:  # ein Name, keine Adresse
-            private = host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".home.arpa"))
-        if private:
+        if is_local(parsed.hostname):
             raise PermissionError(f"Zugriff auf lokale/private Adresse blockiert: {parsed.hostname}")
         return
     for info in socket.getaddrinfo(parsed.hostname, None):

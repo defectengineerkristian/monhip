@@ -1,6 +1,9 @@
 """Browser der Seitenleiste in eigenem Prozess (pywebview: WebView2 bzw. WebKitGTK) – pywebview braucht den
 Hauptthread, den in Monhip schon Tk hat. Jeder Tab ist ein eigenes Fenster. Spricht JSON-Zeilen: Befehle über stdin,
-Antworten und Ereignisse über stdout. Aufruf: python browser_host.py <Angaben als JSON, siehe browser.Host.start>."""
+Antworten und Ereignisse über stdout. Aufruf: python browser_host.py <Angaben als JSON, siehe browser.Host.start>.
+
+Mit proxy (tor.Proxy) geht alles über ihn: Seiten, Namensauflösung, WebSockets. WebRTC ginge an jedem Proxy vorbei und
+ist deshalb aus. Kommt der Browser dort nicht an, beendet er sich, statt direkt ins Netz zu gehen."""
 
 import ctypes
 import itertools
@@ -12,6 +15,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import webview
@@ -24,6 +28,20 @@ SETTLE_TIMEOUT = 15  # hat dann eine neue Seite begonnen, höchstens so lange, b
 NOTICE_DELAY = 1.2  # so lange auf eine Cookie-Meldung warten: Sie kommt oft erst kurz nach der Seite …
 NOTICE_TIMEOUT = 4  # … und so lange, bis sie abgelehnt ist
 AFTER_CLICK = 5     # so lange gilt ein neues Fenster als Folge eines Klicks des Modells (sonst ist es Werbung)
+CHECK_TIMEOUT = 15  # so lange auf das Bild warten, das es nur am Proxy gibt
+
+# WebView2 nur über den Proxy: Namen löst er auf, auch Adressen auf diesem PC gehen an ihn, und der Browser meldet sich
+# nicht von selbst beim Hersteller. Die WebRTC-Einstellung heißt je nach Fassung anders.
+PROXY_FLAGS = ('--proxy-server=socks5://127.0.0.1:%d --proxy-bypass-list=<-loopback> '
+               '--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1" '
+               '--webrtc-ip-handling-policy=disable_non_proxied_udp '
+               '--force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-background-networking '
+               '--disable-component-update --disable-domain-reliability --disable-sync --no-pings')
+NO_WEBRTC_JS = """for (const name of Object.getOwnPropertyNames(window))
+  if (/^(webkit)?RTC/.test(name)) delete window[name];"""
+CHECK_JS = """(() => { window.__check = 'wartet'; const image = new Image();
+  image.onload = () => { window.__check = 'da'; }; image.onerror = () => { window.__check = 'fehlt'; };
+  image.src = %s; })()"""
 
 _out = threading.Lock()
 
@@ -191,6 +209,17 @@ class Tab:
     def js(self, code: str):
         return self.win.evaluate_js(code)
 
+    def over_proxy(self) -> bool:
+        """Kommt der Browser wirklich am Proxy an? Das Bild unter dieser Adresse gibt es nur dort."""
+        try:
+            self.js(CHECK_JS % json.dumps(self.tabs.options["check"]))
+            end = time.monotonic() + CHECK_TIMEOUT
+            while (state := self.js("window.__check")) == "wartet" and time.monotonic() < end:
+                time.sleep(0.05)
+            return state == "da"
+        except Exception:  # noqa: BLE001 – ohne Antwort gilt er als nicht umgeleitet
+            return False
+
     def go(self, where: str):
         """Zurück, vor, neu laden oder eine Adresse – ohne zu warten, auch mitten im Laden."""
         code = {"back": "history.back()", "forward": "history.forward()", "reload": "location.reload()"}.get(where)
@@ -320,8 +349,13 @@ class Tabs:
         self.numbers = itertools.count(1)
         self.known = {None}               # Websites, auf denen schon auf eine Cookie-Meldung gewartet wurde
         self.script = cookiehinweise.SCRIPT if options.get("decline") else ""
+        self.proxy = options.get("proxy")
         self.quitting = False
         self._lock = threading.Lock()
+
+    def scripts(self) -> list[str]:
+        """Laufen auf jeder Seite zuerst."""
+        return [script for script in (NO_WEBRTC_JS if self.proxy else "", self.script) if script]
 
     def start_page(self) -> str | None:
         """Startseite von Monhip (Suchfeld und Hinweis, im Design der App)."""
@@ -430,8 +464,17 @@ class Tabs:
 
     def control(self):
         """Eigener Thread (ruft pywebview nach dem Start auf): Befehle verteilen."""
-        self.announce(self.all[1])
-        send(event="ready")
+        if self.proxy and not self.all[1].over_proxy():
+            send(event="direct")
+        else:
+            self.announce(self.all[1])
+            send(event="ready")
+            self.listen()
+        self.quitting = True
+        for tab in list(self.all.values()):
+            tab.win.destroy()
+
+    def listen(self):
         for line in sys.stdin:
             try:
                 cmd = json.loads(line)
@@ -446,9 +489,6 @@ class Tabs:
                 threading.Thread(target=tab.go, args=(cmd["where"],), daemon=True).start()
             else:
                 self.run(cmd)
-        self.quitting = True
-        for tab in list(self.all.values()):
-            tab.win.destroy()
 
     def run(self, cmd: dict):
         try:
@@ -484,8 +524,17 @@ open_outside = webbrowser.open
 
 
 def hook_windows(tabs: Tabs):
-    from webview.platforms.edgechromium import EdgeChrome
-    start, load = EdgeChrome.on_webview_ready, EdgeChrome.load_url
+    from webview.platforms import edgechromium
+    EdgeChrome, state = edgechromium.EdgeChrome, edgechromium._state
+    build, start, load = EdgeChrome.__init__, EdgeChrome.on_webview_ready, EdgeChrome.load_url
+
+    def private(self, *args):
+        """InPrivate: Nichts kommt auf die Platte. Nur beim Anlegen, sonst leerte pywebview je Tab alle Cookies."""
+        edgechromium._state = {**state, "private_mode": True}
+        try:
+            build(self, *args)
+        finally:
+            edgechromium._state = state
 
     def on_ready(self, sender, args):
         core, popup = sender.CoreWebView2 if args.IsSuccess else None, getattr(self, "popup", None)
@@ -499,8 +548,8 @@ def hook_windows(tabs: Tabs):
                 threading.Thread(target=tabs.close, args=(tab,), daemon=True).start()
 
         if core:
-            if tabs.script:
-                core.AddScriptToExecuteOnDocumentCreatedAsync(tabs.script)
+            for script in tabs.scripts():
+                core.AddScriptToExecuteOnDocumentCreatedAsync(script)
             core.DocumentTitleChanged += on_title
             core.SourceChanged += on_title
             core.WindowCloseRequested += on_close
@@ -534,12 +583,35 @@ def hook_windows(tabs: Tabs):
 
     EdgeChrome.on_webview_ready, EdgeChrome.on_new_window_request = on_ready, on_new_window
     EdgeChrome.load_url = load_url
+    if tabs.proxy:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = PROXY_FLAGS % tabs.proxy
+        EdgeChrome.__init__ = private
+
+
+class ProxyWebKit:
+    """Für pywebview anstelle des Moduls WebKit2: Jede Ansicht gehört zu einem Kontext, der nichts speichert und nur
+    über den Proxy ins Netz geht."""
+
+    def __init__(self, webkit, port: int):
+        self.webkit, self.context = webkit, webkit.WebContext.new_ephemeral()
+        self.context.get_website_data_manager().set_network_proxy_settings(
+            webkit.NetworkProxyMode.CUSTOM, webkit.NetworkProxySettings.new(f"socks5://127.0.0.1:{port}", None))
+
+    def __getattr__(self, name: str):
+        return getattr(self.webkit, name)
+
+    def WebView(self, user_content_manager=None, **_):  # noqa: N802
+        if user_content_manager is None:  # pywebview 5: WebView().new_with_user_content_manager(…)
+            return SimpleNamespace(new_with_user_content_manager=self.WebView)
+        return self.webkit.WebView(web_context=self.context, user_content_manager=user_content_manager)
 
 
 def hook_gtk(tabs: Tabs):
     from webview.platforms import gtk
     webkit, View = gtk.webkit, gtk.BrowserView
     build, contexts = View.__init__, []
+    if tabs.proxy:
+        gtk.webkit = ProxyWebKit(webkit, tabs.proxy)
     if hasattr(webkit.WebContext, "new_with_website_data_manager"):  # ein Speicher für alle: Anmeldungen teilen
         create_context = webkit.WebContext.new_with_website_data_manager
 
@@ -565,10 +637,14 @@ def hook_gtk(tabs: Tabs):
             if tab := tabs.of(window):
                 threading.Thread(target=tabs.close, args=(tab,), daemon=True).start()
 
-        if tabs.script:
+        for script in tabs.scripts():
             view.get_user_content_manager().add_script(webkit.UserScript.new(
-                tabs.script, webkit.UserContentInjectedFrames.ALL_FRAMES, webkit.UserScriptInjectionTime.START,
-                None, None))
+                script, webkit.UserContentInjectedFrames.ALL_FRAMES, webkit.UserScriptInjectionTime.START, None, None))
+        for name in ("enable-webrtc", "enable-media-stream", "enable-dns-prefetching") if tabs.proxy else ():
+            try:
+                view.get_settings().set_property(name, False)
+            except TypeError:  # gibt es in dieser Fassung nicht
+                pass
         view.connect("notify::title", on_title)
         view.connect("notify::uri", on_title)
         view.connect("create", on_create)
@@ -584,10 +660,14 @@ def main():
     try:
         (hook_windows if sys.platform == "win32" else hook_gtk)(tabs)
     except Exception as e:  # noqa: BLE001 – ohne geht es auch: Links öffnen Tabs, nur ohne window.opener und Skript
+        if tabs.proxy:
+            send(event="direct")
+            raise
         tabs.script = ""
         print(f"Browser: {type(e).__name__}: {e}", file=sys.stderr)
     tabs.create(first=True)
-    webview.start(tabs.control, private_mode=False, storage_path=options["storage"])
+    webview.start(tabs.control, private_mode=False, storage_path=options["storage"],
+                  gui="gtk" if tabs.proxy and sys.platform != "win32" else None)  # unter KDE nähme pywebview sonst Qt
     if not tabs.quitting:
         os._exit(0)  # der Nutzer hat das letzte Fenster geschlossen; control wartet noch auf stdin
 

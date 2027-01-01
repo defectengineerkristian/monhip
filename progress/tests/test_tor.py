@@ -10,6 +10,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -255,6 +256,83 @@ class Tor(unittest.TestCase):
         self.assertEqual(self.tor.seen, [])
 
 
+class Proxy(unittest.TestCase):
+    """tor.Proxy: der Proxy, über den der Browser der Seitenleiste geht."""
+
+    def setUp(self):
+        import tor
+        self.httpd = QuietServer(("127.0.0.1", 0), FakeWeb)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.tor = FakeTor(self.httpd.server_address)
+        self.addCleanup(self.tor.close)
+        patch = mock.patch.object(web, "TOR_PORTS", (self.tor.port,))
+        patch.start()
+        self.addCleanup(patch.stop)
+        web.use_tor(True)
+        self.addCleanup(web.use_tor, False)
+        self.proxy = tor.Proxy()
+        self.addCleanup(self.proxy.close)
+
+    def get(self, url: str, timeout: float = 10) -> bytes:
+        """Holt url wie der Browser: über den Proxy, der auch den Namen auflöst."""
+        parts = web.urllib.parse.urlsplit(url)
+        host = parts.hostname.encode()
+        with socket.create_connection(("127.0.0.1", self.proxy.port), timeout=timeout) as s:
+            s.sendall(b"\x05\x01\x00")
+            self.assertEqual(web.recv_exact(s, 2), b"\x05\x00")
+            s.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + (parts.port or 80).to_bytes(2, "big"))
+            answer = web.recv_exact(s, 10)
+            if answer[1]:
+                raise ConnectionError(answer[1])
+            s.sendall(b"GET %s HTTP/1.0\r\n\r\n" % (parts.path or "/").encode())
+            data = b""
+            while chunk := s.recv(65536):
+                data += chunk
+            return data
+
+    def test_passes_names_on_to_tor(self):
+        with mock.patch.object(web.socket, "getaddrinfo", side_effect=no_dns):
+            self.assertIn(b"Hallo aus dem Tor-Test.", self.get("http://beispiel.test/seite"))
+        self.assertEqual(self.tor.seen, [(3, "beispiel.test", 80)])
+
+    def test_never_into_the_own_network(self):
+        for url in (f"http://127.0.0.1:{self.httpd.server_address[1]}/", "http://localhost/", "http://192.168.178.1/",
+                    "http://drucker.local/"):
+            with self.subTest(url=url), self.assertRaisesRegex(ConnectionError, "2"):
+                self.get(url)
+        self.assertEqual(self.tor.seen, [])
+
+    def test_follows_tor_to_another_port(self):
+        self.get("http://eins.test/")
+        other = FakeTor(self.httpd.server_address)
+        self.addCleanup(other.close)
+        self.addCleanup(web.set_own_tor, None)
+        web.set_own_tor(other.port)
+        self.get("http://zwei.test/")
+        self.assertEqual([host for _kind, host, _port in self.tor.seen + other.seen], ["eins.test", "zwei.test"])
+
+    def test_without_tor(self):
+        self.assertIn(b"200 OK", self.get(self.proxy.check))
+        self.assertIn(b"200 OK", self.get(self.proxy.check + "tor"))
+        with mock.patch.object(web, "find_tor", return_value=None):
+            web.use_tor(True)
+            self.assertIn(b"200 OK", self.get(self.proxy.check))  # der Browser kommt hier an …
+            self.assertIn(b"503 ", self.get(self.proxy.check + "tor"))  # … aber nicht weiter
+            with self.assertRaisesRegex(ConnectionError, "4"):
+                self.get("http://beispiel.test/")
+        self.assertEqual(self.tor.seen, [])
+
+    def test_waits_while_tor_starts(self):
+        ports = [None, None, self.tor.port]
+        self.addCleanup(web.tor_starting, False)
+        web.tor_starting(True)
+        with mock.patch.object(web, "find_tor", side_effect=lambda: ports.pop(0)):
+            self.assertIn(b"Hallo", self.get("http://beispiel.test/"))
+        self.assertEqual(ports, [])
+
+
 class OwnTor(unittest.TestCase):
     """tor.py: Monhip bringt Tor auf Wunsch selbst mit – Paket finden, einrichten, starten, beenden."""
 
@@ -378,6 +456,36 @@ class OwnTor(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Could not bind"):
                 self.tor.TorProcess().start(timeout=5)
         self.assertIsNone(web._tor["own"])
+
+    def test_accesses_wait_while_tor_is_found_or_started(self):
+        import einstellungen
+        fake = FakeTor(("127.0.0.1", 9))
+        self.addCleanup(fake.close)
+        self.addCleanup(web.set_own_tor, None)
+        self._own_exe()
+
+        def start(_cancel):
+            time.sleep(0.4)
+            web.set_own_tor(fake.port)
+            return fake.port
+
+        def background(work, done):
+            threading.Thread(target=lambda: done(work(), None), daemon=True).start()
+
+        app = mock.Mock(_tor_job=None, background=background, ui=lambda fn, *args: fn(*args))
+        app._route.return_value, app.tor_proc.start.side_effect = "tor", start
+        with mock.patch.object(web, "TOR_PORTS", ()):
+            web.use_tor(True)
+            self.addCleanup(web.use_tor, False)
+            einstellungen.EinstellungenMixin._ensure_tor(app, ask=False)
+            einstellungen.EinstellungenMixin._ensure_tor(app, ask=False)  # startet es nicht ein zweites Mal
+            self.assertEqual(web.tor_port(), fake.port)
+            self.assertTrue(app._tor_job.wait(5))
+            app._show_tor.assert_called_once_with(fake.port)
+            app.tor_proc.start.assert_called_once()
+            web.set_own_tor(None)
+            with self.assertRaises(web.TorError):  # jetzt sucht und startet niemand mehr
+                web.tor_port()
 
     def test_own_tor_comes_first(self):
         fake = FakeTor(("127.0.0.1", 9))

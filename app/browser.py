@@ -1,6 +1,7 @@
 """Browser in der Seitenleiste – Nutzer und Modell teilen ihn: Das Modell liest, klickt und füllt aus, Anmeldungen
 und Captchas erledigt der Nutzer (browser_nutzer_fragen). pywebview in eigenem Prozess (browser_host.py); unter
-Windows liegen die Tabs in der Seitenleiste, unter Linux sind es Fenster daneben. Anmeldungen in DATA_DIR/browser."""
+Windows liegen die Tabs in der Seitenleiste, unter Linux sind es Fenster daneben. Anmeldungen in DATA_DIR/browser.
+Mit „Suchen über Tor“ geht er über tor.Proxy, mit eigenem Profil, das nichts behält."""
 
 import importlib.util
 import itertools
@@ -8,12 +9,15 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import plattform
 import web
@@ -28,6 +32,7 @@ TEXT_CHARS = 6000                          # so viel Seitentext je browser_lesen
 MAX_ITEMS = 80                             # so viele Bedienelemente je browser_lesen
 MAX_TABS = 12
 EMBED = plattform.WINDOWS                  # unter Linux lässt sich das GTK-Fenster nicht in Tk setzen
+CAN_TOR = not plattform.MAC                # unter macOS ginge er an Tor vorbei – dort nutzt ihn das Modell dann nicht
 
 
 # ---------------------------------------------------------------- Verfügbar? Installieren
@@ -36,6 +41,10 @@ def available() -> bool:
     """pywebview für den Python, mit dem Monhip läuft, installiert? (ohne es hier zu laden)"""
     importlib.invalidate_caches()
     return importlib.util.find_spec("webview") is not None
+
+
+def over_tor() -> bool:
+    return CAN_TOR and web.tor_enabled()
 
 
 def python_exe(console: bool = False) -> str:
@@ -86,6 +95,8 @@ def normalize_url(url: str) -> str:
             raise ToolError(f"Nur http- und https-Adressen: {url}")
     if not re.match(r"^https?://", url, re.I):
         url = ("http://" if re.match(r"^(localhost|127\.0\.0\.1|\[::1\])([:/]|$)", url, re.I) else "https://") + url
+    if over_tor() and web.is_local(host := urlsplit(url).hostname or ""):
+        raise ToolError(f"Über Tor erreicht der Browser nur Seiten im Internet, nicht {host}.")
     return url
 
 
@@ -94,7 +105,7 @@ def normalize_url(url: str) -> str:
 START_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title><style>
 html{{color-scheme:{scheme}}}
 html,body{{height:100%;margin:0;background:{bg};color:{fg};font-family:"Segoe UI",system-ui,sans-serif}}
-main{{max-width:540px;margin:16vh auto 0;padding:0 24px}}
+main{{max-width:540px;margin:0 auto;padding:16vh 24px 0}}
 h1{{font-weight:600;font-size:22px;margin:0 0 18px}}
 form{{display:flex;gap:8px}}
 input{{flex:1;padding:10px 12px;border-radius:8px;border:1px solid {border};background:{surface};color:{fg};
@@ -106,19 +117,28 @@ p{{color:{muted};font-size:14px;line-height:1.55;margin-top:22px}}
 </style></head><body><main><h1>{title}</h1>
 <form onsubmit="var q=document.getElementById('q').value.trim();if(q){{location.href=
 /^[\w-]+(\.[\w-]+)+([/:?#]|$)/.test(q)&&q.indexOf(' ')<0?'https://'+q.replace(/^https?:\/\//,''):
-'https://www.google.com/search?q='+encodeURIComponent(q);}}return false;">
+'{search}'+encodeURIComponent(q);}}return false;">
 <input id="q" autofocus placeholder="{placeholder}"><button>{go}</button></form>
-<p>{hint}</p></main></body></html>"""
+<p>{hint}</p>{tor}</main></body></html>"""
+TOR_HTML = """<p>{hint}</p><p id="off" hidden style="color:{fg}">{off}</p>
+<script>addEventListener('load',()=>{{const image=new Image();  // erst danach: Solange Tor startet, kommt keine Antwort
+image.onerror=()=>{{document.getElementById('off').hidden=false}};image.src='{check}tor';}});</script>"""
 
 
-def start_page(colors: dict) -> str:
-    """Startseite im Design von Monhip (colors: Palette aus themes.THEMES)."""
+def start_page(colors: dict, proxy=None) -> str:
+    """Startseite im Design von Monhip (colors: Palette aus themes.THEMES); proxy: tor.Proxy, geht er über Tor."""
     esc = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")  # noqa: E731
+    tor = TOR_HTML.format(check=proxy.check, fg=colors["fg"], hint=esc(tr(
+        'Dieser Browser geht gerade über Tor: Websites sehen deine IP-Adresse nicht, manche sperren Tor aber. '
+        'Anmeldungen und Cookies vergisst er, sobald Monhip endet.')), off=esc(tr(
+            'Tor läuft gerade nicht, deshalb lädt hier keine Seite. In den Einstellungen unter „Werkzeuge“ startet es '
+            'der Knopf „Erneut prüfen“.'))) if proxy else ""
     return START_HTML.format(
-        title=esc(tr('Browser')), placeholder=esc(tr('Suchen oder Adresse eingeben')), go=esc(tr('Los')),
+        title=esc(tr('Browser')), placeholder=esc(tr('Suchen oder Adresse eingeben')), go=esc(tr('Los')), tor=tor,
+        search="https://duckduckgo.com/?q=" if proxy else "https://www.google.com/search?q=",  # Google sperrt Tor
         hint=esc(tr('Das Modell benutzt diesen Browser gerade nicht: Er geht direkt ins Netz, eingestellt ist aber die '
                     'Suche über Tor. Ändern kannst du das in den Einstellungen unter „Werkzeuge“ bei „Suchen über“.')
-                 if web.tor_enabled() else
+                 if web.tor_enabled() and not proxy else
                  tr('Das Modell kann hier Seiten öffnen, lesen und bedienen – frag im Chat zum Beispiel „Googel '
                     'nach …“ oder „Öffne …“. Anmeldungen und Captchas erledigst du selbst, danach oben '
                     '„Fertig – weiter“.')),
@@ -190,10 +210,14 @@ def page_text(page: dict, start: int = 0, chars: int = TEXT_CHARS, items: int = 
 
 class Host:
     """Der Browser-Prozess. request() wartet auf die Antwort (Hintergrund-Thread), tell() nicht; on_event bekommt tab,
-    loaded, title, closed (je mit der Nummer tab), ready und exit aus dem Lese-Thread."""
+    loaded, title, closed (je mit der Nummer tab), ready und exit aus dem Lese-Thread. proxy: tor.Proxy, geht er über
+    Tor."""
 
-    def __init__(self, on_event=None):
+    def __init__(self, on_event=None, proxy=None):
         self.on_event = on_event or (lambda msg: None)
+        self.proxy = proxy
+        self.problem = ""                 # warum er sich selbst beendet hat
+        self.profile: str | None = None   # Ordner dieser Sitzung über Tor
         self.proc: subprocess.Popen | None = None
         self.ready = threading.Event()
         self._ids = itertools.count(1)
@@ -210,10 +234,15 @@ class Host:
             return
         STORAGE.mkdir(parents=True, exist_ok=True)
         self.write_start_page(colors)
+        for old in STORAGE.glob("tor-*"):  # Profile früherer Sitzungen über Tor
+            shutil.rmtree(old, ignore_errors=True)
+        self.profile = tempfile.mkdtemp(prefix="tor-", dir=STORAGE) if self.proxy else None
         args = argv or [python_exe(), str(HOST), json.dumps({
-            "storage": str(STORAGE), "embedded": EMBED, "size": [int(v) for v in size], "pos": [int(v) for v in pos],
-            "start": str(STORAGE / "start.html"), "decline": decline, "limit": MAX_TABS})]
+            "storage": self.profile or str(STORAGE), "start": str(STORAGE / "start.html"), "embedded": EMBED,
+            "size": [int(v) for v in size], "pos": [int(v) for v in pos], "decline": decline, "limit": MAX_TABS,
+            **({"proxy": self.proxy.port, "check": self.proxy.check} if self.proxy else {})})]
         self.ready.clear()
+        self.problem = ""
         self.proc = plattform.popen(args, bound=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, cwd=str(HOST.parent))
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
@@ -232,6 +261,8 @@ class Host:
                 continue
             if msg.get("event") == "ready":
                 self.ready.set()
+            elif msg.get("event") == "direct":
+                self.problem = "Der Browser lässt sich hier nicht über Tor leiten und bleibt deshalb zu."
             self.on_event(msg)
         proc.stdout.close()
         with self._lock:  # Prozess beendet: Wartende bekommen einen Fehler
@@ -244,7 +275,7 @@ class Host:
     def write_start_page(self, colors: dict):
         """Startseite für neue Tabs, im Design von Monhip."""
         if STORAGE.is_dir():
-            (STORAGE / "start.html").write_text(start_page(colors), encoding="utf-8")
+            (STORAGE / "start.html").write_text(start_page(colors, self.proxy), encoding="utf-8")
 
     def tell(self, op: str, **args):
         """Befehl ohne Antwort; startet der Browser noch, führt er ihn danach aus."""
@@ -262,9 +293,9 @@ class Host:
     def request(self, op: str, timeout: float = 45, stop: threading.Event | None = None, **args):
         """Befehl ausführen und auf die Antwort warten – höchstens timeout Sekunden oder bis stop gesetzt ist."""
         if not self.running():
-            raise ToolError("Der Browser ist nicht geöffnet.")
-        if not self.ready.wait(30) or not self.running():
-            raise ToolError("Der Browser startet nicht.")
+            raise ToolError(self.problem or "Der Browser ist nicht geöffnet.")
+        if not self.ready.wait(30) or self.problem or not self.running():
+            raise ToolError(self.problem or "Der Browser startet nicht.")
         rid, box = next(self._ids), queue.Queue()
         with self._lock:
             self._waiting[rid] = box
@@ -302,6 +333,8 @@ class Host:
                 proc.stdin.close()
             except OSError:
                 pass
+        if self.profile:  # was noch gesperrt ist, geht beim nächsten Start
+            shutil.rmtree(self.profile, ignore_errors=True)
         self.proc = None
 
 

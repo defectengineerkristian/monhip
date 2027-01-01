@@ -241,7 +241,8 @@ class AntwortMixin:
         net = self.group_vars["network"].get()  # diese drei nur im Chat, nicht im Teamwork
         dev = self.group_vars["devices"].get()
         sysinfo = self.group_vars["system"].get()
-        tor = web.tor_enabled()
+        side = browser.available()
+        usable = side and (browser.CAN_TOR or not web.tor_enabled())  # nie an Tor vorbei
         chat = self.chat_data if self.history else None  # ein Chat behält die eigenen Werkzeuge, mit denen er begann
         own = commands and self.group_vars["own"].get() and eigenwerkzeuge.active(
             chat.get("eigene_werkzeuge", []) if chat else None)
@@ -253,9 +254,8 @@ class AntwortMixin:
                      vision=self.server.vision, screenshot=self._screenshot_from_worker if shots else None,
                      expert=library, expert_start=self._expert_from_worker, git=self.git_var.get(),
                      groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
-                     # über Tor nie: dieser Browser ginge direkt ins Netz
-                     browser=self.browser_tools if web_access and browser.available() and not tor else None,
-                     browser_only=self.web_browser_var.get() and not tor, browser_tor=tor and browser.available(),
+                     browser=self.browser_tools if web_access and usable else None,
+                     browser_only=self.web_browser_var.get(), browser_tor=side and not usable,
                      audiobook=files, network=net,
                      devices=dev, system_info=sysinfo, attached=self._attached_files, ask_user=self.question.ask,
                      own=own, approve=lambda title, text: self._confirm_from_worker(title, text, release=True))

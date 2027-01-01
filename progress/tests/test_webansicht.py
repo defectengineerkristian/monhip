@@ -198,6 +198,18 @@ class RealBrowser(Case):
         if others := sorted(set(asked) - {"beispiel.invalid"}):
             print("Der Browser fragte von selbst nach:", ", ".join(others), file=sys.stderr)
 
+    def test_webrtc_does_not_bypass_tor(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.bind(("127.0.0.1", 0))
+            udp.settimeout(1)
+            (self.root / "anruf.html").write_text(
+                "<title>Anruf</title><script>const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:127.0.0.1:"
+                f"{udp.getsockname()[1]}'}}]}}); pc.createDataChannel('x'); pc.createOffer().then(o => "
+                "pc.setLocalDescription(o));</script>", encoding="utf-8")
+            webansicht.look("", ["pc"], file=self.root / "anruf.html", root=self.root, network="tor:9")
+            with self.assertRaises(TimeoutError):
+                udp.recvfrom(2000)
+
     def test_local_server_without_vision(self):
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):

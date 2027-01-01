@@ -1,16 +1,19 @@
 """Der echte Browser-Prozess (app/browser_host.py mit pywebview) an eigenen Seiten auf 127.0.0.1: Tabs, neue Fenster,
-gemeinsame Anmeldungen, Cookie-Meldungen. Ohne pywebview übersprungen; unter Windows ohne sichtbares Fenster:
+gemeinsame Anmeldungen, Cookie-Meldungen – und über ein nachgestelltes Tor, an dem nichts vorbeigehen darf. Ohne
+pywebview übersprungen; unter Windows ohne sichtbares Fenster:
 python -m unittest discover -s progress/tests -p test_browser_echt.py"""
 
 import http.server
 import json
 import shutil
+import socket
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
@@ -18,7 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 import browser
 import plattform
 import themes
+import tor
+import web
 from fehler import ToolError
+from test_tor import FakeTor
 
 BANNER = """<main><h1>Laden</h1><p>Inhalt der Seite.</p></main><p id=wahl>offen</p>
 <div role=dialog id=banner style="position:fixed;bottom:0;left:0;right:0;background:#eee">Wir verwenden Cookies und
@@ -40,6 +46,50 @@ PAGES = {
     "zeigen": "<p id=keks></p><script>keks.textContent = 'Keks: ' + document.cookie</script>",
     "banner": BANNER, "schranke": WALL, "langsam": "<p>endlich</p>",
 }
+# Versucht auf allen Wegen, diesen Rechner direkt zu erreichen (%(tcp)d und %(udp)d sind Ports von Watch)
+SPY = """<p>Spion</p><p id=rtc></p><img src="http://127.0.0.1:%(tcp)d/bild"><img src="http://localhost:%(tcp)d/bild">
+<iframe src="http://127.0.0.1:%(tcp)d/rahmen"></iframe><iframe id=leer></iframe><script>
+rtc.textContent = 'WebRTC: ' + typeof RTCPeerConnection;
+for (const w of [window, leer.contentWindow]) try {
+  const pc = new w.RTCPeerConnection({iceServers: [{urls: 'stun:127.0.0.1:%(udp)d'}]});
+  pc.createDataChannel('x'); pc.createOffer().then(o => pc.setLocalDescription(o));
+} catch (e) {}
+try { new WebSocket('ws://127.0.0.1:%(tcp)d/'); } catch (e) {}
+try { new WebTransport('https://127.0.0.1:%(udp)d/'); } catch (e) {}
+fetch('http://127.0.0.1:%(tcp)d/abruf', {mode: 'no-cors'}).catch(() => {});</script>"""
+
+
+class Watch:
+    """Merkt sich, was auf diesem Rechner direkt ankommt."""
+
+    def __init__(self):
+        self.tcp, self.udp = socket.create_server(("127.0.0.1", 0)), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp.bind(("127.0.0.1", 0))
+        self.seen = []
+        for target in (self._tcp, self._udp):
+            threading.Thread(target=target, daemon=True).start()
+
+    def page(self) -> str:
+        return SPY % {"tcp": self.tcp.getsockname()[1], "udp": self.udp.getsockname()[1]}
+
+    def _tcp(self):
+        try:
+            while True:
+                self.tcp.accept()[0].close()
+                self.seen.append("TCP")
+        except OSError:
+            pass
+
+    def _udp(self):
+        try:
+            while self.udp.recvfrom(2000):
+                self.seen.append("UDP")
+        except OSError:
+            pass
+
+    def close(self):
+        self.tcp.close()
+        self.udp.close()
 
 
 class Pages(http.server.BaseHTTPRequestHandler):
@@ -62,8 +112,9 @@ class Pages(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@unittest.skipUnless(browser.available() and not plattform.MAC, "pywebview ist nicht installiert")
-class RealBrowser(unittest.TestCase):
+class WithPages(unittest.TestCase):
+    """Ein Browser für die ganze Klasse und die Seiten PAGES."""
+
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
@@ -71,9 +122,14 @@ class RealBrowser(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}/"
         cls.dir = Path(tempfile.mkdtemp())
         cls.events = []
-        cls.host = browser.Host(on_event=cls.events.append)
+        cls.host = cls.start()
+
+    @classmethod
+    def start(cls, proxy=None) -> browser.Host:
+        host = browser.Host(cls.events.append, proxy)
         with mock.patch.object(browser, "STORAGE", cls.dir / "browser"):
-            cls.host.start(themes.THEMES["dark"], size=(900, 700))
+            host.start(themes.THEMES["dark"], size=(900, 700))
+        return host
 
     @classmethod
     def tearDownClass(cls):
@@ -112,6 +168,9 @@ class RealBrowser(unittest.TestCase):
             self.assertLess(time.monotonic(), end, message)
             time.sleep(0.1)
 
+
+@unittest.skipUnless(browser.available() and not plattform.MAC, "pywebview ist nicht installiert")
+class RealBrowser(WithPages):
     def test_open_switch_and_close_tabs(self):
         self.assertIn("Seite eins", self.open("eins")["text"])
         second = self.host.request("new")["tab"]
@@ -227,6 +286,79 @@ class RealBrowser(unittest.TestCase):
             self.host.request("new")
         with self.assertRaisesRegex(ToolError, "schon 12 Tabs offen"):
             self.host.request("new")
+
+    @unittest.skipUnless(plattform.WINDOWS, "WebKitGTK: ohne WebRTC")
+    def test_spy_gets_through_without_tor(self):
+        """Gegenprobe zu OverTor.test_nothing_bypasses_tor: Ohne Tor kommt der Spion durch."""
+        watch = Watch()
+        self.addCleanup(watch.close)
+        with mock.patch.dict(PAGES, spion=watch.page()):
+            self.assertIn("WebRTC: function", self.open("spion")["text"])
+        self.until(lambda: {"TCP", "UDP"} <= set(watch.seen), f"Der Spion erreicht nichts: {watch.seen}")
+
+
+@unittest.skipUnless(browser.available() and not plattform.MAC, "pywebview ist nicht installiert")
+class OverTor(WithPages):
+    """Der Browser über tor.Proxy und ein nachgestelltes Tor, das jede Verbindung zum Webserver mit PAGES bringt."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proxy = tor.Proxy()
+        super().setUpClass()
+        cls.tor = FakeTor(cls.server.server_address)
+        cls.ports = mock.patch.object(web, "TOR_PORTS", (cls.tor.port,))
+        cls.ports.start()
+        web.use_tor(True)
+        cls.base = "http://laden.test/"
+
+    @classmethod
+    def start(cls, proxy=None) -> browser.Host:
+        return super().start(proxy or cls.proxy)
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        web.use_tor(False)
+        cls.ports.stop()
+        cls.tor.close()
+        cls.proxy.close()
+
+    def test_nothing_bypasses_tor(self):
+        watch = Watch()
+        self.addCleanup(watch.close)
+        with mock.patch.dict(PAGES, spion=watch.page()):
+            self.assertIn("WebRTC: undefined", self.open("spion")["text"])
+            time.sleep(3)
+        self.assertEqual(watch.seen, [])
+        self.assertIn((3, "laden.test", 80), self.tor.seen)  # Tor bekommt den Namen, aufgelöst wird er nicht hier
+        self.assertFalse([host for _kind, host, _port in self.tor.seen if web.is_local(host)])
+
+    def test_own_computer_is_out_of_reach(self):
+        self.host.request("open", tab=self.tab, url=f"http://127.0.0.1:{self.server.server_address[1]}/eins")
+        self.assertNotIn("Seite eins", self.read(self.tab)["text"])
+
+    def test_tabs_share_logins_until_the_browser_closes(self):
+        self.open("setzen")
+        self.assertIn("nutzer=kim", self.open("zeigen", self.host.request("new")["tab"])["text"])
+        other = self.start()
+        try:
+            other.request("open", url=self.base + "zeigen")
+            self.assertNotIn("nutzer=kim", other.request("read")["text"])
+        finally:
+            other.stop()
+        for path in (self.dir / "browser").rglob("*"):
+            try:
+                data = path.read_bytes() if path.is_file() else b""
+            except OSError:  # noch gesperrt
+                continue
+            self.assertFalse(b"laden.test" in data or "laden.test".encode("utf-16-le") in data, path)
+
+    def test_stays_closed_if_it_does_not_reach_the_proxy(self):
+        host = self.start(SimpleNamespace(port=self.tor.port, check=self.proxy.check))  # ein anderer Proxy
+        self.addCleanup(host.stop)
+        with self.assertRaisesRegex(ToolError, "nicht über Tor leiten"):
+            host.request("read")
+        self.assertIn("direct", [event.get("event") for event in self.events])
 
 
 if __name__ == "__main__":

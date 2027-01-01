@@ -155,7 +155,7 @@ class Agent:
         # dann geht das Web nur über ihn (der Nutzer sieht mit)
         self.browser_only = bool(self.browser) and (browser_only or bool(getattr(self.browser, "is_open",
                                                                                   lambda: False)()))
-        self.browser_tor = browser_tor      # es gäbe ihn, aber nicht über Tor
+        self.browser_tor = browser_tor      # es gäbe ihn, er kann hier aber nicht über Tor (macOS)
         self.control = bool(control and vision)
         self._controlled: set[int] = set()      # in dieser Antwort erlaubte …
         self._refused: set[int] = set()         # … und abgelehnte Fenster
@@ -193,7 +193,7 @@ class Agent:
             ((files or commands) and g["plan"], texte.PLAN_TOOLS),
             (self.git, texte.GIT_TOOLS if self.repo else texte.GIT_CLONE_TOOLS),
             (web_access and not self.browser_only, texte.WEB_TOOLS),
-            (self.browser, texte.BROWSER_TOOLS),
+            (self.browser, texte.BROWSER_TOR_TOOLS if web.tor_enabled() else texte.BROWSER_TOOLS),
             (files and web_access and g["download"], texte.DOWNLOAD_TOOLS),
             (g["clipboard"], texte.CLIPBOARD_TOOLS),
             (self.screenshot, texte.SCREEN_TOOLS),
@@ -251,8 +251,11 @@ class Agent:
             add(bool(rules), rules)
         add(self.repo, texte.GIT_PROMPT)
         add(self.web and not self.browser_only, texte.WEB_PROMPT)
-        add(bool(self.browser), texte.BROWSER_OPEN_PROMPT if self.browser_only else texte.BROWSER_PROMPT)
-        add(self.web and self.browser_tor, texte.BROWSER_TOR_PROMPT)
+        if self.browser:
+            text = texte.BROWSER_OPEN_PROMPT if self.browser_only else texte.BROWSER_PROMPT
+            add(not web.tor_enabled(), text)
+            add(web.tor_enabled(), text.replace(texte.GOOGLE, texte.DUCKDUCKGO) + "\n" + texte.BROWSER_OVER_TOR_PROMPT)
+        add(self.web and self.browser_tor, texte.BROWSER_NO_TOR_PROMPT)
         add(self.web and self.commands and web.tor_enabled(), texte.TOR_PROMPT)
         add(self.files and self.vision, texte.VISION_PROMPT)
         add("take_screenshot", texte.SCREEN_PROMPT)

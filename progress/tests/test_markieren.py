@@ -91,6 +91,17 @@ class Marking(unittest.TestCase):
         self.assertEqual(covering, {*BUBBLE_ROWS, "actions"})
         self.assertEqual(self.t.cget("inactiveselectbackground"), self.t.cget("selectbackground"))
 
+    def test_links(self):
+        opened = self.view.open_link = mock.Mock()
+        self.view.markdown("Siehe [Beispiel](https://example.org/a) und https://example.org/b.")
+        self.root.update()
+        for tag, url in (("lnk:", "https://example.org/a"), ("lnk:", "https://example.org/b")):
+            ranges = [self.t.tag_ranges(name) for name in self.t.tag_names() if name.startswith(tag)]
+            x, y, w, h = self.t.bbox(ranges[opened.call_count][0])
+            self.mouse(self.t, "<Motion>", x + w // 2, y + h // 2)
+            self.click(self.t, x + w // 2, y + h // 2)
+            opened.assert_called_with(url)
+
     def test_gap_between_text_and_tools(self):
         def gaps():
             return len(self.t.tag_ranges("gap_out")) // 2

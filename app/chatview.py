@@ -9,7 +9,6 @@ import re
 import sys
 import time
 import tkinter as tk
-import webbrowser
 from bisect import bisect_right
 from contextlib import contextmanager
 from itertools import accumulate
@@ -88,8 +87,9 @@ def highlight(line: str, lang: str) -> list[tuple[int, int, str]]:
 
 
 class ChatView:
-    def __init__(self, text: tk.Text, scale: float = 1.0, register_menu=None):
+    def __init__(self, text: tk.Text, scale: float = 1.0, register_menu=None, open_link=lambda url: None):
         self.t = text
+        self.open_link = open_link
         self.scale = scale
         self.col: dict = {}
         self.bg = "#ffffff"
@@ -1748,7 +1748,7 @@ class ChatView:
                 self._copy(self.t.get(r[0], r[-1]).rstrip("\n") if r else "")
                 self._flash(tag, ("pre_hdr", "clickable"))
             elif kind == "lnk":
-                webbrowser.open(b["url"])
+                self.open_link(b["url"])
             elif kind == "ucp":
                 self._copy(b["text"])
                 self._flash(tag, (b["base"], "clickable", f"uact:{n}", f"uline:{n}"))

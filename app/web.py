@@ -7,8 +7,10 @@ import ipaddress
 import os
 import re
 import socket
+import string
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -240,10 +242,31 @@ def _gunzip(raw: bytes, limit: int = UNPACKED_MAX) -> bytes:
         raise ValueError(f"Die Seite ist fehlerhaft gepackt ({e}).") from None
 
 
+def ascii_url(url: str) -> str:
+    """Adresse so, wie sie über die Leitung geht: Umlaute, Leerzeichen und andere Zeichen umgeschrieben wie in jedem
+    Browser (…/wiki/Köln → …/wiki/K%C3%B6ln, münchen.de → xn--mnchen-3ya.de). Schon Umgeschriebenes bleibt."""
+    parts = urllib.parse.urlsplit(re.sub(r"[\t\r\n]", "", url.strip()))
+
+    def name(label: str) -> str:
+        if "ß" in label.lower():  # Python machte noch „ss“ daraus, das ist oft eine andere Website
+            return "xn--" + unicodedata.normalize("NFC", label.lower()).encode("punycode").decode("ascii")
+        return label.encode("idna").decode("ascii")
+
+    def quote(text: str) -> str:
+        return urllib.parse.quote(re.sub(r"%(?![0-9A-Fa-f]{2})", "%25", text), safe=string.punctuation)
+
+    user, at, host = parts.netloc.rpartition("@")
+    if not host.isascii():
+        host, colon, port = host.partition(":")
+        host = ".".join(name(label) if label else "" for label in re.split(r"[.\u3002\uff0e\uff61]", host)) + colon + port
+    return urllib.parse.urlunsplit((parts.scheme, quote(user) + at + host, quote(parts.path), quote(parts.query),
+                                    quote(parts.fragment)))
+
+
 def _get(url: str, data: bytes | None = None, headers: dict | None = None, timeout=20):
     h = {"User-Agent": UA, "Accept-Language": "de-DE,de;q=0.9,en;q=0.8", "Accept-Encoding": "gzip"}
     h.update(headers or {})
-    with _open(urllib.request.Request(url, data=data, headers=h), timeout) as r:
+    with _open(urllib.request.Request(ascii_url(url), data=data, headers=h), timeout) as r:
         raw = r.read(PAGE_MAX)
         if r.headers.get("Content-Encoding") == "gzip":
             raw = _gunzip(raw)
@@ -351,6 +374,12 @@ def is_local(host: str) -> bool:
         return host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".home.arpa"))
 
 
+def is_own(host: str) -> bool:
+    """Dieser PC selbst?"""
+    host = (host or "").rstrip(".").lower()
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+
+
 def _check_public(url: str):
     """Verhindert, dass Webseiten das Modell auf Geräte im eigenen Netz lenken."""
     parsed = urllib.parse.urlparse(url)
@@ -389,7 +418,7 @@ def _page(url: str) -> tuple[str, str, str]:
         hit = _pages.get(url)
     if hit and time.time() - hit[0] < CACHE_SECS:
         return hit[1:]
-    _check_public(url)
+    _check_public(ascii_url(url))
     body, ctype, final = _get(url)
     if "html" in ctype:
         title, text = html_to_text(body)
@@ -440,6 +469,7 @@ def file_name(raw: str) -> str:
 
 def download_info(url: str) -> dict:
     """Vorab (ohne Inhalt): Dateiname und Größe. Manche Server kennen HEAD nicht – dann Name aus der URL."""
+    url = ascii_url(url)
     _check_public(url)
     info = {"url": url, "name": file_name(urllib.parse.urlparse(url).path), "size": None, "type": ""}
     try:
@@ -457,6 +487,7 @@ def download_info(url: str) -> dict:
 
 def download(url: str, target, max_bytes: int) -> tuple[int, str, str]:
     """Lädt url über <target>.part nach target. → (Bytes, Inhaltsart, Endadresse)"""
+    url = ascii_url(url)
     _check_public(url)
     target = Path(target)
     part = target.with_name(target.name + ".part")

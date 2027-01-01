@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -243,6 +244,54 @@ class Design(unittest.TestCase):
         self.assertEqual(look("wieder kurz"), (1, False))
         self.assertEqual(look(before), (1, False))
 
+    def check_error_log(self, app, root):
+        """Ein unerwarteter Fehler steht kurz in der Statuszeile, der Knopf in den Einstellungen öffnet das Protokoll."""
+        import protokoll
+        with mock.patch.object(app, "_flash_status") as flash, mock.patch.object(protokoll, "record") as record:
+            app.background(lambda: {}["fehlt"])
+            app.background(lambda: open("gibt-es-nicht"))
+            end = time.monotonic() + 10
+            while not record.called and time.monotonic() < end:
+                time.sleep(0.01)
+            app.on_error()
+        self.assertEqual([type(call.args[0]) for call in record.call_args_list], [KeyError])
+        self.assertIn("Erweitert", flash.call_args.args[0])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(protokoll, "FILE", Path(tmp) / "fehler.log"), \
+                mock.patch("plattform.open_path") as opened, mock.patch("dialogs.showinfo") as info:
+            app.error_log_btn.invoke()
+            self.assertEqual((opened.called, info.called), (False, True))
+            protokoll.FILE.write_text("x", encoding="utf-8")
+            app.error_log_btn.invoke()
+            opened.assert_called_once_with(protokoll.FILE)
+        with mock.patch.object(root, "focus_force") as focus:
+            app.to_front()
+        focus.assert_called_once_with()
+
+    def check_browser_in_modes(self, app):
+        """Der Browser bleibt in dem Bereich, in dem er offen war. Ein Link öffnet ihn auch im Teamwork."""
+        with mock.patch.object(app.browser, "_start"), mock.patch("browser.available", lambda: True):
+            seen = []
+            app.browser.show()
+            app.set_mode("room")
+            seen.append(app.browser.visible)
+            app.room_view.open_link("https://example.org/")
+            seen.append(app.browser.visible)
+            app.set_mode("images")
+            seen.append(app.browser.visible)
+            app.browser.hide()
+            app.set_mode("room")
+            seen.append(app.browser.visible)
+            app.browser.hide()
+            app.set_mode("chat")
+            seen.append(app.browser.visible)
+            app.browser.hide()
+            app.set_mode("images")
+            app.browser.show()  # das Modell arbeitet im Hintergrund weiter
+            app.set_mode("chat")
+            seen.append(app.browser.visible)
+            app.browser.hide()
+        self.assertEqual(seen, [False, True, False, True, True, True])
+
     def check_dictation(self, app, root):
         """Das Mikrofon steht rund und gleich groß links neben „Senden“ und zeigt Aufnahme und Abschreiben."""
         from types import SimpleNamespace
@@ -348,6 +397,8 @@ class Design(unittest.TestCase):
         app.set_mode("room")
         self.assertTrue(box.winfo_manager())  # gilt auch für die eigene KI im Teamwork
         app.set_mode("chat")
+        self.check_browser_in_modes(app)
+        self.check_error_log(app, root)
         load("off", "short", "normal", "open")  # ohne eigene Stufen: eigene Wahl
         self.assertEqual((bar.value, "reasoning_effort" in app.sampling()), ("normal", False))
         load("off", "low", "high", "xhigh", default="high")

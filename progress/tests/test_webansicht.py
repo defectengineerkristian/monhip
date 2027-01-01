@@ -48,7 +48,7 @@ class Case(unittest.TestCase):
 class SmallServer(Case):
     def setUp(self):
         super().setUp()
-        self.server = webansicht._Files(self.root)
+        self.server = webansicht.Files(self.root)
         self.addCleanup(self.server.close)
 
     def get(self, url, **headers):
@@ -67,6 +67,13 @@ class SmallServer(Case):
             self.assertEqual(self.get(base + path)[0], 404, path)
         self.assertEqual(self.get(f"{self.server.base}/index.html")[0], 404)  # ohne den zufälligen Anfang
         self.assertEqual(self.get(url, Host="boese.example")[0], 404)  # fremder Name für diese Adresse
+
+    def test_keeps_hidden_files_to_itself(self):
+        """Eine fremde Seite könnte sie sonst lesen und weitergeben."""
+        (self.root / ".git").mkdir()
+        for name in (".env", ".git/config", "a.env"):
+            (self.root / name).write_text("geheim")
+            self.assertEqual(self.get(self.server.url(self.root / name))[0], 200 if name == "a.env" else 404, name)
 
     def test_notes_what_a_double_click_would_not_load(self):
         (self.root / "daten.json").write_text("{}")

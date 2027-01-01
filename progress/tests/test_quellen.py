@@ -2,18 +2,24 @@
 experte.Library.search/read) werden zurückgelesen – ändert sich ein Format, schlägt dieser Test an. Dazu die Erkennung
 von Quellenangaben in Antworten: python -m unittest discover -s progress/tests -p test_quellen.py"""
 
+import gc
 import json
 from pathlib import Path
 import sys
 import tempfile
+import tkinter as tk
 import unittest
+from tkinter import ttk
+from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 import experte  # noqa: E402
+import icons  # noqa: E402
 import quellen  # noqa: E402
+import themes  # noqa: E402
 import web  # noqa: E402
 
 
@@ -89,6 +95,43 @@ class Citations(unittest.TestCase):
         marked = [text[m.start():m.end()] for m in pattern.finditer(quellen.fold(text))]
         self.assertEqual(marked, ["KÜNDIGUNG", "Kündigungsfrist"])
         self.assertEqual(len(quellen.fold(text)), len(text))
+
+
+class Links(unittest.TestCase):
+    """Treffer und Seiten öffnen im Browser der Seitenleiste."""
+
+    @classmethod
+    def tearDownClass(cls):
+        gc.collect()  # Tk-Reste hier: In einem anderen Thread wartet jede Schrift eine Sekunde auf Tk
+
+    def test_links(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        for patch in (mock.patch.dict(icons._images, clear=True), mock.patch.dict(icons._colors),
+                      mock.patch.object(icons, "_root", None), mock.patch.object(icons, "_scale", 1.0)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        theme, main = themes.ThemeManager(root), ttk.Frame(root)
+        theme.apply("dark")
+        main.pack()
+        browser = mock.Mock()
+        app = SimpleNamespace(root=root, theme=theme, ui_scale=theme.scale, browser=browser,
+                              theme_chat=lambda: theme.pal["chat"])
+        panel = quellen.SourcePanel(app, main)
+        page = "https://example.org/b"
+        panel.entries = {
+            "suche": {"kind": "web", "args": {"query": "x"},
+                      "results": [{"title": "A", "url": "https://example.org/a", "snippet": ""}]},
+            "seite": {"kind": "page", "args": {"url": page}, "url": page, "title": "B", "chunks": []}}
+        for entry, links in (("suche", ["https://example.org/a"]), ("seite", [page])):
+            panel._render(entry)
+            for action in panel._links.values():
+                action()
+            self.assertEqual([call.args[0] for call in browser.open_link.call_args_list], links)
+            browser.reset_mock()
+        panel.buttons.winfo_children()[0].invoke()
+        browser.open_link.assert_called_once_with(page)
 
 
 if __name__ == "__main__":

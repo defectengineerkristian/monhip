@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 import absturz
 import anweisungen
@@ -38,6 +39,7 @@ import pdfwerk
 import plattform
 import programmblick
 import projektvorlagen as projects
+import protokoll
 import prozesse
 import quelltext
 import rechner
@@ -194,6 +196,7 @@ class Agent:
             (self.git, texte.GIT_TOOLS if self.repo else texte.GIT_CLONE_TOOLS),
             (web_access and not self.browser_only, texte.WEB_TOOLS),
             (self.browser, texte.BROWSER_TOR_TOOLS if web.tor_enabled() else texte.BROWSER_TOOLS),
+            (self.browser and vision and self.browser.can_see, texte.BROWSER_SEE_TOOLS),
             (files and web_access and g["download"], texte.DOWNLOAD_TOOLS),
             (g["clipboard"], texte.CLIPBOARD_TOOLS),
             (self.screenshot, texte.SCREEN_TOOLS),
@@ -218,6 +221,8 @@ class Agent:
             (self.own, [eigenwerkzeuge.schema(o) for o in self.own.values()])) if on for tool in tools]
         self.team_write = bool(team and team_write)
         self._web_ports: set[int] = set()  # in dieser Antwort erlaubte Ports
+        self._own_sites: set[str] = set()  # … und eigene Seiten, die das Modell im Browser bedienen darf
+        self._elsewhere: set[str] = set()  # Befehle, die einen anderen Browser öffnen und schon abgewiesen wurden
         self._allowed = {t["function"]["name"] for t in self.tools}
 
     def system_prompt(self) -> str:
@@ -255,6 +260,7 @@ class Agent:
             text = texte.BROWSER_OPEN_PROMPT if self.browser_only else texte.BROWSER_PROMPT
             add(not web.tor_enabled(), text)
             add(web.tor_enabled(), text.replace(texte.GOOGLE, texte.DUCKDUCKGO) + "\n" + texte.BROWSER_OVER_TOR_PROMPT)
+            add("browser_bild", texte.BROWSER_SEE_PROMPT)
         add(self.web and self.browser_tor, texte.BROWSER_NO_TOR_PROMPT)
         add(self.web and self.commands and web.tor_enabled(), texte.TOR_PROMPT)
         add(self.files and self.vision, texte.VISION_PROMPT)
@@ -268,7 +274,7 @@ class Agent:
         add("bauen_pruefen", texte.BUILD_PROMPT)
         add("python_umgebung", texte.VENV_PROMPT)
         add("webserver_pruefen", texte.LOCALWEB_PROMPT)
-        add("webseite_ansehen", texte.PREVIEW_PROMPT)
+        add("webseite_ansehen", texte.PREVIEW_PROMPT + (" " + texte.PREVIEW_BROWSER_PROMPT if self.browser else ""))
         add("eigenes_werkzeug", texte.OWN_PROMPT)
         add("system_ansehen", texte.SYSTEM_PROMPT)
         add("programm_ansehen", texte.PROGRAM_PROMPT)
@@ -386,6 +392,7 @@ class Agent:
         except subprocess.TimeoutExpired as e:
             out = f"Fehler: Zeitlimit von {e.timeout:.0f} s überschritten, Prozess abgebrochen."
         except Exception as e:
+            protokoll.mistake(e)
             out = f"Fehler: {type(e).__name__}: {e}"
         return out if len(out) <= MAX_OUTPUT else out[:MAX_OUTPUT] + "\n…(gekürzt)"
 
@@ -528,6 +535,8 @@ class Agent:
         if p.is_file() and (p.suffix.lower() in dateien.EXEC_SUFFIXES
                             or (not plattform.WINDOWS and not p.suffix and os.access(p, os.X_OK))):
             return "Fehler: Programme und Skripte bitte mit run_command bzw. run_python starten."
+        if self.browser and p.is_file() and p.suffix.lower() in webansicht.PAGES:
+            return self.tool_browser_oeffnen(str(p))
         if not self._ok(tr('Öffnen?'), str(p)):
             return "Vom Nutzer abgelehnt."
         plattform.open_path(p)
@@ -668,8 +677,19 @@ class Agent:
             raise NotADirectoryError(f"{d} ist kein Ordner.")
         return d
 
+    def _opens_elsewhere(self, command, found: bool | None = None) -> bool:
+        """Soll der Befehl eine Seite in einem anderen Browser öffnen, geht er erst beim zweiten Mal durch."""
+        if not self.browser or command in self._elsewhere:
+            return False
+        if browser.opens_elsewhere(command) if found is None else found:
+            self._elsewhere.add(command)
+            return True
+        return False
+
     def tool_run_command(self, command, cwd=".", timeout_seconds=None):
         d = self._cwd(cwd)
+        if self._opens_elsewhere(command):
+            return texte.ELSEWHERE
         timeout = max(5, min(int(timeout_seconds or self.cmd_timeout), 1800))
         title = tr('PowerShell-Befehl ausführen?') if plattform.WINDOWS else tr('Bash-Befehl ausführen?')
         if not self._ok(title, tr('Ordner: {0}\n\n{1}', d, command)):
@@ -678,9 +698,10 @@ class Agent:
         out = _process_output(self._run(plattform.shell_argv(command), d, timeout, self._command_env(venv, command)))
         return out + (f"\n(lief in der Python-Umgebung {venv})" if venv else "")
 
-    @staticmethod
-    def _command_env(venv: Path | None, command) -> dict | None:
+    def _command_env(self, venv: Path | None, command) -> dict | None:
         env = umgebung.env(venv) if venv else None
+        if self.browser and command not in self._elsewhere:  # manche Entwicklungsserver öffnen sonst von selbst einen
+            env = dict(env or os.environ, BROWSER="none")
         return absturz.env(env) if absturz.starts_python(str(command)) else env
 
     def _run(self, argv: list[str], cwd: Path, timeout: float, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -705,6 +726,8 @@ class Agent:
 
     def tool_run_python(self, code, cwd="."):
         d = self._cwd(cwd)
+        if self._opens_elsewhere(code, bool(re.search(r"\bwebbrowser\.(open|get)", str(code)))):
+            return texte.ELSEWHERE
         if not self._ok(tr('Python-Code ausführen?'), tr('Ordner: {0}\n\n{1}', d, preview(code, 3000))):
             return "Vom Nutzer abgelehnt."
         venv = self._venv(d)
@@ -721,20 +744,78 @@ class Agent:
     # ------------------------------------------------------------ Web-Werkzeuge (nur lesend)
 
     def tool_browser_oeffnen(self, url, neuer_tab=False):
-        return self.browser.open(url, bool(neuer_tab))
+        return self.browser.open(self._page_url(url), _flag(neuer_tab))
+
+    def _page_url(self, raw) -> str:
+        """Eine HTML-Datei aus den freigegebenen Ordnern wird zur Adresse, alles andere bleibt."""
+        text = str(raw or "").strip().strip('"')
+        first = re.split(r"[\\/]", text)[0]
+        local = re.match(r"(?i)file:|[a-z]:[\\/]|[\\/~.]", text)  # eindeutig ein Pfad
+        found = re.match(r"(?i)(.+?\.(?:x?html?|svg))(?=[?#]|$)", text)  # „#“ kann auch zum Namen eines Ordners gehören
+        name = found[1] if found else re.split(r"[?#]", text)[0]
+        if not local and (":" in first or not found):
+            return text
+        for path in dict.fromkeys((text, name)):
+            try:
+                file, root = self._page_file(path)
+                return self.browser.serve(file, root) + text[len(path):]
+            except (ToolError, OSError) as e:
+                problem = e
+        if local or "." not in first or first == name:
+            raise problem
+        return text  # example.org/index.html
+
+    def _page_file(self, raw: str) -> tuple[Path, Path]:
+        """(HTML-Datei oder die index.html eines Ordners, der freigegebene Ordner, in dem sie liegt)"""
+        if raw.lower().startswith("file:"):
+            raw = unquote(re.sub(r"(?i)^file:/+(?=[a-z]:)|^file://", "", raw))
+        file = self._path(raw)
+        file = file / "index.html" if file.is_dir() else file
+        if not file.is_file():
+            raise FileNotFoundError(f"{file} gibt es nicht.")
+        if file.suffix.lower() not in webansicht.PAGES:
+            raise ToolError("Nur HTML-Dateien und Adressen wie http://localhost:8000.")
+        return file, max((r for r in self.roots if r in file.parents), key=lambda r: len(r.parts))
+
+    def _browser_ok(self, title: str, text: str, tab) -> bool:
+        """Klicken und Tippen im Browser: fragt jedes Mal, bei Seiten auf diesem PC nur einmal je Adresse und Antwort."""
+        site = browser.own_site(self.browser.page(tab).get("url"))
+        if site in self._own_sites:
+            return True
+        if site:
+            text += "\n\n" + tr('Gilt für alle Aktionen auf {0} bis zum Ende dieser Antwort.', site)
+        if not self._ok(title, text):
+            return False
+        if site:
+            self._own_sites.add(site)
+        return True
+
+    def tool_browser_bild(self, ganze_seite=False, tab=None):
+        path, text = self.browser.picture(_flag(ganze_seite), tab)
+        self._images.append(images.for_model(path))
+        return text
+
+    def tool_browser_bedienen(self, aktionen=None, bild=True, tab=None):
+        steps = steuerung.parse(aktionen)
+        if not steps:
+            return self.tool_browser_bild(tab=tab)
+        if not self._browser_ok(tr('Im Browser klicken und tippen?'), self.browser.plan(steps, tab), tab):
+            return "Vom Nutzer abgelehnt."
+        text = self.browser.operate(steps, tab)
+        return f"{text}\n\n{self.tool_browser_bild()}" if _flag(bild) else text
 
     def tool_browser_lesen(self, start=0, tab=None):
         return self.browser.read(int(start or 0), tab)
 
     def tool_browser_klicken(self, nr, tab=None):
-        if not self._ok(tr('Im Browser klicken?'), self.browser.describe(nr, tab)):
+        if not self._browser_ok(tr('Im Browser klicken?'), self.browser.describe(nr, tab), tab):
             return "Vom Nutzer abgelehnt."
         return self.browser.click(nr, tab)
 
     def tool_browser_eingeben(self, nr, text, enter=False, tab=None):
-        if not self._ok(tr('Im Browser eingeben?'), self.browser.describe(nr, tab) + "\n\n" + str(text)):
+        if not self._browser_ok(tr('Im Browser eingeben?'), self.browser.describe(nr, tab) + "\n\n" + str(text), tab):
             return "Vom Nutzer abgelehnt."
-        return self.browser.type(nr, text, enter, tab)
+        return self.browser.type(nr, text, _flag(enter), tab)
 
     def tool_browser_zurueck(self, tab=None):
         return self.browser.back(tab)
@@ -1245,13 +1326,7 @@ class Agent:
             if not self._local_port(port, seite):
                 return "Vom Nutzer abgelehnt."
         else:
-            file = self._path(re.sub(r"(?i)^file:/+(?=[a-z]:)|^file://", "", seite))
-            file = file / "index.html" if file.is_dir() else file
-            if not file.is_file():
-                raise FileNotFoundError(f"{file} gibt es nicht.")
-            if file.suffix.lower() not in webansicht.PAGES:
-                raise ToolError("Nur HTML-Dateien und Adressen auf diesem PC (localhost).")
-            root = max((r for r in self.roots if r in file.parents), key=lambda r: len(r.parts))
+            file, root = self._page_file(seite)
         shots, text = webansicht.look(seite, views, _flag(ganze_seite), file, root, self._page_network(), self.vision,
                                       self.stop)
         self._images += [images.for_model(p) for p in shots]
@@ -1454,7 +1529,7 @@ class Agent:
         target = self._path(ziel) if ziel else self._path(src.parent / f"{src.stem} (Hörbuch)")
         if target.exists() and not target.is_dir():
             raise ToolError(f"{target} ist eine Datei – ziel muss ein Ordner sein.")
-        return self.audiobook_fn(src, str(kapitel or ""), str(seiten or ""), target, bool(vorschau), self._ok)
+        return self.audiobook_fn(src, str(kapitel or ""), str(seiten or ""), target, _flag(vorschau), self._ok)
 
     # ------------------------------------------------------------ Arbeitsplan
 
@@ -1506,6 +1581,8 @@ class Agent:
 
     def tool_prozess_starten(self, command, cwd=".", name=""):
         d = self._cwd(cwd)
+        if self._opens_elsewhere(command):
+            return texte.ELSEWHERE
         if not self._ok(tr('Im Hintergrund starten?'), tr(
                 'Ordner: {0}\n\n{1}\n\nLäuft weiter, bis er sich selbst beendet, gestoppt oder Monhip geschlossen wird.',
                 d, command)):

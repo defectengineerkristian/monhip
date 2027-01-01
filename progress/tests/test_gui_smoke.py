@@ -145,7 +145,7 @@ def gui_worker():
                               "fits": max(f.winfo_reqwidth() for f in app.settings_tabs.values()) <= pane}
             app.close_settings()
             app.set_theme("dark", save=False)
-            # Seitenleiste „Browser“ ohne pywebview: Hinweis und „Browser einrichten“, nichts wird gestartet
+            # Seitenleiste „Browser“ ohne Firefox bzw. pywebview: Hinweis (unter Windows mit Knopf), nichts wird gestartet
             with mock.patch.object(browser, "available", return_value=False):
                 app.browser.show()
                 for _ in range(100):  # unter Last erscheint die Leiste erst nach einigen Runden

@@ -1,18 +1,16 @@
 """Browser in der Seitenleiste – Nutzer und Modell teilen ihn: Das Modell liest, klickt und füllt aus, Anmeldungen
-und Captchas erledigt der Nutzer (browser_nutzer_fragen). pywebview in eigenem Prozess (browser_host.py); unter
-Windows liegen die Tabs in der Seitenleiste, unter Linux sind es Fenster daneben. Anmeldungen in DATA_DIR/browser.
-Mit „Suchen über Tor“ geht er über tor.Proxy, mit eigenem Profil, das nichts behält."""
+und Captchas erledigt der Nutzer (browser_nutzer_fragen). Er läuft in eigenem Prozess (browser_host.py): unter Windows
+das installierte Firefox mit eigenem Profil, mitten in der Seitenleiste, unter Linux Fenster daneben (pywebview).
+Anmeldungen in DATA_DIR/browser. Mit „Suchen über Tor“ geht er über tor.Proxy, mit einem Profil, das nichts behält."""
 
 import importlib.util
 import itertools
 import json
-import os
 import queue
 import re
 import shutil
 import subprocess
 import sys
-import sysconfig
 import tempfile
 import threading
 import time
@@ -21,66 +19,57 @@ from urllib.parse import urlsplit
 
 import plattform
 import web
+import webansicht
 from fehler import ToolError
 from i18n import tr
 
 HOST = Path(__file__).with_name("browser_host.py")
 STORAGE = plattform.DATA_DIR / "browser"   # Cookies und Anmeldungen
-PACKAGE = "pywebview"
-LINUX_PACKAGES = "python3-webview gir1.2-webkit2-4.1"  # Debian/Ubuntu: pywebview samt WebKitGTK aus dem System
+MIN_FIREFOX = 140
+FIREFOX_PAGE = "https://www.mozilla.org/firefox/new/"
+WEBVIEW = ("python3 -m pip install pywebview" if plattform.MAC else  # womit man pywebview installiert
+           "sudo apt install python3-webview gir1.2-webkit2-4.1")
 TEXT_CHARS = 6000                          # so viel Seitentext je browser_lesen
 MAX_ITEMS = 80                             # so viele Bedienelemente je browser_lesen
 MAX_TABS = 12
-EMBED = plattform.WINDOWS                  # unter Linux lässt sich das GTK-Fenster nicht in Tk setzen
+EMBED = plattform.WINDOWS                  # Firefox liegt in der Seitenleiste, das GTK-Fenster lässt sich nicht in Tk setzen
 CAN_TOR = not plattform.MAC                # unter macOS ginge er an Tor vorbei – dort nutzt ihn das Modell dann nicht
+CAN_SEE = not plattform.MAC                # Bild, Maus und Tastatur für das Modell (browser_bedienung.py)
 
 
-# ---------------------------------------------------------------- Verfügbar? Installieren
+# Warum sich der Browser selbst beendet hat, fürs Modell
+PROBLEMS = {"direct": "Der Browser lässt sich hier nicht über Tor leiten und bleibt deshalb zu.",
+            "failed": "Firefox startet nicht."}
+
+
+# ---------------------------------------------------------------- Verfügbar?
 
 def available() -> bool:
-    """pywebview für den Python, mit dem Monhip läuft, installiert? (ohne es hier zu laden)"""
+    """Ist der Browser da: unter Windows Firefox, sonst pywebview für den Python, mit dem Monhip läuft?"""
+    if plattform.WINDOWS:
+        return firefox() is not None
     importlib.invalidate_caches()
     return importlib.util.find_spec("webview") is not None
+
+
+def firefox() -> Path | None:
+    """Das installierte Firefox (Windows), wenn es neu genug ist."""
+    exe = next((exe for kind, exe in webansicht.find_browsers() if kind == "firefox"), None)
+    try:
+        version = re.search(r"(?m)^Version=(\d+)", exe.with_name("application.ini").read_text("utf-8")) if exe else None
+    except (OSError, ValueError):
+        version = None
+    return exe if version and int(version[1]) >= MIN_FIREFOX else None
 
 
 def over_tor() -> bool:
     return CAN_TOR and web.tor_enabled()
 
 
-def python_exe(console: bool = False) -> str:
-    """Python für den Browser-Prozess (pythonw ohne Konsolenfenster) bzw. für pip (python)."""
-    exe = Path(sys.executable)
-    if plattform.WINDOWS:
-        name = "python.exe" if console else "pythonw.exe"
-        if exe.with_name(name).is_file():
-            return str(exe.with_name(name))
-    return str(exe)
-
-
-def install_command() -> list[str]:
-    """pip-Aufruf für pywebview in den Python von Monhip (--user, außer in einer virtuellen Umgebung)."""
-    cmd = [python_exe(console=True), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", PACKAGE]
-    if sys.prefix == sys.base_prefix and not os.access(sysconfig.get_paths()["purelib"], os.W_OK):
-        cmd.insert(4, "--user")
-    return cmd
-
-
-def install(cancel: threading.Event | None = None) -> str:
-    """Installiert pywebview (Netzwerk, im Thread aufrufen); unter Linux nur mit Hinweis auf die Paketverwaltung.
-    → Ausgabe von pip; Fehler als ToolError."""
-    if not plattform.WINDOWS:
-        raise ToolError(tr('Bitte über die Paketverwaltung installieren: sudo apt install {0}', LINUX_PACKAGES))
-    proc = plattform.popen(install_command(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    lines = []
-    for raw in proc.stdout:
-        lines.append(raw.decode("utf-8", "replace").rstrip())
-        if cancel is not None and cancel.is_set():
-            plattform.kill_tree(proc)
-            raise ToolError(tr('Abgebrochen.'))
-    proc.wait()
-    if proc.returncode or not available():
-        raise ToolError(tr('pywebview ließ sich nicht installieren:\n{0}', "\n".join(lines[-12:])))
-    return "\n".join(lines)
+def python_exe() -> str:
+    """Python für den Browser-Prozess, unter Windows ohne Konsolenfenster"""
+    windowless = Path(sys.executable).with_name("pythonw.exe")
+    return str(windowless) if plattform.WINDOWS and windowless.is_file() else sys.executable
 
 
 # ---------------------------------------------------------------- Adressen
@@ -94,17 +83,73 @@ def normalize_url(url: str) -> str:
         if not re.match(r"^[\w.-]+:\d+(/|$)", url):  # „localhost:8000“ ist eine Adresse, kein Schema
             raise ToolError(f"Nur http- und https-Adressen: {url}")
     if not re.match(r"^https?://", url, re.I):
-        url = ("http://" if re.match(r"^(localhost|127\.0\.0\.1|\[::1\])([:/]|$)", url, re.I) else "https://") + url
-    if over_tor() and web.is_local(host := urlsplit(url).hostname or ""):
-        raise ToolError(f"Über Tor erreicht der Browser nur Seiten im Internet, nicht {host}.")
+        url = ("http://" if re.match(r"^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([:/]|$)", url, re.I)
+               else "https://") + url
+    url = re.sub(r"^(https?://)0\.0\.0\.0(?=[:/]|$)", r"\g<1>127.0.0.1", url, flags=re.I)  # so nennen sich manche Server
+    host = urlsplit(url).hostname or ""
+    if over_tor() and web.is_local(host) and not web.is_own(host):
+        raise ToolError(f"Über Tor erreicht der Browser nur Seiten im Internet und auf diesem PC, nicht {host}.")
     return url
+
+
+def own_site(url: str | None) -> str:
+    """„localhost:5173“ bei einer Seite auf diesem PC, sonst leer."""
+    parts = urlsplit(url or "")
+    return parts.netloc if web.is_own(parts.hostname or "") else ""
+
+
+# Womit Befehle eine Seite in einem anderen Browser öffnen
+OPENERS = {"start", "start-process", "saps", "explorer", "invoke-item", "ii", "open", "xdg-open", "gio", "kde-open",
+           "sensible-browser", "x-www-browser", "www-browser", "wslview", "rundll32"}
+BROWSERS = {"firefox", "firefox-esr", "librewolf", "chrome", "google-chrome", "google-chrome-stable", "chromium",
+            "chromium-browser", "msedge", "microsoft-edge", "microsoft-edge-stable", "brave", "brave-browser", "opera",
+            "vivaldi", "vivaldi-stable", "safari"}
+SHELLS = {"cmd", "powershell", "pwsh", "bash", "sh", "sudo", "nohup", "setsid", "call", "exec", "env"}
+PAGE = re.compile(r"(?i)^(microsoft-edge:)?(https?://|file:/|www\.|(localhost|127\.0\.0\.1)([:/]|$))|\.x?html?([?#].*)?$")
+
+
+WORDS = re.compile(r"\"[^\"]*\"|'[^']*'|[^\s\"']+")
+
+
+def opens_elsewhere(command: str) -> bool:
+    """Öffnet dieser Befehl eine Seite in einem anderen Browser, z. B. start firefox http://localhost:8080?"""
+    def program(word: str) -> str:
+        return re.split(r"[\\/]", word)[-1].lower().lstrip("(@$").removesuffix(".exe")
+
+    command = str(command)
+    all_words = [w.strip("\"',()") for w in WORDS.findall(command)]
+    if (re.search(r"(?i)(start-process|saps|start|&)\s+(-filepath\s+)?\(?[\"']?\$", command)  # $ff = "…\firefox.exe"; & $ff …
+            and any(program(w) in BROWSERS for w in all_words) and any(PAGE.search(w) for w in all_words)):
+        return "headless" not in command.lower()
+    for part in re.split(r"[;|&\n]", command):
+        found = [w for w in WORDS.findall(part) if w.strip("\"'")]
+        words, quoted = [w.strip("\"'") for w in found], {w.strip("\"'") for w in found if w[0] in "\"'"}
+        while words and (program(words[0]) in SHELLS or re.match(r"(/[a-z]|-\w+|\w+=.*)$", words[0], re.I)):
+            words.pop(0)
+        if not words:
+            continue
+        if " " in words[0] and opens_elsewhere(words[0]):  # cmd /c "start http://…"
+            return True
+        name, rest = program(words[0]), words[1:]
+        pages = [w for w in rest if PAGE.search(w)]
+        if any("headless" in w for w in rest):  # ohne Fenster, etwa für Tests
+            continue
+        if name in BROWSERS and pages or name in ("python", "python3", "py") and "webbrowser" in rest:
+            return True
+        targets = [w for w in rest if not re.match(r"(/[a-z]{1,6}|-[\w-]+)$", w, re.I)]
+        opens = [w in pages or program(w) in BROWSERS for w in targets]
+        if name in ("gio", "rundll32") or name == "start" and targets and targets[0] in quoted and not opens[0]:
+            opens = opens[1:]  # „open“, eine DLL oder der Titel des neuen Fensters
+        if name in OPENERS and pages and opens and opens[0]:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- Startseite
 
 START_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title><style>
 html{{color-scheme:{scheme}}}
-html,body{{height:100%;margin:0;background:{bg};color:{fg};font-family:"Segoe UI",system-ui,sans-serif}}
+html,body{{height:100%;margin:0;background:{bg};color:{fg};font-family:system-ui,sans-serif}}
 main{{max-width:540px;margin:0 auto;padding:16vh 24px 0}}
 h1{{font-weight:600;font-size:22px;margin:0 0 18px}}
 form{{display:flex;gap:8px}}
@@ -121,8 +166,8 @@ p{{color:{muted};font-size:14px;line-height:1.55;margin-top:22px}}
 <input id="q" autofocus placeholder="{placeholder}"><button>{go}</button></form>
 <p>{hint}</p>{tor}</main></body></html>"""
 TOR_HTML = """<p>{hint}</p><p id="off" hidden style="color:{fg}">{off}</p>
-<script>addEventListener('load',()=>{{const image=new Image();  // erst danach: Solange Tor startet, kommt keine Antwort
-image.onerror=()=>{{document.getElementById('off').hidden=false}};image.src='{check}tor';}});</script>"""
+<script>fetch('{check}tor').then(answer=>{{if(!answer.ok)throw 0}}).catch(()=>{{
+document.getElementById('off').hidden=false}});</script>"""
 
 
 def start_page(colors: dict, proxy=None) -> str:
@@ -206,17 +251,37 @@ def page_text(page: dict, start: int = 0, chars: int = TEXT_CHARS, items: int = 
     return "\n".join(lines)
 
 
+def picture_text(page: dict, full: bool) -> str:
+    """Was auf einem Bild der Seite zu sehen ist (SIZE_JS)."""
+    top, height, total, shown = (int(page.get(key) or 0) for key in ("top", "height", "total", "shown"))
+    text = f"Bild der Seite „{page.get('title') or '(ohne Titel)'}“ ({page.get('url') or ''}) angehängt"
+    if full:
+        cut = f", gezeigt sind die ersten {shown}" if shown < total else ""
+        return f"{text}: die ganze Seite, {total} Pixel hoch{cut}. Zum Klicken erst ein Bild des sichtbaren Teils aufnehmen."
+    part = f": zu sehen sind die Pixel {top} bis {top + height} von {total}" if total > height + 2 else ""
+    return f"{text}{part}. Klickstellen relativ zum Bild angeben (x, y von 0 bis 1000)."
+
+
+def news_text(messages: list[str], errors: list[str], files: list[str] = ()) -> str:
+    """Meldungsfenster, Fehler und angebotene Dateien der Seite, die es seit dem letzten Werkzeug gab."""
+    parts = [f"{title}:\n" + "\n".join(f"- {line}" for line in lines) for title, lines in (
+        ("Meldungsfenster der Seite", messages), ("JavaScript-Fehler der Seite", errors),
+        ("Die Seite bietet eine Datei zum Herunterladen an, gespeichert ist sie nicht. Die Adresse ist", files)) if lines]
+    return "".join("\n\n" + part for part in parts)
+
+
 # ---------------------------------------------------------------- Prozess
 
 class Host:
-    """Der Browser-Prozess. request() wartet auf die Antwort (Hintergrund-Thread), tell() nicht; on_event bekommt tab,
-    loaded, title, closed (je mit der Nummer tab), ready und exit aus dem Lese-Thread. proxy: tor.Proxy, geht er über
-    Tor."""
+    """Der Browser-Prozess. request() wartet auf die Antwort (Hintergrund-Thread), tell() nicht; on_event bekommt aus dem
+    Lese-Thread tab, loaded, title, closed (je mit der Nummer tab), file (Stand eines Downloads), ready und exit, von
+    Firefox auch window, selected, address und failed. proxy: tor.Proxy, geht er über Tor."""
+    prefs: dict = {}  # weitere Einstellungen für Firefox, nur für Tests
 
     def __init__(self, on_event=None, proxy=None):
         self.on_event = on_event or (lambda msg: None)
         self.proxy = proxy
-        self.problem = ""                 # warum er sich selbst beendet hat
+        self.problem = ""                 # Schlüssel aus PROBLEMS
         self.profile: str | None = None   # Ordner dieser Sitzung über Tor
         self.proc: subprocess.Popen | None = None
         self.ready = threading.Event()
@@ -227,9 +292,10 @@ class Host:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self, colors: dict, size=(900, 800), pos=(0, 0), decline: bool = True, argv: list[str] | None = None):
-        """Startet den Browser, falls er nicht läuft. colors: Palette für die Startseite, decline: Cookie-Meldungen
-        ablehnen, argv nur für Tests."""
+    def start(self, colors: dict, size=(900, 800), pos=(0, 0), decline: bool = True, view: int | None = None,
+              argv: list[str] | None = None):
+        """Startet den Browser, falls er nicht läuft. colors: Palette für die Startseite, size und pos: Fenster unter
+        Linux, decline: Cookie-Meldungen ablehnen, view: winfo_id() der Fläche für Firefox, argv nur für Tests."""
         if self.running():
             return
         STORAGE.mkdir(parents=True, exist_ok=True)
@@ -238,8 +304,10 @@ class Host:
             shutil.rmtree(old, ignore_errors=True)
         self.profile = tempfile.mkdtemp(prefix="tor-", dir=STORAGE) if self.proxy else None
         args = argv or [python_exe(), str(HOST), json.dumps({
-            "storage": self.profile or str(STORAGE), "start": str(STORAGE / "start.html"), "embedded": EMBED,
-            "size": [int(v) for v in size], "pos": [int(v) for v in pos], "decline": decline, "limit": MAX_TABS,
+            "storage": self.profile or str(STORAGE / "firefox" if plattform.WINDOWS else STORAGE),
+            "start": str(STORAGE / "start.html"), "size": [int(v) for v in size], "pos": [int(v) for v in pos],
+            "decline": decline, "limit": MAX_TABS, "downloads": str(plattform.downloads_dir()),
+            **({"firefox": str(firefox()), "view": view, "prefs": self.prefs} if plattform.WINDOWS else {}),
             **({"proxy": self.proxy.port, "check": self.proxy.check} if self.proxy else {})})]
         self.ready.clear()
         self.problem = ""
@@ -261,8 +329,8 @@ class Host:
                 continue
             if msg.get("event") == "ready":
                 self.ready.set()
-            elif msg.get("event") == "direct":
-                self.problem = "Der Browser lässt sich hier nicht über Tor leiten und bleibt deshalb zu."
+            elif msg.get("event") in PROBLEMS:
+                self.problem = msg["event"]
             self.on_event(msg)
         proc.stdout.close()
         with self._lock:  # Prozess beendet: Wartende bekommen einen Fehler
@@ -271,6 +339,12 @@ class Host:
             box.put({"ok": False, "error": "Der Browser wurde geschlossen."})
         self.ready.set()
         self.on_event({"event": "exit"})
+
+    def allow(self, url: str):
+        """Diese Seite auf diesem PC soll er auch laden, wenn er sonst nur über Tor geht."""
+        if self.proxy and own_site(url):
+            parts = urlsplit(url)
+            self.proxy.own.add(parts.port or (443 if parts.scheme == "https" else 80))
 
     def write_start_page(self, colors: dict):
         """Startseite für neue Tabs, im Design von Monhip."""
@@ -293,9 +367,9 @@ class Host:
     def request(self, op: str, timeout: float = 45, stop: threading.Event | None = None, **args):
         """Befehl ausführen und auf die Antwort warten – höchstens timeout Sekunden oder bis stop gesetzt ist."""
         if not self.running():
-            raise ToolError(self.problem or "Der Browser ist nicht geöffnet.")
-        if not self.ready.wait(30) or self.problem or not self.running():
-            raise ToolError(self.problem or "Der Browser startet nicht.")
+            raise ToolError(PROBLEMS.get(self.problem, "Der Browser ist nicht geöffnet."))
+        if not self.ready.wait(45) or self.problem or not self.running():
+            raise ToolError(PROBLEMS.get(self.problem, "Der Browser startet nicht."))
         rid, box = next(self._ids), queue.Queue()
         with self._lock:
             self._waiting[rid] = box
@@ -325,7 +399,7 @@ class Host:
             try:
                 proc.stdin.write(b'{"op": "quit"}\n')
                 proc.stdin.flush()
-                proc.wait(3)
+                proc.wait(6)
             except (OSError, subprocess.TimeoutExpired):
                 plattform.kill_tree(proc)
         if proc:
@@ -338,43 +412,28 @@ class Host:
         self.proc = None
 
 
-# ---------------------------------------------------------------- Einbetten (Windows)
+# ---------------------------------------------------------------- Firefox in der Seitenleiste (Windows)
 
 if plattform.WINDOWS:
     import ctypes
     from ctypes import wintypes
 
-    _user32 = ctypes.windll.user32
-    _user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-    _user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-    _user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-    _user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-    _user32.SetParent.argtypes = [wintypes.HWND, wintypes.HWND]
-    _user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                     ctypes.c_int, wintypes.UINT]
-    _user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
-
-
-def embed(hwnd: int | None, parent: int):
-    """Fenster eines Tabs ohne Rahmen als Kind in parent (winfo_id eines Tk-Frames) setzen; sichtbar mit show."""
-    if not plattform.WINDOWS or not hwnd:
-        return
-    GWL_STYLE, WS_CHILD, WS_POPUP, WS_CAPTION, WS_THICKFRAME = -16, 0x40000000, 0x80000000, 0x00C00000, 0x00040000
-    GWL_EXSTYLE, WS_EX_NOACTIVATE = -20, 0x08000000  # ohne Fokus entstanden, ab jetzt soll er hinein
-    style, extra = _user32.GetWindowLongPtrW(hwnd, GWL_STYLE), _user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-    _user32.SetWindowLongPtrW(hwnd, GWL_STYLE, (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD)
-    _user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extra & ~WS_EX_NOACTIVATE)
-    _user32.SetParent(hwnd, parent)
+    _user32 = ctypes.WinDLL("user32")
+    _user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT]
+    _user32.GetWindowRect.argtypes = _user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
 
 
 def fit(hwnd: int | None, width: int, height: int):
-    """Größe der Seitenleiste übernehmen, über den anderen Tabs. Ohne zu warten: Eine hängende Seite soll Monhip nicht
-    anhalten."""
-    if plattform.WINDOWS and hwnd:
-        SWP_NOACTIVATE, SWP_ASYNCWINDOWPOS = 0x0010, 0x4000
-        _user32.SetWindowPos(hwnd, None, 0, 0, max(1, width), max(1, height), SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
-
-
-def show(hwnd: int | None, visible: bool = True):
-    if plattform.WINDOWS and hwnd:
-        _user32.ShowWindowAsync(hwnd, 8 if visible else 0)  # SW_SHOWNA: zeigen, ohne den Fokus zu nehmen
+    """Firefox füllt die Fläche in der Seitenleiste; den Rand, den sein Fenster für sich behält, sieht man nicht. Ohne zu
+    warten: Eine hängende Seite soll Monhip nicht anhalten."""
+    if not plattform.WINDOWS or not hwnd:
+        return
+    outer, inner, corner = wintypes.RECT(), wintypes.RECT(), wintypes.POINT(0, 0)
+    _user32.GetWindowRect(hwnd, ctypes.byref(outer))
+    _user32.GetClientRect(hwnd, ctypes.byref(inner))
+    _user32.ClientToScreen(hwnd, ctypes.byref(corner))
+    more = outer.right - outer.left - inner.right, outer.bottom - outer.top - inner.bottom
+    SWP_NOACTIVATE, SWP_ASYNCWINDOWPOS = 0x0010, 0x4000
+    _user32.SetWindowPos(hwnd, None, outer.left - corner.x, outer.top - corner.y, max(1, width) + more[0],
+                         max(1, height) + more[1], SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)

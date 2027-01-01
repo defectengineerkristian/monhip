@@ -1,5 +1,5 @@
 """Eigene Webseiten ansehen (Werkzeug webseite_ansehen): Ein Browser ohne Fenster und mit leerem Profil öffnet die Seite
-in PC- und Handybreite. Zurück kommen Bilder, JavaScript-Fehler und fehlende Dateien. Chromium-Browser (Edge, Chrome …)
+in PC- und Handybreite. Zurück kommen Bilder, JavaScript-Fehler und fehlende Dateien. Chromium-Browser (Chrome, Brave …)
 steuert das DevTools-Protokoll, Firefox WebDriver BiDi.
 
 Eine HTML-Datei liefert dafür ein kleiner Server auf 127.0.0.1 aus, nur aus dem freigegebenen Ordner: Über file:// könnte
@@ -37,26 +37,21 @@ MAX_MESSAGE = 80_000_000
 MAX_LINES = 12        # Fehler bzw. Konsolenzeilen
 TEXT_CHARS = 3000     # sichtbarer Text ohne Bildverständnis
 PAGES = (".html", ".htm", ".xhtml", ".svg")
-CHROMIUM = ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe",
-            "BraveSoftware/Brave-Browser/Application/brave.exe", "Chromium/Application/chrome.exe",
-            "Vivaldi/Application/vivaldi.exe")
-CHROMIUM_NAMES = ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge-stable",
-                  "microsoft-edge", "brave-browser", "vivaldi-stable")
+CHROMIUM = ("Google/Chrome/Application/chrome.exe", "BraveSoftware/Brave-Browser/Application/brave.exe",
+            "Chromium/Application/chrome.exe", "Vivaldi/Application/vivaldi.exe")
+CHROMIUM_NAMES = ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "brave-browser", "vivaldi-stable")
 # Womit sich der Browser von selbst beim Hersteller meldet – das bleibt aus
-CHROMIUM_CALLS = ("edge.microsoft.com", "*.bing.com", "*.office.com", "*.msn.com", "*.edge.skype.com",
-                  "*.rewardsplatform.microsoft.com", "*.events.data.microsoft.com", "*.smartscreen.microsoft.com",
-                  "*.cdp.microsoft.com", "update.googleapis.com", "clients*.google.com", "android.clients.google.com",
-                  "mtalk.google.com", "optimizationguide-pa.googleapis.com",
-                  "safebrowsing*.googleapis.com", "content-autofill.googleapis.com", "*.gvt1.com", "*.brave.com",
-                  "*.vivaldi.com")
+CHROMIUM_CALLS = ("update.googleapis.com", "clients*.google.com", "android.clients.google.com", "mtalk.google.com",
+                  "optimizationguide-pa.googleapis.com", "safebrowsing*.googleapis.com",
+                  "content-autofill.googleapis.com", "*.gvt1.com", "*.brave.com", "*.vivaldi.com")
 FIREFOX_CALLS = ("firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net",
                  "content-signature-2.cdn.mozilla.net", "detectportal.firefox.com", "contile.services.mozilla.com",
                  "location.services.mozilla.com", "normandy.cdn.mozilla.net", "classify-client.services.mozilla.com",
                  "push.services.mozilla.com", "aus5.mozilla.org", "ads.mozilla.org", "merino.services.mozilla.com",
                  "incoming.telemetry.mozilla.org", "safebrowsing.googleapis.com", "shavar.services.mozilla.com",
                  "services.addons.mozilla.org", "versioncheck-bg.addons.mozilla.org", "archive.mozilla.org")
-MAC_APPS = ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Vivaldi")
-MISSING = ("Dafür braucht es einen Browser, der ohne Fenster laufen kann: Edge, Chrome, Chromium, Brave oder Firefox – "
+MAC_APPS = ("Google Chrome", "Brave Browser", "Chromium", "Vivaldi")
+MISSING = ("Dafür braucht es einen Browser, der ohne Fenster laufen kann: Firefox, Chrome, Chromium oder Brave – "
            "hier ist keiner installiert. Der Nutzer kann einen installieren"
            + (" (z. B. sudo apt install chromium)." if plattform.LINUX else "."))
 
@@ -80,10 +75,7 @@ def find_browsers() -> list[tuple[str, Path]]:
         bases = [Path(b) for b in dict.fromkeys(os.environ.get(k) for k in (
             "ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA")) if b]
         found = [b / rel for rel in CHROMIUM for b in bases]
-        for b in bases:  # ohne sichtbares Edge: der Kern, den auch WebView2 benutzt
-            cores = [p for p in (b / "Microsoft/EdgeCore").glob("*/msedge.exe") if re.match(r"[\d.]+$", p.parent.name)]
-            found += sorted(cores, key=lambda p: [int(n) for n in p.parent.name.split(".") if n], reverse=True)
-        firefox = [b / "Mozilla Firefox/firefox.exe" for b in bases]
+        firefox = [b / "Mozilla Firefox/firefox.exe" for b in bases] + _registered("firefox.exe")
     elif plattform.MAC:
         bases = [Path("/Applications"), Path.home() / "Applications"]
         found = [b / f"{name}.app/Contents/MacOS/{name}" for name in MAC_APPS for b in bases]
@@ -97,6 +89,19 @@ def find_browsers() -> list[tuple[str, Path]]:
             if path.name not in out and path.is_file():
                 out[path.name] = kind, path
     return list(out.values())
+
+
+def _registered(name: str) -> list[Path]:
+    """Programme in einem eigenen Ordner stehen in der Registrierung (Windows)."""
+    import winreg
+    found = []
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            found.append(Path(winreg.QueryValue(
+                root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}").strip('"')))
+        except OSError:
+            pass
+    return found
 
 
 def _profile_base(exe: Path) -> Path:
@@ -119,9 +124,10 @@ def _profile_base(exe: Path) -> Path:
 
 # ---------------------------------------------------------------- HTML-Dateien ausliefern
 
-class _Files(ThreadingHTTPServer):
-    """Liefert Dateien unter root aus; der zufällige Anfang der Adressen hält andere Programme fern. blocked: was beim
-    Öffnen per Doppelklick (file://) nicht geladen würde."""
+class Files(ThreadingHTTPServer):
+    """Liefert Dateien unter root aus, außer versteckte (.env, .git): Eine fremde Seite soll sie nicht lesen können. Der
+    zufällige Anfang der Adressen hält andere Programme fern. blocked: was beim Öffnen per Doppelklick (file://) nicht
+    geladen würde."""
     daemon_threads = True
 
     def __init__(self, root: Path):
@@ -141,7 +147,9 @@ class _Files(ThreadingHTTPServer):
             found = (self.root / unquote(path[len(self.prefix):])).resolve()
         except (OSError, ValueError):
             return None
-        return found if found.is_file() and self.root in found.parents else None
+        if not found.is_file() or self.root not in found.parents:
+            return None
+        return None if any(part.startswith(".") for part in found.relative_to(self.root).parts) else found
 
     def close(self):
         self.shutdown()
@@ -158,7 +166,8 @@ class _FilesHandler(BaseHTTPRequestHandler):
             found = srv.file(self.path)
         if found is None:
             return self.send_error(404)
-        if self.headers.get("Sec-Fetch-Mode") == "cors" and self.headers.get("Sec-Fetch-Dest") != "font":
+        if (self.headers.get("Sec-Fetch-Mode") == "cors" and self.headers.get("Sec-Fetch-Dest") != "font"
+                and found.name not in srv.blocked):
             srv.blocked.append(found.name)
         kind = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
                 ".json": "application/json", ".wasm": "application/wasm"}.get(
@@ -561,7 +570,7 @@ def look(url: str, views: list[str], full: bool = False, file: Path | None = Non
         raise ToolError(MISSING)
     if not file and not _answers(url):
         raise ToolError(f"Unter {url} antwortet kein Server – zuerst starten (prozess_starten).")
-    server = _Files(root) if file else None
+    server = Files(root) if file else None
     entries, shots, about, browser, page = _Entries(), [], [], None, {}
     entries.views = len(views)
     try:
@@ -640,7 +649,7 @@ def look(url: str, views: list[str], full: bool = False, file: Path | None = Non
         parts.append("Keine JavaScript-Fehler, alle Dateien geladen.")
     if server and server.blocked:
         parts.append("Achtung: Per Doppelklick geöffnet lädt der Browser diese Dateien nicht (fetch bzw. Module gehen nur "
-                     "über einen Webserver): " + ", ".join(dict.fromkeys(server.blocked)))
+                     "über einen Webserver): " + ", ".join(server.blocked))
     if not vision:
         parts.append("Sichtbarer Text:\n" + (page.get("text") or "(keiner)"))
     return shots, "\n\n".join(parts)

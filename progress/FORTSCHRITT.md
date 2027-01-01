@@ -16,6 +16,18 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.1.7
+- 01.01.2027: Unter Windows läuft der Browser in der Seitenleiste jetzt mit Firefox statt mit Edge. Firefox muss dafür
+  installiert sein, dein eigenes Profil bleibt unberührt. In Monhip meldest du dich auf Websites einmal neu an.
+- 01.01.2027: Auch sonst benutzt Monhip kein Edge mehr: Selbst gebaute Webseiten sieht sich die KI in Firefox, Chrome,
+  Chromium oder Brave an.
+- 01.01.2027: Der Browser speichert Downloads im Ordner „Downloads“ und zeigt ihren Stand. Strg+F sucht auf der Seite, F5
+  lädt sie neu, und die rechte Maustaste öffnet ein Menü.
+- 01.01.2027: Links aus Antworten und Quellen öffnen im Browser der Seitenleiste, mit „Suchen über Tor“ also über Tor.
+- 01.01.2027: Die KI liest jetzt auch Webseiten, deren Adresse Umlaute oder Leerzeichen enthält.
+- 01.01.2027: Unerwartete Fehler stehen in einem Fehlerprotokoll, zu finden in den Einstellungen unter „Erweitert“. Es
+  bleibt auf deinem PC.
+- 01.01.2027: Startest du Monhip ein zweites Mal, kommt das offene Fenster nach vorn. Zwei Fenster überschrieben sich
+  vorher gegenseitig die Einstellungen.
 - 01.01.2027: Suchst du über Tor, geht jetzt auch der Browser in der Seitenleiste über Tor, und die KI bedient ihn wie
   sonst. Unter macOS kann er das nicht, dort benutzt sie ihn dann weiterhin nicht.
 - 01.01.2027: Über Tor hat der Browser ein eigenes Profil und vergisst Anmeldungen und Cookies am Ende. Er sucht mit
@@ -25,6 +37,15 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 - 01.01.2027: Die Vorschau selbst gebauter Webseiten konnte mit Tor über WebRTC direkt ins Netz gehen. Das ist behoben.
 - 01.01.2027: Mit offenem Browser schließt Monhip jetzt ohne Wartezeit, und eine Anmeldung kurz davor geht nicht mehr
   verloren. Unter Linux bleibt ein Tab benutzbar, wenn sich eine Seite nicht laden lässt.
+- 01.01.2027: Die KI öffnet Webseiten im Browser der Seitenleiste statt in deinem eigenen, auch selbst gebaute. Deinen
+  eigenen Browser nimmt sie nur, wenn du es verlangst.
+- 01.01.2027: Modelle mit Bildverständnis sehen dort Bilder der Seite und bedienen sie mit Maus und Tastatur, etwa Spiele
+  und Karten. Passwörter und Captchas bleiben bei dir. Unter macOS gibt es das nicht.
+- 01.01.2027: Meldungsfenster einer Seite halten die KI nicht mehr auf, und bei Seiten auf diesem PC erfährt sie
+  JavaScript-Fehler und fehlende Dateien. Dort fragt Monhip vor dem Klicken nur einmal je Antwort.
+- 01.01.2027: Über Tor erreicht der Browser jetzt auch Seiten auf diesem PC, aber nur die, die du oder die KI dort öffnest.
+- 01.01.2027: Bevor die KI klickt und tippt, zeigt die Rückfrage alle Schritte statt nur der ersten zwölf.
+- 01.01.2027: Tabs, die gerade niemand sieht, ruhen und belasten die Grafikkarte nicht mehr.
 
 ## v0.1.7
 - 01.01.2027: Die KI arbeitet ohne Höchstzahl an Schritten weiter, bis sie fertig ist oder du „Stopp“ drückst. Wird der

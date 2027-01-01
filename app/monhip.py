@@ -2,6 +2,7 @@
 
 import queue
 import secrets
+import sys
 import threading
 import time
 import tkinter as tk
@@ -12,11 +13,17 @@ from tkinter import filedialog, ttk
 from tkinter import font as tkfont
 
 import plattform
+import protokoll
+import zweitstart
 from i18n import error_text, initialize, tr
 
 # vor den übrigen Modulen: sie übersetzen schon beim Import
 plattform.DATA_DIR.mkdir(parents=True, exist_ok=True)
 initialize(plattform.DATA_DIR / "config.json")
+if __name__ == "__main__":  # … und brauchen eine halbe Sekunde
+    if not zweitstart.first():
+        sys.exit()
+    protokoll.install()
 
 import browserpanel
 import chatlayout
@@ -192,7 +199,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.browser = browserpanel.BrowserPanel(self, before=self.main_frame,
                                                  main_need=lambda: self.top_bar.winfo_reqwidth())
         self.browser_tools = browserpanel.BrowserTools(self.browser)
-        self._browser_open = False
+        self._browser_in: set[str] = set()   # Bereiche, in denen der Browser offen war
         self.station = rechenstation.Rechenstation(self)  # vor RoomMode: dessen Leiste zeigt sie
         self.room = RoomMode(self, self.room_side, self.room_view)
         self.refresh_models()
@@ -223,6 +230,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             try:
                 result, err = work(), None
             except Exception as e:
+                protokoll.mistake(e)
                 result, err = None, error_text(e) or type(e).__name__
             if done:
                 self.ui(done, result, err)
@@ -409,7 +417,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         text.configure(yscrollcommand=sb.set)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.theme.register_text(text, role="plain")
-        view = ChatView(text, self.ui_scale, register_menu=self.theme.register_menu)
+        view = ChatView(text, self.ui_scale, register_menu=self.theme.register_menu,
+                        open_link=lambda url: self.browser.open_link(url))
         view.attach_scrollbar(sb)
         view.fixed_column()
         return frame, text, view
@@ -440,12 +449,16 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         if mode == "chat":  # die Seitenleisten gehören zum Chat
             if self._sources_open:
                 self.sources.show(animate=False)
-            if self._browser_open:
-                self.browser.show()
         elif before in ("chat", None):
             self._sources_open = self.sources.visible
             self.sources.hide(animate=False)
-            self._browser_open = self.browser.visible
+        if self.browser.visible:
+            self._browser_in.add(before)
+        else:
+            self._browser_in.discard(before)
+        if mode in self._browser_in:
+            self.browser.show()
+        elif mode != "chat":  # dort hat ihn vielleicht gerade das Modell geöffnet
             self.browser.hide()
         if images:
             self.images.show()
@@ -1160,6 +1173,16 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.status_var.set(text)
         self.root.after(ms, self.refresh_status)
 
+    def on_error(self):
+        self._flash_status(tr('Unerwarteter Fehler, Näheres in den Einstellungen unter „Erweitert“'), 15000)
+
+    def to_front(self):
+        """Monhip wurde noch einmal gestartet: das offene Fenster zeigen."""
+        if self.root.state() == "iconic":
+            self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
     # ================================================================ Kontextanzeige
 
     @staticmethod
@@ -1515,5 +1538,8 @@ if __name__ == "__main__":
         pass
     # WM_CLASS für den Desktop-Eintrag unter Linux
     root = tk.Tk() if plattform.WINDOWS else tk.Tk(className="Monhip")
-    App(root)
+    root.report_callback_exception = protokoll.from_tk
+    monhip = App(root)
+    protokoll.notify = lambda: monhip.ui(monhip.on_error)
+    zweitstart.listen(lambda done: monhip.ui(lambda: (monhip.to_front(), done())))
     root.mainloop()

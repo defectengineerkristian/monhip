@@ -70,7 +70,7 @@ def fetch(url: str, method: str = "GET", data: str | None = None, timeout: float
     ctx = ssl.create_default_context()
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # Entwicklungsserver haben selbst signierte Zertifikate
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
-    target, host = _reachable(url)
+    target, host = _reachable(web.ascii_url(url))
     if host:
         headers["Host"] = host  # manche Entwicklungsserver nehmen nur „localhost“ an
     req = urllib.request.Request(target, data=body, headers=headers, method=method)

@@ -1,11 +1,12 @@
 """Lehnt Cookie-Meldungen im Browser der Seitenleiste ab. SCRIPT läuft in jeder Seite und jedem Rahmen darin und klickt nur
 auf „Ablehnen“, „Nur notwendige“ o. Ä., nie auf eine Zustimmung. Bietet eine Meldung das erst in ihren Einstellungen an,
 geht es dorthin; einen Hinweis ohne Wahl blendet es aus. Verlangt eine Seite Zustimmung oder ein Abo, bleibt sie, wie sie
-ist (wall). Sobald der Nutzer etwas anklickt, macht er selbst weiter. STATE_JS → Stand der Seite."""
+ist (wall). Sobald der Nutzer etwas anklickt, macht er selbst weiter. Seiten auf diesem PC bleiben, wie sie sind: Dort
+probiert man vielleicht gerade seine eigene Meldung aus. STATE_JS → Stand der Seite."""
 
 SCRIPT = r"""
 (() => {
-  if (window.__cookieNotice) return;
+  if (window.__cookieNotice || /^(localhost|127\.0\.0\.1|\[::1\]|.*\.localhost)$/.test(location.hostname)) return;
   const inFrame = window !== window.top;
   const notice = {open: false, wall: false, clicks: [], used: false};  // used: hier wurde schon etwas bedient
   Object.defineProperty(window, '__cookieNotice', {value: notice});

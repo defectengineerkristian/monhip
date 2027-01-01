@@ -18,6 +18,7 @@ import images
 import konfig
 import memory
 import plattform
+import protokoll
 import reminders
 import sprachausgabe
 import spracherkennung as speech
@@ -453,12 +454,22 @@ class EinstellungenMixin:
         """„Erweitert“: Server-Log, darunter Updates."""
         updates = ttk.Frame(t)
         updates.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))  # zuerst gepackt: bleibt sichtbar
-        ttk.Label(t, text=tr('Server-Log'), style="Title.TLabel").pack(side=tk.TOP, anchor="w", pady=(0, 6))
+        head = ttk.Frame(t)
+        head.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        ttk.Label(head, text=tr('Server-Log'), style="Title.TLabel").pack(side=tk.LEFT)
+        self.error_log_btn = ttk.Button(head, text=tr('Fehlerprotokoll'), command=self.open_error_log, **icons.opts("page"))
+        self.error_log_btn.pack(side=tk.RIGHT)
         log_frame, self.log = scrolled(t, wrap=tk.NONE, state=tk.DISABLED, font=(plattform.MONO_FONT, 9),
                                             padx=6, pady=4)
         log_frame.pack(fill=tk.BOTH, expand=True)
         self.theme.register_text(self.log)
         self._build_updates(updates)
+
+    def open_error_log(self):
+        if protokoll.FILE.is_file():
+            plattform.open_path(protokoll.FILE)
+        else:
+            dialogs.showinfo(tr('Fehlerprotokoll'), tr('Bisher gab es keinen unerwarteten Fehler.'))
 
     # ---------------------------------------------------------------- Updates
 

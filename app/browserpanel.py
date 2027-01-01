@@ -2,33 +2,46 @@
 Modell auf den Nutzer (Anmeldung, Captcha), steht oben „Fertig – weiter“. BrowserTools: die Seite des Modells."""
 
 import _tkinter
+import re
 import threading
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
 from dataclasses import dataclass
+from pathlib import Path
 from tkinter import ttk
+from urllib.parse import urlsplit
 
 import browser
 import dialogs
 import icons
+import images
+import lokalweb
 import plattform
+import protokoll
+import steuerung
 import tor
 import web
+import webansicht
 from chatlayout import name_button
 from fehler import ToolError
 from i18n import tr
+from speicher import size_text
 from themes import FAMILY
 from widgets import rounded
 
 WIDTH_SHARE = 0.5  # höchstens dieser Anteil am Fenster; der Chat behält seine Kopfzeile ganz (main_need)
 MIN_WIDTH, MAX_WIDTH = 420, 980  # Breite höchstens bzw. mindestens (Pixel bei 100 %)
+PRESS = 0.05  # Sekunden, die eine Taste unten bleibt
+REDRAW = 0.2  # … und die ein nach vorn geholter Tab hat, um sich zu zeichnen
+RECHECK = 3000  # so oft (ms) nachsehen, ob Firefox inzwischen installiert ist
+MAX_FILES = 3  # so viele Downloads stehen höchstens unten in der Leiste, außer es laufen mehr
 
 
 @dataclass
 class Tab:
     number: int             # bleibt, solange der Tab offen ist
-    hwnd: int | None        # sein Fenster (Windows)
     opener: int | None = None
     url: str = ""
     title: str = ""
@@ -166,6 +179,46 @@ class TabStrip(tk.Canvas):
         return next(((x, width) for number, x, width in self._cells if number == self.hover[0]), (0, self.winfo_width()))
 
 
+class FileRow(ttk.Frame):
+    """Eine Datei, die der Nutzer im Browser herunterlädt: Name und Stand, danach „Öffnen“ und „Im Ordner zeigen“."""
+
+    def __init__(self, app, master, path: str, close):
+        super().__init__(master, style="Sidebar.TFrame")
+        self.path, self.state, self.started = Path(path), "running", time.monotonic()
+        self.text = tk.StringVar()
+
+        def button(what, **look) -> ttk.Button:
+            return ttk.Button(self, style="Sidebar.TButton", command=what, **look)
+
+        button(close, width=3, **icons.only("close")).pack(side=tk.RIGHT)
+        self.buttons = [button(lambda: self._try(plattform.show_in_folder), width=3, **icons.only("folder")),
+                        button(lambda: self._try(plattform.open_path), text=tr('Öffnen'))]
+        name_button(self.buttons[0], tr('Im Ordner zeigen'), lambda: app.theme.pal["look"]["tip"])
+        self.words = ttk.Frame(self, style="Sidebar.TFrame")
+        self.words.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Label(self.words, text=self.path.name, style="SidebarText.TLabel").pack(anchor="w")
+        ttk.Label(self.words, textvariable=self.text, style="SidebarMuted.TLabel").pack(anchor="w")
+
+    def update_state(self, state: str, got: int = 0, total: int = 0, problem: str = ""):
+        self.state = state
+        if state == "running":
+            self.text.set(tr('{0} von {1}', size_text(got), size_text(total)) if total else size_text(got))
+        elif state == "done":
+            self.text.set(size_text(total or got))
+            for each in self.buttons:
+                each.pack(side=tk.RIGHT, before=self.words)
+        else:
+            self.text.set({"disk": tr('Nicht gespeichert: Im Ordner „Downloads“ ist kein Platz oder er ist gesperrt.'),
+                           "blocked": tr('Nicht gespeichert: Firefox hält die Datei für gefährlich.')}.get(
+                problem, tr('Nicht gespeichert: Die Verbindung brach ab.')))
+
+    def _try(self, action):
+        try:
+            action(str(self.path))
+        except (OSError, RuntimeError) as e:
+            dialogs.showerror(tr('Browser'), str(e))
+
+
 class BrowserPanel:
     def __init__(self, app, before, main_need=lambda: 0):
         """before: Hauptbereich (die Leiste liegt rechts daneben); main_need() → so breit muss er mindestens bleiben."""
@@ -180,7 +233,8 @@ class BrowserPanel:
         self.visible = False
         self.url_var = tk.StringVar()
         self._address = ""                            # steht so im Feld, bis der Nutzer dort etwas tippt
-        self._installing = False
+        self.window: int | None = None                # Fenster von Firefox mit allen Tabs (Windows)
+        self._waiting = None                          # wartet darauf, dass jemand Firefox installiert
         self._answer: threading.Event | None = None   # wartet das Modell gerade auf den Nutzer?
         self._result = ""
         self._before = before
@@ -201,9 +255,11 @@ class BrowserPanel:
         self.url_entry = ttk.Entry(head, textvariable=self.url_var)
         self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 0))
         self.url_entry.bind("<Return>", lambda e: self.navigate(self.url_var.get()))
-        for widget in (self.strip, self.url_entry):
+        for widget in (self.strip, self.url_entry):  # auf der Seite selbst nimmt sie der Browser
             widget.bind("<Control-t>", lambda e: self.new_tab() or "break")
             widget.bind("<Control-w>", lambda e: self.close_tab(self.shown) or "break")
+            widget.bind("<Control-f>", lambda e: self.host.tell("find", tab=self.shown) or "break")
+            widget.bind("<F5>", lambda e: self.host.tell("go", tab=self.shown, where="reload") or "break")
 
         # Hinweis, wenn das Modell auf den Nutzer wartet (Anmeldung, Captcha)
         self.banner = ttk.Frame(self.outer, style="Sidebar.TFrame", padding=(12, 4, 8, 8))
@@ -216,16 +272,22 @@ class BrowserPanel:
                    **icons.opts("check", "accent_fg")).pack(side=tk.LEFT)
         ttk.Button(bb, text=tr('Abbrechen'), command=lambda: self._finish(False)).pack(side=tk.LEFT, padx=(6, 0))
 
+        # Downloads des Nutzers, unten
+        self.files = ttk.Frame(self.outer, style="Sidebar.TFrame", padding=(12, 2, 8, 2))
+        self.rows: dict[tuple, FileRow] = {}  # (Host, Nummer)
+
         # Fläche für den Browser; solange er (noch) nicht da ist, ein Hinweis darin
         self.view = app.theme.register_frame(tk.Frame(self.outer, borderwidth=0, highlightthickness=0))
         self.view.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.view.bind("<Configure>", lambda e: self._fit())
+        self.stage = app.theme.register_frame(tk.Frame(self.view, borderwidth=0, highlightthickness=0))  # für Firefox
         self.note = ttk.Frame(self.view, padding=20)
         self.note_var = tk.StringVar()
         ttk.Label(self.note, textvariable=self.note_var, style="Muted.TLabel", wraplength=round(420 * s),
                   justify=tk.CENTER).pack()
-        self.install_btn = ttk.Button(self.note, text=tr('Browser einrichten'), style="Accent.TButton",
-                                      command=self.install, **icons.opts("download", "accent_fg"))
+        self.install_btn = ttk.Button(self.note, text=tr('Firefox herunterladen'), style="Accent.TButton",
+                                      command=lambda: webbrowser.open(browser.FIREFOX_PAGE),
+                                      **icons.opts("download", "accent_fg"))
         self._show_note()
 
     # ------------------------------------------------------------ Sichtbarkeit
@@ -240,6 +302,8 @@ class BrowserPanel:
             self.outer.configure(width=max(round(MIN_WIDTH * self.s), width))
             self.outer.pack(side=tk.RIGHT, fill=tk.Y, before=self._before)
             self.sep.pack(side=tk.RIGHT, fill=tk.Y, before=self._before)
+            if browser.EMBED and self.shown:
+                self.host.tell("show", tab=self.shown)
         self._start()
 
     def hide(self):
@@ -248,6 +312,8 @@ class BrowserPanel:
             self.visible = False
             self.outer.pack_forget()
             self.sep.pack_forget()
+            if browser.EMBED:
+                self.host.tell("hide")
         if self._answer is not None:
             self._finish(False)
 
@@ -293,23 +359,34 @@ class BrowserPanel:
                 self._start()
 
     def _show_note(self, closed: bool = False):
-        if not browser.available():
-            self.note_var.set(tr('Für den Browser braucht Monhip die Zusatzbibliothek pywebview (einmalig, etwa 20 MB).')
-                              if plattform.WINDOWS else
-                              tr('Für den Browser braucht Monhip pywebview: sudo apt install {0}', browser.LINUX_PACKAGES))
-            if plattform.WINDOWS:
-                self.install_btn.pack(pady=(12, 0))
-        elif closed:
-            self.note_var.set(tr('Der Browser lässt sich hier nicht über Tor leiten und bleibt deshalb zu.')
-                              if self.host.problem else
-                              tr('Der Browser ist zu. Gib oben eine Adresse ein, um ihn wieder zu öffnen.'))
-        elif not browser.EMBED:
-            self.note_var.set(tr('Der Browser öffnet sich unter Linux als eigenes Fenster.'))
+        available = browser.available()
+        if available or not plattform.WINDOWS:
             self.install_btn.pack_forget()
         else:
+            self.install_btn.pack(pady=(12, 0))
+        if not available:
+            self.note_var.set(tr('Für den Browser braucht Monhip Firefox von Mozilla, ab Version {0}. Ist er installiert, '
+                                 'geht es hier von selbst weiter.', browser.MIN_FIREFOX) if plattform.WINDOWS else
+                              tr('Für den Browser braucht Monhip pywebview: {0}', browser.WEBVIEW))
+            if self.visible and not self._waiting:
+                self._waiting = self.app.root.after(RECHECK, self._recheck)
+        elif closed:
+            self.note_var.set({
+                "direct": tr('Der Browser lässt sich hier nicht über Tor leiten und bleibt deshalb zu.'),
+                "failed": tr('Firefox startet nicht. Näheres steht im Fehlerprotokoll in den Einstellungen unter '
+                             '„Erweitert“.')}.get(self.host.problem)
+                or tr('Der Browser ist zu. Gib oben eine Adresse ein, um ihn wieder zu öffnen.'))
+        elif browser.EMBED:
             self.note_var.set(tr('Browser startet …'))
-            self.install_btn.pack_forget()
+        else:
+            self.note_var.set(tr('Der Browser öffnet sich unter Linux als eigenes Fenster.'))
         self.note.place(relx=0.5, rely=0.3, anchor="center")
+
+    def _recheck(self):
+        """Inzwischen installiert?"""
+        self._waiting = None
+        if self.visible and not self._closing:
+            self._start()
 
     def _start(self):
         if self.host.running() or not browser.available():
@@ -319,7 +396,7 @@ class BrowserPanel:
         size = (round(MAX_WIDTH * self.s * 0.8), root.winfo_height())
         pos = (root.winfo_rootx() + root.winfo_width(), root.winfo_rooty())  # Linux: rechts neben Monhip
         try:
-            self.host.start(self.app.theme.pal, size, pos, self.app.cfg["web_decline_cookies"])
+            self.host.start(self.app.theme.pal, size, pos, self.app.cfg["web_decline_cookies"], self.stage.winfo_id())
         except OSError as e:
             self.note_var.set(tr('Der Browser ließ sich nicht starten: {0}', e))
             return
@@ -330,8 +407,13 @@ class BrowserPanel:
         if self._closing:
             return
         event, tab = msg.get("event"), self.tab(msg.get("tab"))
-        if event == "tab":
+        if event == "window":
+            self.window = msg["hwnd"]
+            self._fit()
+        elif event == "tab":
             self._add_tab(msg)
+        elif event == "selected" and tab:
+            self._mark(tab.number)
         elif event in ("loaded", "title") and tab:
             tab.url, tab.title = msg.get("url") or "", msg.get("title") or ""
             if tab.number == self.shown:
@@ -339,11 +421,54 @@ class BrowserPanel:
             self.strip.update_tabs(self.tabs, self.shown)
         elif event == "closed" and tab:
             self._remove_tab(tab)
+        elif event == "file":
+            self._show_file(msg)
+        elif event == "address":  # Strg+L oder Strg+T auf der Seite
+            self.url_entry.focus_force()
+            self.url_entry.select_range(0, tk.END)
+        elif event == "failed":
+            protokoll.record(RuntimeError(f"Firefox startet nicht: {msg.get('text')}"))
         elif event == "exit":
-            self.tabs, self.shown = [], None
+            for row in self.rows.values():
+                if row.state == "running":
+                    row.update_state("failed")
+            self.tabs, self.shown, self.window = [], None, None
+            self.stage.place_forget()
             self.strip.pack_forget()
             self._set_address("")
             self._show_note(closed=True)
+
+    # ------------------------------------------------------------ Downloads
+
+    def _show_file(self, msg: dict):
+        key = self.host, msg["file"]
+        if msg["state"] == "canceled":
+            self._drop_file(key)
+            return
+        if key not in self.rows:
+            done = [key for key, row in self.rows.items() if row.state != "running"]
+            for old in done[:max(0, len(self.rows) + 1 - MAX_FILES)]:
+                self._drop_file(old)
+            self.rows[key] = FileRow(self.app, self.files, msg["path"], lambda: self._close_file(key))
+            self.rows[key].pack(side=tk.TOP, fill=tk.X, pady=2)
+            self.files.pack(side=tk.BOTTOM, fill=tk.X, before=self.view)
+        row = self.rows[key]
+        row.update_state(msg["state"], msg["got"], msg["total"], msg.get("problem", ""))
+        if msg["state"] == "done":
+            self.app.notify_done(tr('Heruntergeladen'), row.path.name, row.started)
+
+    def _close_file(self, key: tuple):
+        """✕: bricht einen laufenden Download ab, sonst verschwindet nur die Zeile."""
+        if self.rows[key].state == "running":
+            key[0].tell("cancel", file=key[1])
+        else:
+            self._drop_file(key)
+
+    def _drop_file(self, key: tuple):
+        if row := self.rows.pop(key, None):
+            row.destroy()
+        if not self.rows:
+            self.files.pack_forget()
 
     # ------------------------------------------------------------ Tabs
 
@@ -351,12 +476,11 @@ class BrowserPanel:
         return next((tab for tab in self.tabs if tab.number == number), None)
 
     def _add_tab(self, msg: dict):
-        tab = Tab(msg["tab"], msg.get("hwnd"), msg.get("opener"))
+        tab = Tab(msg["tab"], msg.get("opener"))
         at = next((i + 1 for i, other in enumerate(self.tabs) if other.number == tab.opener), len(self.tabs))
         while tab.opener and at < len(self.tabs) and self.tabs[at].opener == tab.opener:
             at += 1  # neben die Seite, die ihn geöffnet hat, hinter deren übrige
         self.tabs.insert(at, tab)
-        browser.embed(tab.hwnd, self.view.winfo_id())
         if not self.strip.winfo_manager():
             self.strip.pack(side=tk.TOP, fill=tk.X, before=self.head, padx=round(8 * self.s), pady=(round(6 * self.s), 0))
         if msg.get("front", True) or self.shown is None:
@@ -371,17 +495,17 @@ class BrowserPanel:
         self.strip.update_tabs(self.tabs, self.shown)
 
     def show_tab(self, number: int):
-        tab, before = self.tab(number), self.tab(self.shown)
-        if tab is None:
-            return
-        self.shown = number
-        if browser.EMBED:
+        if self.tab(number):
+            self._mark(number)
+            self.host.tell("show", tab=number)
+
+    def _mark(self, number: int):
+        """Dieser Tab ist jetzt zu sehen."""
+        if browser.EMBED and self.shown is None:  # der erste: Erst jetzt ist Firefox fertig, ohne seine Leisten
             self._fit()
-            browser.show(tab.hwnd)
-            if before and before is not tab:
-                browser.show(before.hwnd, False)
             self.note.place_forget()
-        self.host.tell("show", tab=number)
+            self.stage.place(relwidth=1, relheight=1)
+        self.shown = number
         self._show_address(switched=True)
         self.strip.update_tabs(self.tabs, number)
 
@@ -397,8 +521,7 @@ class BrowserPanel:
             self.host.tell("close", tab=number)
 
     def _fit(self):
-        if tab := self.tab(self.shown):
-            browser.fit(tab.hwnd, self.view.winfo_width(), self.view.winfo_height())
+        browser.fit(self.window, self.view.winfo_width(), self.view.winfo_height())
 
     def _show_address(self, switched: bool = False):
         """Adresse des sichtbaren Tabs – außer der Nutzer tippt dort gerade und ist noch im selben Tab."""
@@ -415,24 +538,6 @@ class BrowserPanel:
         self.strip.draw()
         self.host.write_start_page(self.app.theme.pal)
 
-    def install(self):
-        if self._installing:
-            return
-        self._installing = True
-        self.install_btn.state(["disabled"])
-        self.note_var.set(tr('Installiere pywebview … (das dauert etwa eine Minute)'))
-
-        def done(_result, error):
-            self._installing = False
-            self.install_btn.state(["!disabled"])
-            if error:
-                self.note_var.set(error)
-                return
-            self.install_btn.pack_forget()
-            self._start()
-
-        self.app.background(browser.install, done)
-
     # ------------------------------------------------------------ Bedienen (Nutzer)
 
     def navigate(self, url: str):
@@ -444,13 +549,33 @@ class BrowserPanel:
         self._set_address(url)
         self.show()
         self.app.root.focus_set()
+        self.host.allow(url)
         self.host.tell("go", tab=self.shown, where=url)
+        self.host.tell("focus", tab=self.shown)
+
+    def open_link(self, url: str):
+        """Link aus einer Antwort oder den Quellen: im eigenen Browser, damit er denselben Weg nimmt wie die Suche. Im
+        Standardbrowser nur, wenn es hier nicht geht."""
+        local = web.is_local(urlsplit(url).hostname or "") and not browser.own_site(url)
+        if (not re.match(r"(?i)https?://", url) or not browser.available()
+                or web.tor_enabled() and (local or not browser.over_tor())):
+            self._outside(url)
+        elif (tab := self.tab(self.shown)) and tab.url not in ("", "about:blank") and len(self.tabs) < browser.MAX_TABS:
+            self.show()
+            self.host.allow(url)
+            self.host.tell("new", url=url)
+        else:
+            self.navigate(url)
 
     def _external(self):
         url = self.url_var.get().strip()
-        if not url.startswith(("http://", "https://")):
-            return
-        if not browser.over_tor() or dialogs.askyesno(tr('Browser'), tr(
+        if url.startswith(("http://", "https://")):
+            self._outside(url)
+
+    @staticmethod
+    def _outside(url: str):
+        host = urlsplit(url).hostname  # fehlt bei mailto:
+        if not web.tor_enabled() or not host or web.is_local(host) or dialogs.askyesno(tr('Browser'), tr(
                 'Dein Standardbrowser geht nicht über Tor: Die Website sieht dort deine IP-Adresse. Trotzdem '
                 'öffnen?')):
             webbrowser.open(url)
@@ -474,8 +599,9 @@ class BrowserPanel:
 
 
 class BrowserTools:
-    """Der Browser für das Modell (Hintergrund-Thread): öffnen, lesen, klicken, eingeben, den Nutzer etwas erledigen
-    lassen."""
+    """Der Browser für das Modell (Hintergrund-Thread): öffnen, lesen, klicken, eingeben, Bilder der Seite, Maus und
+    Tastatur, den Nutzer etwas erledigen lassen."""
+    can_see = browser.CAN_SEE
 
     def __init__(self, panel: BrowserPanel):
         self.panel = panel
@@ -484,6 +610,8 @@ class BrowserTools:
         self.tab: int | None = None        # Tab, den das Modell zuletzt gelesen hat
         self.working = False               # hat es in dieser Antwort schon einen Tab benutzt?
         self.stop: threading.Event | None = None
+        self.news: dict[str, list[str]] = {"messages": [], "errors": [], "files": []}  # fürs Modell noch neu
+        self.servers: dict[Path, webansicht.Files] = {}  # für HTML-Dateien, je freigegebenem Ordner
 
     def begin(self, stop: threading.Event | None):
         """Neue Antwort: Das Modell beginnt in dem Tab, den der Nutzer gerade sieht. stop bricht das Warten ab."""
@@ -493,13 +621,14 @@ class BrowserTools:
         """Ist die Seitenleiste gerade offen? Dann soll das Modell den Browser auch für Suchen nehmen."""
         return self.panel.visible
 
-    def _ensure(self):
+    def _ensure(self, url: str | None = None):
+        """url: gleich geöffnete Seite, sonst gilt die des Modells."""
         if not browser.available():
             self.app.ui(self.panel.show)
-            raise ToolError(
-                "Der Browser ist noch nicht eingerichtet. Bitte den Nutzer, ihn in der Seitenleiste „Browser“ "
-                "einzurichten (Knopf „Browser einrichten“), oder lies die Seite mit fetch_url.")
-        if browser.over_tor():
+            raise ToolError("Der Browser ist noch nicht eingerichtet. Bitte den Nutzer darum – in der Seitenleiste „Browser“ "
+                            "steht, was fehlt –, oder lies die Seite mit fetch_url.")
+        tab = self.panel.tab(self.tab) or self.panel.tab(self.panel.shown)
+        if browser.over_tor() and not browser.own_site(url or tab and tab.url):
             try:
                 web.tor_port()
             except web.TorError as e:  # sonst zeigte der Browser nur, dass die Seite nicht erreichbar ist
@@ -510,7 +639,22 @@ class BrowserTools:
             started.wait(10)
 
     def _request(self, op: str, **args) -> dict:
-        return self.panel.host.request(op, stop=self.stop, **args) or {}
+        out = self.panel.host.request(op, stop=self.stop, **args) or {}
+        for kind, known in self.news.items():
+            known += [line for line in out.pop(kind, []) if line not in known]
+        return out
+
+    def _news(self) -> str:
+        """Meldungsfenster, Fehler und über Tor gesperrte Ports eigener Seiten seit dem letzten Werkzeug."""
+        text, self.news = browser.news_text(**self.news), {kind: [] for kind in self.news}
+        tab, proxy = self.panel.tab(self.tab), self.panel.host.proxy
+        if proxy and proxy.missed:
+            ports = sorted(proxy.missed)
+            proxy.missed.clear()
+            if tab and browser.own_site(tab.url):
+                text += (f"\n\nHinweis: Die Seite wollte auch Port {', '.join(map(str, ports))} auf diesem PC erreichen. Über "
+                         f"Tor geht das erst, wenn du http://localhost:{ports[0]} einmal mit browser_oeffnen geöffnet hast.")
+        return text
 
     def _number(self, tab) -> int | None:
         """Nummer eines offenen Tabs; ohne Angabe der, in dem das Modell gerade arbeitet, sonst der sichtbare (None)."""
@@ -531,17 +675,34 @@ class BrowserTools:
     def _front(self, tab: int | None):
         """Der Nutzer sieht den Tab, in dem das Modell arbeitet."""
         if tab and tab != self.panel.shown:
-            self.app.ui(self.panel.show_tab, tab)
+            shown = threading.Event()
+            self.app.ui(lambda: (self.panel.show_tab(tab), shown.set()))
+            shown.wait(5)
+            time.sleep(REDRAW)
+
+    def page(self, tab=None) -> dict:
+        """Titel und Adresse der Seite, an der das Modell gerade arbeitet."""
+        number = self._number(tab) or (self.tab if self.panel.tab(self.tab) else self.panel.shown)
+        return next((t for t in self._request("tabs").get("tabs") or [] if t["tab"] == number), {})
+
+    def serve(self, file: Path, root: Path) -> str:
+        """Adresse für eine HTML-Datei: Ein kleiner Server liefert sie und was in root liegt aus, bis Monhip endet."""
+        if root not in self.servers:
+            self.servers[root] = webansicht.Files(root)
+        return self.servers[root].url(file)
 
     def open(self, url: str, new_tab: bool = False) -> str:
         url = browser.normalize_url(url)
-        self._ensure()
+        if browser.own_site(url):
+            lokalweb.check_url(url)  # nicht die Ports von Monhip selbst
+        self._ensure(url)
         tab = self._number(None)
         if new_tab:
             tabs = self._request("tabs").get("tabs") or []
             if len(tabs) > 1 or tabs and tabs[0].get("url") not in ("", "about:blank"):  # sonst ist noch einer frei
                 tab = self._request("new").get("tab")
         self._front(tab)
+        self.panel.host.allow(url)
         result = self._request("open", tab=tab, url=url, timeout=60)
         text = self.read(tab=result.get("tab"))
         return text if result.get("loaded") else "Hinweis: Die Seite lädt noch.\n\n" + text
@@ -556,7 +717,7 @@ class BrowserTools:
             page = self._request("read", tab=number)
         self.tab, self.working = page.get("tab"), True
         self.pages[self.tab] = page
-        return browser.page_text(page, start)
+        return browser.page_text(page, start) + self._news()
 
     def tabs(self, action: str, tab=None) -> str:
         """Offene Tabs zeigen, zu einem wechseln oder einen schließen."""
@@ -588,27 +749,108 @@ class BrowserTools:
         out = self._request(op, tab=number, **args)
         if out.get("result") == "password":
             raise ToolError("Passwörter gibt der Nutzer selbst ein – bitte ihn mit browser_nutzer_fragen.")
+        if out.get("result") == "captcha":
+            raise ToolError("Captchas löst der Nutzer selbst – bitte ihn mit browser_nutzer_fragen.")
         if out.get("result") == "missing":
             raise ToolError(f"Element [{args['nr']}] gibt es nicht (mehr) – erst browser_lesen.")
-        opened = (out.get("opened") or [None])[-1]
-        if opened:
-            self._request("settle", tab=opened)
-        return out, opened or number
+        out["opened"] = self._opened(out)
+        return out, out["opened"] or number
+
+    def _opened(self, out: dict) -> int | None:
+        """Der Tab, der dabei aufging, fertig geladen – keiner, wenn er nur eine Datei brachte und schon wieder zu ist."""
+        number = (out.get("opened") or [None])[-1]
+        try:
+            return self._request("settle", tab=number) and number if number else None
+        except ToolError:
+            if self.stop is not None and self.stop.is_set():
+                raise
+            return None
 
     def click(self, nr, tab=None) -> str:
         out, number = self._act("click", tab, nr=int(nr))
-        done = (f"Geklickt, neuer Tab {number} geöffnet." if out.get("opened") else
+        done = (f"Geklickt, neuer Tab {number} geöffnet." if out["opened"] else
                 "Geklickt, neue Seite geladen." if out.get("navigated") else "Geklickt.")
         return f"{done}\n\n{self.read(tab=number)}"
 
     def type(self, nr, text: str, enter: bool = False, tab=None) -> str:
         _out, number = self._act("type", tab, nr=int(nr), text=str(text), enter=bool(enter))
-        return "Eingegeben." + (f"\n\n{self.read(tab=number)}" if enter else "")
+        return "Eingegeben." + (f"\n\n{self.read(tab=number)}" if enter else self._news())
 
     def back(self, tab=None) -> str:
         """Eine Seite zurück, wie der Knopf in der Leiste."""
         out, number = self._act("back", tab)
         return ("Davor war hier keine andere Seite.\n\n" if out.get("result") == "none" else "") + self.read(tab=number)
+
+    # ------------------------------------------------------------ Bild, Maus und Tastatur
+
+    def picture(self, full: bool = False, tab=None) -> tuple[Path, str]:
+        """→ (PNG, was darauf zu sehen ist)"""
+        self._ensure()
+        number = self._number(tab)
+        self._front(number)
+        path = images.stamped("Browser %f")
+        page = self._request("picture", tab=number, path=str(path), full=full, pixels=images.MODEL_PIXELS)
+        if page.get("url") in (None, "", "about:blank"):
+            raise ToolError("Im Browser ist noch keine Seite offen – erst browser_oeffnen.")
+        self.tab, self.working = page.get("tab"), True
+        return path, browser.picture_text(page, full) + self._news()
+
+    def plan(self, steps: list[tuple], tab=None) -> str:
+        """Die Aktionen für die Rückfrage, bei Klicks mit dem, was gerade an der Stelle liegt."""
+        page = self.page(tab)
+        labels = {i: self._request("point", tab=page.get("tab"), x=step[1][0], y=step[1][1]).get("label")
+                  for i, step in enumerate(steps) if step[0] == "klick"}
+        return "\n".join([page.get("title") or "", page.get("url") or "", "", steuerung.summary(steps, labels)]).strip()
+
+    def operate(self, steps: list[tuple], tab=None) -> str:
+        """Schritte aus steuerung.parse, einer nach dem anderen: So wirkt „Stopp“ sofort, und keine Taste bleibt unten."""
+        for step in steps:
+            point = step[1] if step[0] == "klick" else step[2] if step[0] == "scrollen" else None
+            if point and not all(0 <= v <= steuerung.SCALE for v in point):
+                raise ToolError(f"Punkt {point[0]:.0f}, {point[1]:.0f} liegt außerhalb des Bildes (x und y von 0 bis "
+                                f"{steuerung.SCALE}).")
+        self._ensure()
+        number = self._number(tab) or (self.tab if self.panel.tab(self.tab) else None)
+        self._front(number)
+        site, done, problem = None, 0, ""
+
+        def do(kind: str, **args):
+            nonlocal site
+            site = self._request("input", tab=number, kind=kind, site=site, **args).get("site")
+
+        try:
+            for step in steps:
+                if step[0] == "klick":
+                    do("click", x=step[1][0], y=step[1][1], button=step[2], count=2 if step[3] else 1)
+                elif step[0] == "scrollen":
+                    x, y = step[2] or (steuerung.SCALE / 2, steuerung.SCALE / 2)
+                    do("scroll", x=x, y=y, notches=step[1])
+                elif step[0] == "text":
+                    do("text", text=step[1])
+                elif step[0] == "warten":
+                    self._pause(step[1] / 1000)
+                else:
+                    try:
+                        do("keys", keys=step[1], down=True)
+                        self._pause(step[2] / 1000 if step[0] == "halten" else PRESS)
+                    finally:
+                        self.panel.host.tell("input", tab=number, kind="keys", keys=step[1], down=False)
+                done += 1
+        except ToolError as e:
+            if not done or self.stop is not None and self.stop.is_set():
+                raise
+            problem = f" Dann abgebrochen: {e}"
+        opened = self._opened(self._request("rest", tab=number)) if site else None  # sonst nur gewartet
+        if opened or number:
+            self.tab, self.working = opened or number, True
+        return (f"{done} von {len(steps)} Aktionen ausgeführt.{problem}" if problem else f"{done} Aktionen ausgeführt.") + (
+            f" Dabei ging Tab {opened} auf." if opened else "") + self._news()
+
+    def _pause(self, seconds: float):
+        if self.stop is None:
+            time.sleep(seconds)
+        elif self.stop.wait(seconds):
+            raise ToolError("Vom Nutzer gestoppt.")
 
     def ask_user(self, message: str, stop: threading.Event | None = None) -> str:
         """Hinweis zeigen und warten, bis der Nutzer „Fertig – weiter“ oder „Abbrechen“ drückt (oder gestoppt wird)."""

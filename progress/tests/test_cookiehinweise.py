@@ -1,5 +1,6 @@
-"""app/cookiehinweise.py: Was klickt das Skript auf nachgestellten Seiten, was lässt es in Ruhe? In einem Browser ohne
-Fenster (Chrome, Edge oder Chromium), ohne Netz: python -m unittest discover -s progress/tests -p test_cookiehinweise.py"""
+"""app/cookiehinweise.py: Was klickt das Skript auf nachgestellten Seiten, was lässt es in Ruhe? In Firefox und in einem
+Chromium-Browser ohne Fenster, soweit installiert, ohne Netz:
+python -m unittest discover -s progress/tests -p test_cookiehinweise.py"""
 
 import http.server
 import json
@@ -16,7 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 import webansicht
 from cookiehinweise import SCRIPT
 
-BROWSERS = [exe for kind, exe in webansicht.find_browsers() if kind == "chromium"]
+ELSEWHERE = SCRIPT.replace("test(location.hostname)", "test('')")  # sonst hielte es sich auf diesem PC heraus
+
+BROWSERS = dict(reversed(webansicht.find_browsers()))  # Art → Programm
 ROOT_USER = hasattr(os, "geteuid") and os.geteuid() == 0  # Chromium läuft als root nur ohne Schutz
 
 HEAD = """<!doctype html><meta charset=utf-8><script>log = []; klick = (el, zu = true) => {
@@ -116,25 +119,22 @@ class Pages(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@unittest.skipIf(not BROWSERS or ROOT_USER, "kein Chromium-Browser installiert")
-class Notices(unittest.TestCase):
+class Notices:
+    """Für jede Art von Browser eine Klasse"""
+    KIND = ""
+
     @classmethod
     def setUpClass(cls):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
         cls.addClassCleanup(server.server_close)
         cls.addClassCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        cls.browser = webansicht.Chromium(BROWSERS[0], "off", None)
+        cls.browser = (webansicht.Firefox if cls.KIND == "firefox" else webansicht.Chromium)(BROWSERS[cls.KIND], "off", None)
         cls.addClassCleanup(cls.browser.close)
-        cls.sessions = {}
-        for name in PAGES:  # alle gleichzeitig, jede in einem eigenen Fenster (dort laufen die Zeitgeber normal)
-            target = cls.browser.call("Target.createTarget", {"url": "about:blank", "newWindow": True})["targetId"]
-            cls.sessions[name] = cls.browser.session = cls.browser.call(
-                "Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-            cls.browser.size(1100, 800, 1, False)
-            cls.browser.page("Page.enable")
-            cls.browser.page("Page.addScriptToEvaluateOnNewDocument", {"source": SCRIPT})
-            cls.browser.page("Page.navigate", {"url": f"http://127.0.0.1:{server.server_port}/{name}"})
+        if cls.KIND == "firefox":
+            cls.browser.call("script.addPreloadScript", {"functionDeclaration": f"() => {{ {ELSEWHERE} }}"})
+        # alle gleichzeitig, jede in einem eigenen Fenster (dort laufen die Zeitgeber normal)
+        cls.sessions = {name: cls.window(f"http://127.0.0.1:{server.server_port}/{name}") for name in PAGES}
         cls.browser.listen(6)
         end = time.monotonic() + 20  # so lange höchstens auf langsamen Rechnern
         while time.monotonic() < end and not (all(cls.state(name)["log"] == DECLINED[name][1] for name in DECLINED) and
@@ -143,8 +143,24 @@ class Notices(unittest.TestCase):
             cls.browser.listen(.5)
 
     @classmethod
+    def window(cls, url: str) -> str:
+        browser = cls.browser
+        if cls.KIND == "firefox":
+            browser.context = browser.call("browsingContext.create", {"type": "window"})["context"]
+            browser.size(1100, 800, 1, False)
+            browser.navigate(url)
+            return browser.context
+        target = browser.call("Target.createTarget", {"url": "about:blank", "newWindow": True})["targetId"]
+        browser.session = browser.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+        browser.size(1100, 800, 1, False)
+        browser.page("Page.enable")
+        browser.page("Page.addScriptToEvaluateOnNewDocument", {"source": ELSEWHERE})
+        browser.page("Page.navigate", {"url": url})
+        return browser.session
+
+    @classmethod
     def state(cls, name: str) -> dict:
-        cls.browser.session = cls.sessions[name]
+        cls.browser.session = cls.browser.context = cls.sessions[name]
         return json.loads(cls.browser.run("""JSON.stringify({...__cookieNotice.state(), log, did: __cookieNotice.clicks,
             error: __cookieNotice.error || '', path: location.pathname + location.search, again: +sessionStorage.mal || 0,
             scrolls: getComputedStyle(document.body).overflowY, dark: !!document.querySelector('#dunkel') &&
@@ -186,6 +202,16 @@ class Notices(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(self.look("schleife")["again"], first)
         self.assertLess(first, 10)
+
+
+@unittest.skipIf("chromium" not in BROWSERS or ROOT_USER, "kein Chromium-Browser installiert")
+class InChromium(Notices, unittest.TestCase):
+    KIND = "chromium"
+
+
+@unittest.skipIf("firefox" not in BROWSERS or ROOT_USER, "Firefox ist nicht installiert")
+class InFirefox(Notices, unittest.TestCase):
+    KIND = "firefox"
 
 
 if __name__ == "__main__":

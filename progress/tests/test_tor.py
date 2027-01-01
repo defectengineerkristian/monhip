@@ -26,6 +26,7 @@ DDG = (b'<html><body><a class="result__a" href="https://example.org/eins">Erster
 
 class FakeWeb(http.server.BaseHTTPRequestHandler):
     ddg = DDG  # Antwort auf die Suche (POST)
+    seen: list[tuple[str, str]] = []  # (Rechner, Pfad) der abgerufenen Seiten
 
     def log_message(self, *args):
         pass
@@ -38,6 +39,7 @@ class FakeWeb(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        self.seen.append((self.headers["Host"], self.path))
         self._send(b"datei-inhalt", "application/octet-stream") if self.path.endswith(".bin") else self._send(PAGE)
 
     def do_HEAD(self):
@@ -168,6 +170,21 @@ class Tor(unittest.TestCase):
         self.assertIn("Hallo aus dem Tor-Test.", text)
         self.assertIn("Titel: Testseite", text)
         self.assertEqual(self.tor.seen, [(3, "beispiel.test", 80)])  # Adressart 3 = Name, aufgelöst erst von Tor
+
+    def test_umlauts_and_spaces(self):
+        """…/wiki/Köln führte zu einem Fehler, bevor die Anfrage überhaupt hinausging."""
+        for given, sent in (("https://de.wikipedia.org/wiki/Köln", "https://de.wikipedia.org/wiki/K%C3%B6ln"),
+                            ("https://a.de/wiki/K%C3%B6ln?q=[1]|2", "https://a.de/wiki/K%C3%B6ln?q=[1]|2"),
+                            (" http://münchen.de:80/a b?q=ä 100%\n", "http://xn--mnchen-3ya.de:80/a%20b?q=%C3%A4%20100%25"),
+                            ("https://fußball.de/#Über uns", "https://xn--fuball-cta.de/#%C3%9Cber%20uns"),
+                            ("http://[::1]:80/ä", "http://[::1]:80/%C3%A4")):
+            with self.subTest(given=given):
+                self.assertEqual(web.ascii_url(given), sent)
+                self.assertEqual(web.ascii_url(sent), sent)
+        FakeWeb.seen.clear()
+        self.assertIn("Hallo", web.fetch("http://münchen.test/wiki/Bad Tölz?q=ä"))
+        self.assertEqual(FakeWeb.seen, [("xn--mnchen-3ya.test", "/wiki/Bad%20T%C3%B6lz?q=%C3%A4")])
+        self.assertEqual(web.download_info("http://dateien.test/Übersicht 1.bin")["name"], "Übersicht 1.bin")
 
     def test_search_goes_through_tor(self):
         real_get = web._get
@@ -303,6 +320,23 @@ class Proxy(unittest.TestCase):
             with self.subTest(url=url), self.assertRaisesRegex(ConnectionError, "2"):
                 self.get(url)
         self.assertEqual(self.tor.seen, [])
+        self.assertEqual(self.proxy.missed, {80, self.httpd.server_address[1]})  # davon erfährt das Modell
+
+    def test_only_opened_ports_of_this_computer(self):
+        port = self.httpd.server_address[1]
+        self.proxy.own.add(port)
+        for host in ("127.0.0.1", "localhost", "app.localhost"):
+            self.assertIn(b"Hallo aus dem Tor-Test.", self.get(f"http://{host}:{port}/seite"))
+        with self.assertRaisesRegex(ConnectionError, "2"):
+            self.get(f"http://192.168.178.1:{port}/")  # derselbe Port auf einem anderen Gerät
+        with self.assertRaisesRegex(ConnectionError, "2"):
+            self.get(f"http://localhost:{port + 1}/")
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            closed = free.getsockname()[1]
+        self.proxy.own.add(closed)
+        with self.assertRaisesRegex(ConnectionError, "4"):
+            self.get(f"http://localhost:{closed}/")
+        self.assertEqual(self.tor.seen, [])  # nichts davon geht an Tor
 
     def test_follows_tor_to_another_port(self):
         self.get("http://eins.test/")

@@ -20,6 +20,8 @@ __pycache__/
 /werkzeuge/
 /gedaechtnis.json
 /erinnerungen.json
+/fehler.log
+/absturz.tmp
 
 # Bilder (Bereich „Bilder“, erzeugte Bilder und Galerie)
 /bilder/

@@ -11,7 +11,6 @@ import threading
 import time
 import tkinter as tk
 import unicodedata
-import webbrowser
 from pathlib import Path
 from tkinter import ttk
 
@@ -526,7 +525,7 @@ class SourcePanel:
             self._add(a.get("query", "") + "\n", "h")
             for i, r in enumerate(e.get("results") or [], 1):
                 self._add(f"\n{i}. ")
-                self._add_link(r["title"] or r["url"], lambda u=r["url"]: webbrowser.open(u))
+                self._add_link(r["title"] or r["url"], lambda u=r["url"]: self.app.browser.open_link(u))
                 if r["url"] in self.read_urls:
                     self._add("  " + tr('✓ gelesen'), "read")
                 self._add("\n" + re.sub(r"^https?://(www\.)?", "", r["url"]).split("/")[0] + "\n", "muted")
@@ -536,7 +535,7 @@ class SourcePanel:
             url = e.get("url") or a.get("url", "")
             self._add(tr('Seite, die die KI liest') + "\n", "sub")
             self._add((e.get("title") or url) + "\n", "h")
-            self._add_link(url, lambda u=url: webbrowser.open(u), "muted")
+            self._add_link(url, lambda u=url: self.app.browser.open_link(u), "muted")
             self._add("\n")
             for chunk in e["chunks"]:
                 if chunk["total"]:
@@ -545,7 +544,7 @@ class SourcePanel:
                               "sub")
                 self._add(chunk["text"].strip() + "\n", "body")
             if url:
-                self._button(tr('Im Browser öffnen'), lambda u=url: webbrowser.open(u), "globe")
+                self._button(tr('Im Browser öffnen'), lambda u=url: self.app.browser.open_link(u), "globe")
         elif e["kind"] == "docs":
             self._add(tr('Suche in den Dokumenten') + "\n", "sub")
             self._add(a.get("suchbegriffe", "") + ("  ·  " + str(a["datei"]) if a.get("datei") else "") + "\n", "h")

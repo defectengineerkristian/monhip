@@ -3,6 +3,7 @@ Konsolen, Explorer, Einstellungen, Task-Manager, Registry, Anmeldefenster, Windo
 muss das Programm vorn sein."""
 
 import ctypes
+import json
 import os
 import time
 from ctypes import wintypes as wt
@@ -41,7 +42,8 @@ VK = {"enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "
 NAMES = {"strg": "ctrl", "control": "ctrl", "umschalt": "shift", "windows": "win", "escape": "esc", "return": "enter",
          "leertaste": "space", "rücktaste": "backspace", "entf": "delete", "del": "delete", "einfg": "insert",
          "pos1": "home", "ende": "end", "bildauf": "pageup", "bildab": "pagedown", "oben": "up", "hoch": "up",
-         "unten": "down", "runter": "down", "links": "left", "rechts": "right", "plus": "+", "minus": "-"}
+         "unten": "down", "runter": "down", "links": "left", "rechts": "right", "plus": "+", "minus": "-",
+         "arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right", "spacebar": "space"}
 EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B}  # Pfeile, Pos1/Ende, Bild, Einfg/Entf
 
 user32 = ctypes.WinDLL("user32", use_last_error=True) if os.name == "nt" else None
@@ -177,8 +179,10 @@ def check_allowed(win: dict):
 # ---------------------------------------------------------------- Aktionen prüfen
 
 def _combo(spec) -> list[str]:
+    if spec == " ":  # so heißt die Leertaste in JavaScript
+        return ["space"]
     keys = [NAMES.get(k, k) for k in (p.strip().lower() for p in str(spec).replace(" ", "").split("+")) if k]
-    if str(spec).strip().endswith("++"):  # „ctrl++“ = Strg und Plus
+    if str(spec).strip() == "+" or str(spec).strip().endswith("++"):  # „ctrl++“ = Strg und Plus
         keys.append("+")
     if not keys:
         raise ToolError("Leere Taste.")
@@ -203,6 +207,11 @@ def _point(v) -> tuple[float, float]:
 
 def parse(actions) -> list[tuple]:
     """Aktionen des Modells prüfen → [(art, …)]; Fehler, bevor irgendetwas passiert."""
+    if isinstance(actions, str) and actions.strip():  # manche Modelle schicken die Liste als Text
+        try:
+            actions = json.loads(actions)
+        except ValueError:
+            pass
     if actions in (None, ""):
         return []
     if not isinstance(actions, list):
@@ -245,26 +254,25 @@ def parse(actions) -> list[tuple]:
     return out
 
 
-def summary(steps: list[tuple], limit: int = 12) -> str:
+def summary(steps: list[tuple], labels: dict[int, str] | None = None) -> str:
+    """Für die Rückfrage, ungekürzt: eine Zeile je Schritt. labels: was bei Schritt i an der Stelle liegt."""
     lines = []
-    for s in steps[:limit]:
+    for i, s in enumerate(steps):
         kind = s[0]
         if kind == "text":
-            t = s[1] if len(s[1]) <= 80 else s[1][:79] + "…"
-            lines.append(f"Text: {t!r}")
+            lines.append(f"Text: {s[1]!r}")
         elif kind == "taste":
             lines.append("Taste: " + "+".join(s[1]))
         elif kind == "halten":
             lines.append(f"Halten: {'+'.join(s[1])} ({s[2]} ms)")
         elif kind == "klick":
             what = {"left": "Klick", "right": "Rechtsklick", "middle": "Mittelklick"}[s[2]]
-            lines.append(f"{'Doppel' + what.lower() if s[3] else what} bei {s[1][0]:.0f}, {s[1][1]:.0f}")
+            lines.append(f"{'Doppel' + what.lower() if s[3] else what} bei {s[1][0]:.0f}, {s[1][1]:.0f}"
+                         + (f" – „{labels[i]}“" if labels and labels.get(i) else ""))
         elif kind == "scrollen":
             lines.append(f"Scrollen {s[1]:+d}")
         else:
             lines.append(f"Warten {s[1]} ms")
-    if len(steps) > limit:
-        lines.append(f"… und {len(steps) - limit} weitere")
     return "\n".join(lines)
 
 

@@ -47,5 +47,5 @@ Install these packages first:
 sudo apt install python3 python3-tk python3-pil xdg-utils pciutils libvulkan1 mesa-vulkan-drivers \
     poppler-utils libnotify-bin xclip wl-clipboard tkdnd pipewire-bin alsa-utils python3-venv
 # macOS (optional: videos, audiobooks, speech recognition, scanned PDFs)
-brew install ffmpeg whisper-cpp poppler
+brew install ffmpeg poppler
 ```

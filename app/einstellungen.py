@@ -27,6 +27,7 @@ import web
 from i18n import LANGUAGES as UI_LANGUAGES, tr, tr_in
 from konfig import same_path
 from modelle import custom_server_label
+from speicher import size_text
 from themes import FAMILY, label_to_key, THEMES
 from eigenwerkzeuge_fenster import OwnToolsWindow
 from werkzeugtexte import TOOL_GROUPS
@@ -328,10 +329,8 @@ class EinstellungenMixin:
         self._fill_memory()
 
     def _speech_tab(self, t: ttk.Frame):
-        """Spracherkennung (whisper.cpp), Sprachausgabe (Piper) und Hörbuch (Qwen3-TTS über audio.cpp)."""
+        """Spracherkennung (Cohere Transcribe), Sprachausgabe (Piper) und Hörbuch (Qwen3-TTS über audio.cpp)."""
         wrap = round(600 * self.ui_scale)
-        self.speech_model_var = tk.StringVar(value=speech.MODELS.get(self.cfg["speech_model"],
-                                                                     speech.MODELS[speech.DEFAULT_MODEL]))
         self.speech_lang_var = tk.StringVar(value=next((k for k, v in speech.LANGUAGES.items()
                                                         if v == self.cfg["speech_language"]), tr("Deutsch")))
         ttk.Label(t, text=tr('Spracherkennung'),
@@ -342,12 +341,15 @@ class EinstellungenMixin:
         self.speech_status = tk.StringVar(value=speech.describe())
         ttk.Label(t, textvariable=self.speech_status, style="Muted.TLabel", wraplength=wrap).grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(2, 12))
-        for r, (label, var, values) in enumerate(((tr('Modell'), self.speech_model_var, list(speech.MODELS.values())),
-                                                  (tr('Gesprochene Sprache'), self.speech_lang_var, list(speech.LANGUAGES))), 4):
-            ttk.Label(t, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=3)
-            combo = ttk.Combobox(t, textvariable=var, values=values, state="readonly", width=48)
-            combo.grid(row=r, column=1, sticky="w", pady=3)
-            self.theme.register_combo(combo)
+        ttk.Label(t, text=tr('Gesprochene Sprache')).grid(row=4, column=0, sticky="w", padx=(0, 12), pady=3)
+        combo = ttk.Combobox(t, textvariable=self.speech_lang_var, values=list(speech.LANGUAGES), state="readonly",
+                             width=48)
+        combo.grid(row=4, column=1, sticky="w", pady=3)
+        self.theme.register_combo(combo)
+        if size := speech.old_size():
+            self.whisper_btn = ttk.Button(t, text=tr('Alte Whisper-Dateien löschen ({0})', size_text(size)),
+                                          command=self.remove_whisper)
+            self.whisper_btn.grid(row=5, column=0, columnspan=2, sticky="w", pady=(9, 0))
         ttk.Separator(t).grid(row=6, column=0, columnspan=2, sticky="ew", pady=14)
         ttk.Label(t, text=tr('Sprachausgabe'), style="Title.TLabel").grid(
             row=7, column=0, columnspan=2, sticky="w", pady=(0, 12))
@@ -789,8 +791,7 @@ class EinstellungenMixin:
             "reminders_enabled": self.reminder_var.get(),
             "screenshots_enabled": self.screen_var.get(),
             "control_enabled": self.control_var.get(),
-            "speech_model": self._speech_settings()[0],
-            "speech_language": self._speech_settings()[1],
+            "speech_language": self._speech_language(),
             "tts_voice": self._tts_voice(),
             "tts_speed": self._tts_speed_key(),
             "tts_auto": self.tts_auto_var.get(),

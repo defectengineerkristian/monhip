@@ -2,12 +2,14 @@
 
 import threading
 import time
+import tkinter as tk
 from pathlib import Path
 
 import dialogs
 import downloads
 import hoerbuch
 import hoerbuchtext
+import llamacpp
 import pdftext
 import pdfwerk
 import plattform
@@ -21,12 +23,11 @@ from i18n import tr
 
 class SpracheMixin:
 
-    # ---------------------------------------------------------------- Spracherkennung (whisper.cpp)
+    # ---------------------------------------------------------------- Spracherkennung
 
-    def _speech_settings(self) -> tuple[str, str]:
-        """(Modell-Dateiname, Sprachkürzel) – nur im Tk-Thread lesen."""
-        model = next((k for k, v in speech.MODELS.items() if v == self.speech_model_var.get()), speech.DEFAULT_MODEL)
-        return model, speech.LANGUAGES.get(self.speech_lang_var.get(), "de")
+    def _speech_language(self) -> str:
+        """Kürzel der gesprochenen Sprache – nur im Tk-Thread lesen."""
+        return speech.LANGUAGES.get(self.speech_lang_var.get(), "de")
 
     def toggle_dictation(self):
         """Mikrofon: Aufnahme starten bzw. beim zweiten Klick abschreiben und ins Eingabefeld setzen; beendet laufendes
@@ -34,7 +35,6 @@ class SpracheMixin:
         if self._transcribing:
             return
         self.speaker.stop()  # nicht die eigene Stimme aufnehmen
-        model, language = self._speech_settings()
         if self.recorder.active:
             try:
                 path = self.recorder.stop()
@@ -42,27 +42,27 @@ class SpracheMixin:
                 self.show_mic()
                 dialogs.showerror(tr('Spracherkennung'), tr('Die Aufnahme konnte nicht gespeichert werden: {0}', e))
                 return
-            self._transcribing = True
+            self._transcribing, language = True, self._speech_language()
             self.show_mic()
 
             def work():
                 try:
-                    return speech.transcribe(path, model, language)
+                    return speech.transcribe(path, language)
                 finally:
                     path.unlink(missing_ok=True)
 
-            def slow():  # neue Grafikkarten bereiten die CUDA-Programme beim ersten Mal erst auf
+            def slow():  # lange Aufnahme
                 if self._transcribing:
-                    self._flash_status(tr('Schreibe die Aufnahme ab … (beim ersten Mal bis zu einer Minute)'), 60000)
+                    self._flash_status(tr('Schreibe die Aufnahme ab …'), 60000)
 
             self.root.after(6000, slow)
             self.background(work, self._dictated)
             return
-        if not speech.ready(model):
-            if dialogs.askyesno(tr(
-                'Spracherkennung'), tr(
-                'Zum Diktieren wird die Spracherkennung (whisper.cpp und ein Whisper-Modell) gebraucht. Sie läuft '
-                'komplett auf deinem PC.\n\nJetzt herunterladen (einmalig, je nach Grafikkarte etwa 0,5–1,5 GB)?')):
+        if not speech.ready():
+            if dialogs.askyesno(tr('Spracherkennung'), tr(
+                    'Zum Diktieren fehlt noch das Modell, das Gesprochenes aufschreibt ({0}). Es läuft komplett auf '
+                    'deinem PC.\n\nJetzt herunterladen (einmalig, etwa 0,5 GB, dazu llama.cpp und ffmpeg, falls sie '
+                    'noch fehlen)?', speech.NAME)):
                 self.open_settings("speech")
                 self.download_speech(confirm=False)
             return
@@ -119,13 +119,35 @@ class SpracheMixin:
             self.refresh_send()
 
     def download_speech(self, confirm=True):
-        model = self._speech_settings()[0]
+        def finished(plan, _result):
+            if plan["program"]:  # das neue llama.cpp auch fürs Chatten anbieten
+                self._refresh_servers(str(plan["target"] / llamacpp.SERVER_EXE))
+                self.save_config()
+            return tr('Installiert: {0} – zum Diktieren auf das Mikrofon neben „Senden“ klicken.', speech.describe())
+
         self._download_flow(
-            self.speech_btn, self.speech_status, tr('Spracherkennung'), lambda: speech.plan(model),
-            lambda plan: downloads.file_lines((f"whisper.cpp {plan['tag']} ({plan['kind']})", plan["program"]),
-                                              (tr('Modell {0}', model), plan["weights"])), speech.install,
-            lambda *_: tr('Installiert: {0} – zum Diktieren auf das Mikrofon neben „Senden“ klicken.',
-                          speech.describe(model)), lambda _p: speech.describe(model), confirm=confirm)
+            self.speech_btn, self.speech_status, tr('Spracherkennung'), speech.plan,
+            lambda plan: downloads.file_lines((f"llama.cpp {plan['tag']} ({plan['kind']})", plan["program"]),
+                                              ("ffmpeg", [plan["ffmpeg"]] if plan["ffmpeg"] else []),
+                                              (speech.NAME, plan["weights"])), speech.install, finished,
+            lambda _p: speech.describe(), confirm=confirm)
+
+    def remove_whisper(self):
+        """„Alte Whisper-Dateien löschen“ – der Knopf steht nur da, solange es welche gibt."""
+        if not dialogs.askyesno(tr('Spracherkennung'), tr(
+                'Aufnahmen schreibt jetzt ein anderes Modell ab. Programm und Modelle von Whisper in den Papierkorb '
+                'verschieben?'), parent=self.settings_win):
+            return
+        self.whisper_btn.configure(state=tk.DISABLED)
+
+        def done(_result, err):
+            if err:
+                self.whisper_btn.configure(state=tk.NORMAL)
+                dialogs.showerror(tr('Spracherkennung'), err, parent=self.settings_win)
+            else:
+                self.whisper_btn.grid_remove()
+
+        self.background(speech.remove_old_files, done)
 
     # ---------------------------------------------------------------- Sprachausgabe (Piper)
 

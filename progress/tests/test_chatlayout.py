@@ -181,6 +181,7 @@ class Design(unittest.TestCase):
             self.check_margins(app, root)
             self.check_input(app, root)
             self.check_dictation(app, root)
+            self.check_speech_setup(app)
             self.check_think_slider(app, root)
             self.check_loaded(app, root)
             self.assertEqual(errors, [])
@@ -325,6 +326,72 @@ class Design(unittest.TestCase):
         app.input.insert("1.0", before)
         self.assertEqual((str(mic.cget("image")), app.mic_hint()), (idle, tr("Diktieren")))
         self.assertFalse(app._transcribing)
+
+    def check_speech_setup(self, app):
+        """Diktat von der Aufnahme bis zum Text, das Einrichten und der Knopf für die Reste von Whisper."""
+        from tkinter import ttk
+        from types import SimpleNamespace
+        import konfig
+        import llamacpp
+        import spracherkennung as speech
+        from i18n import tr
+        from speicher import size_text
+        before = app.input.get("1.0", "end-1c")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(vars(app)), \
+                mock.patch.object(app, "background", lambda work, done: done(work(), None)):
+            wav = Path(tmp) / "Diktat.wav"
+            wav.touch()
+            app.recorder = SimpleNamespace(active=True, seconds=lambda: 3, stop=lambda: setattr(
+                app.recorder, "active", False) or wav)
+            with mock.patch.object(speech, "transcribe", return_value="Hallo\nWelt") as transcribe:
+                app.toggle_dictation()
+            transcribe.assert_called_once_with(wav, app._speech_language())
+            self.assertFalse(wav.exists())
+            self.assertIn("Hallo Welt", app.input.get("1.0", "end-1c"))
+            app.input.delete("1.0", "end")
+            app.input.insert("1.0", before)
+            # noch kein Modell: erst fragen, dann gleich herunterladen
+            with mock.patch.object(speech, "ready", return_value=False), mock.patch("dialogs.askyesno") as ask, \
+                    mock.patch.object(app, "open_settings") as opened, mock.patch.object(app, "download_speech") as load:
+                for answer in (False, True):
+                    ask.return_value = answer
+                    app.toggle_dictation()
+                    self.assertEqual((opened.called, load.called), (answer, answer))
+            load.assert_called_once_with(confirm=False)
+            plan = {"tag": "b1", "kind": "CPU", "target": Path(tmp), "program": [("a", "", 5)], "ffmpeg": ("b", "", 5),
+                    "weights": [("c", "", 5)]}
+            with mock.patch.object(app, "_download_flow") as flow, mock.patch.object(app, "save_config"), \
+                    mock.patch.object(app, "_refresh_servers") as refresh:
+                app.download_speech()
+                lines, _install, finished = flow.call_args.args[4:7]
+                self.assertEqual([line.split(":")[0] for line in lines(plan)],
+                                 ["llama.cpp b1 (CPU)", "ffmpeg", speech.NAME])
+                finished({**plan, "program": []}, None)
+                refresh.assert_not_called()
+                finished(plan, None)
+                refresh.assert_called_once_with(str(Path(tmp) / llamacpp.SERVER_EXE))
+            # fürs Chatten steht das Modell nicht zur Wahl
+            files = [speech.MODEL_DIR / speech.MODEL, konfig.MODEL_DIR / "chat.gguf"]
+            for file in files:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"GGUF")
+            app.refresh_models()
+            self.assertEqual(app.models, files[1:])
+            for file in files:
+                file.unlink()
+            app.refresh_models()
+            page = ttk.Frame(app.settings_win)
+            with mock.patch.object(speech, "old_size", return_value=2 ** 31), \
+                    mock.patch.object(speech, "remove_old_files") as remove, mock.patch("dialogs.askyesno") as ask:
+                app._speech_tab(page)
+                self.assertEqual(app.whisper_btn.cget("text"),
+                                 tr('Alte Whisper-Dateien löschen ({0})', size_text(2 ** 31)))
+                for answer in (False, True):
+                    ask.return_value = answer
+                    app.whisper_btn.invoke()
+                    self.assertEqual((remove.called, app.whisper_btn.winfo_manager()),
+                                     (answer, "" if answer else "grid"))
+            page.destroy()
 
     def check_loaded(self, app, root):
         """Oben steht das geladene Modell; der Kontext nur unter der Eingabe."""

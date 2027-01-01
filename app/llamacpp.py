@@ -21,7 +21,7 @@ SERVER_EXE = plattform.exe("llama-server")
 
 def find_llama_servers() -> list[dict]:
     """Alle server/*/llama-server(.exe): CUDA > ROCm > Vulkan > Sonstige > CPU, neueste zuerst; unter Linux zuletzt
-    einer aus dem PATH."""
+    einer aus dem PATH. build 0: Fassung unbekannt (von Hand abgelegt, aus dem PATH)."""
     found = []
     for exe in SERVER_DIR.glob(f"*/{SERVER_EXE}") if SERVER_DIR.is_dir() else []:
         folder = exe.parent.name
@@ -32,10 +32,11 @@ def find_llama_servers() -> list[dict]:
             build, kind, label = int(m.group(1)), m.group(2), f"b{m.group(1)} · {engines.kind_label(m.group(2))}"
         else:  # von Hand abgelegt
             build, kind, label = 0, folder.lower(), folder
-        found.append(((engines.kind_rank(kind), -build), {"label": label, "exe": str(exe)}))
+        found.append(((engines.kind_rank(kind), -build), {"label": label, "exe": str(exe), "build": build}))
     system = None if plattform.WINDOWS else plattform.which("llama-server")
     if system:
-        found.append(((9, 0), {"label": tr('llama-server (System: {0})', system), "exe": system}))
+        found.append(((9, 0), {"label": tr('llama-server (System: {0})', system), "exe": system,
+                              "build": 0}))
     return [s for _, s in sorted(found, key=lambda x: x[0])]
 
 

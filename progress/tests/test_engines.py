@@ -1,4 +1,4 @@
-"""Tests für app/engines.py (gemeinsam für llama.cpp, stable-diffusion.cpp, trellis.cpp, whisper.cpp): Arten benennen
+"""Tests für app/engines.py (gemeinsam für llama.cpp, stable-diffusion.cpp, trellis.cpp, audio.cpp): Arten benennen
 und ordnen, beste installierte Fassung finden, Release und fehlende Modelle suchen, Programme ausführen; dazu die
 Rückfrage vor einem Download (downloads.py)."""
 

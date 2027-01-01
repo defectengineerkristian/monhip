@@ -1030,7 +1030,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             att = {"path": p, "status": "loading", "doc": None, "error": ""}
             self.attachments.append(att)
             share = self.mode == "room"  # im Raum geht jede Datei, Unlesbares nur zum Herunterladen
-            self.background(lambda p=p, opts=self._speech_settings(): self._read_attachment(p, thumb, opts, share),
+            self.background(lambda p=p, lang=self._speech_language(): self._read_attachment(p, thumb, lang, share),
                             lambda doc, err, att=att: self._attached(att, doc, err))
         self._render_attachments()
         if skipped:
@@ -1038,11 +1038,10 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.input.focus_set()
 
     @staticmethod
-    def _read_attachment(path: Path, thumb_size: int, speech_opts: tuple[str, str],
-                         share: bool = False) -> documents.Document:
+    def _read_attachment(path: Path, thumb_size: int, language: str, share: bool = False) -> documents.Document:
         """Hintergrund-Thread. share: Unlesbares wird zum Herunterladen angehängt."""
         try:
-            return App._read_readable(path, thumb_size, speech_opts)
+            return App._read_readable(path, thumb_size, language)
         except ValueError:
             if not share or not path.is_file():
                 raise
@@ -1051,13 +1050,13 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         return documents.Document(path, projekt.file_kind(path), "", share_only=True)
 
     @staticmethod
-    def _read_readable(path: Path, thumb_size: int, speech_opts: tuple[str, str]) -> documents.Document:
+    def _read_readable(path: Path, thumb_size: int, language: str) -> documents.Document:
         if images.is_image(path):  # Vorschau als PNG, weil Tk kein JPG kann
             return images.read(path, images.TEMP_DIR / f"vorschau-{secrets.token_hex(4)}.png", thumb_size)
         if speech.is_audio(path):
-            if not speech.ready(speech_opts[0]):
+            if not speech.ready():
                 raise ValueError(tr('Zum Abschreiben erst die Spracherkennung herunterladen (Einstellungen → Sprache).'))
-            text = speech.transcribe(path, *speech_opts)
+            text = speech.transcribe(path, language)
             if not text.strip():
                 raise ValueError(tr('In der Aufnahme wurde keine Sprache erkannt.'))
             return documents.Document(path, tr('Audio ({0}, abgeschrieben)', path.suffix[1:].upper()), text)
@@ -1524,6 +1523,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         prozesse.stop_all()
         self.browser.shutdown()
         self.images.shutdown()
+        speech.shutdown()
         self.server.stop()
         chats.flush()
         self.root.destroy()

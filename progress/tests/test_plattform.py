@@ -370,13 +370,13 @@ class Downloads(unittest.TestCase):
             d = Path(d)
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
-                z.writestr("Release/whisper-cli", "#!/bin/sh\n")
+                z.writestr("Release/programm", "#!/bin/sh\n")
             data = buf.getvalue()
             with mock.patch.object(downloads, "download",
                                    lambda url, dest, *a, **k: dest.write_bytes(data) or len(data)):
-                downloads.install_zips([("w.zip", "url", 1)], d / "w", "whisper-cli", lambda *_: None,
+                downloads.install_zips([("w.zip", "url", 1)], d / "w", "programm", lambda *_: None,
                                        threading.Event())
-            self.assertTrue(os.access(d / "w" / "whisper-cli", os.X_OK))
+            self.assertTrue(os.access(d / "w" / "programm", os.X_OK))
 
 
 @unittest.skipUnless(LINUX, "nur Linux")

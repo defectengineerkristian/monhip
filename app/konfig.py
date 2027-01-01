@@ -7,7 +7,6 @@ from pathlib import Path
 import hoerbuch
 import plattform
 import sdcpp
-import spracherkennung as speech
 from i18n import get_language, resolve_language
 
 APP_DIR = plattform.DATA_DIR
@@ -52,7 +51,6 @@ DEFAULTS = {
     "reminders_enabled": True,
     "screenshots_enabled": False,
     "control_enabled": False,       # steuerung.py
-    "speech_model": speech.DEFAULT_MODEL,
     "speech_language": get_language(),
     "tts_voice": "",  # leer = passend zur Oberfläche
     "tts_speed": "normal",         # slow | normal | fast
@@ -108,6 +106,7 @@ def load_config() -> dict:
     cfg["extra_models"] = [f for f in cfg["extra_models"] if ".lmstudio" not in f.lower()]
     cfg.pop("show_thinking", None)
     cfg.pop("room_tools", None)
+    cfg.pop("speech_model", None)
     if cfg.get("room_mode") not in ("all", "limited", "strict"):
         cfg["room_mode"] = DEFAULTS["room_mode"]
     try:  # „auto“ gibt es nicht mehr

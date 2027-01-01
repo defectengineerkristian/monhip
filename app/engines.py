@@ -1,4 +1,4 @@
-"""Gemeinsam für die Programme in server/ (llama.cpp, stable-diffusion.cpp, trellis.cpp, whisper.cpp, audio.cpp, Piper):
+"""Gemeinsam für die Programme in server/ (llama.cpp, stable-diffusion.cpp, trellis.cpp, audio.cpp, Piper):
 finden, auf GitHub suchen, samt Modellen laden, ausführen."""
 
 import re

@@ -16,6 +16,10 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.1.7
+- 01.01.2027: Diktate und Aufnahmen schreibt jetzt Cohere Transcribe 2 Nano ab statt Whisper, ohne „ähm“ und ohne
+  Grafikspeicher, auch unter Linux und macOS. Das Modell lädst du beim ersten Diktat einmal herunter.
+- 01.01.2027: Bei Stille erfindet die Spracherkennung keinen Text mehr, und in langen Aufnahmen gehen keine Sätze mehr
+  verloren. Alte Whisper-Dateien löschst du in den Einstellungen unter „Sprache“.
 - 01.01.2027: Unter Windows läuft der Browser in der Seitenleiste jetzt mit Firefox statt mit Edge. Firefox muss dafür
   installiert sein, dein eigenes Profil bleibt unberührt. In Monhip meldest du dich auf Websites einmal neu an.
 - 01.01.2027: Auch sonst benutzt Monhip kein Edge mehr: Selbst gebaute Webseiten sieht sich die KI in Firefox, Chrome,

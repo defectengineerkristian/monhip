@@ -14,7 +14,7 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 from tkinter import ttk
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
@@ -158,6 +158,29 @@ class HostProtocol(unittest.TestCase):
         self.assertFalse(self.host.running())
         with self.assertRaises(ToolError):
             self.host.request("read")
+
+
+class HostTabs(unittest.TestCase):
+    def test_links_without_a_tab(self):
+        """Unter Linux nennt pywebview bei einem Link den Tab nicht, in dem er steht."""
+        with mock.patch.dict(sys.modules, webview=ModuleType("webview")):
+            import browser_host
+        tabs = browser_host.Tabs({})
+        first, second = browser_host.Tab(tabs), browser_host.Tab(tabs)
+        tabs.all = {1: first, 2: second}
+        with mock.patch.object(tabs, "from_page") as opened:
+            def opener():
+                tabs.from_link("https://example.org/", 2, True)  # so ruft pywebview webbrowser.open auf
+                return opened.call_args.args[1]
+
+            self.assertIs(opener(), first)  # der sichtbare
+            second.acted = time.monotonic()
+            self.assertIs(opener(), second)  # hier hat das Modell gerade geklickt
+            second.acted = -browser_host.AFTER_CLICK
+            del tabs.all[1]
+            self.assertIs(opener(), second)  # der sichtbare ist gerade zu
+        for tab in (first, second):
+            tab.end()
 
 
 class FakeHost:

@@ -388,6 +388,12 @@ class Tabs:
             threading.Thread(target=(opener or self.find(None)).go if full else self.create,
                              args=(url,) if full else (url, opener), daemon=True).start()
 
+    def from_link(self, url: str, *_args, **_options):
+        """Ersetzt webbrowser.open: So öffnet pywebview unter Linux Links, ohne den Tab zu nennen. Es ist der, in dem das
+        Modell gerade geklickt hat, sonst der sichtbare."""
+        last = max(list(self.all.values()), key=lambda tab: tab.acted, default=None)
+        self.from_page(url, last if last and time.monotonic() - last.acted < AFTER_CLICK else self.find(None))
+
     def show(self, tab: Tab):
         """Unter Linux hat jeder Tab sein eigenes Fenster: das gewählte an dieselbe Stelle, das bisherige weg. Unter
         Windows liegen alle in der Seitenleiste, dort wechselt Monhip selbst."""
@@ -574,7 +580,7 @@ def hook_gtk(tabs: Tabs):
 def main():
     options = json.loads(sys.argv[1])
     tabs = Tabs(options)
-    webbrowser.open = lambda url, *_a, **_k: tabs.from_page(url, tabs.all.get(tabs.shown))  # so öffnet pywebview Links
+    webbrowser.open = tabs.from_link
     try:
         (hook_windows if sys.platform == "win32" else hook_gtk)(tabs)
     except Exception as e:  # noqa: BLE001 – ohne geht es auch: Links öffnen Tabs, nur ohne window.opener und Skript

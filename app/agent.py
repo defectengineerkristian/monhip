@@ -1713,7 +1713,6 @@ class Agent:
 
 
 STOPPED = "Abgebrochen – vom Nutzer gestoppt."
-MAX_STEPS = 40  # Werkzeug-Runden je Antwort
 
 
 def _start(agent: Agent, name: str, args: str) -> tuple[threading.Thread, dict]:
@@ -1742,9 +1741,9 @@ def _wait(job: tuple[threading.Thread, dict], stop) -> str:
 
 def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_event, budget: int | None = None,
                      prepare=None, on_overflow=None):
-    """Chat-Schleife: mit Werkzeugen, bis keine mehr gerufen werden. prepare(messages) → was vor jedem Schritt ans
-    Modell geht; on_overflow → kleinere Fassung bei „Kontext voll“ oder None. base_url darf eine Funktion sein (das
-    Modell kann mittendrin neu geladen werden)."""
+    """Chat-Schleife: mit Werkzeugen, bis keine mehr gerufen werden oder stop gesetzt ist – bewusst ohne Höchstzahl an
+    Schritten. prepare(messages) → was vor jedem Schritt ans Modell geht; on_overflow → kleinere Fassung bei „Kontext
+    voll“ oder None. base_url darf eine Funktion sein (das Modell kann mittendrin neu geladen werden)."""
     url = base_url if callable(base_url) else (lambda: base_url)
     tools = agent.tools if agent else None
     if agent:
@@ -1752,15 +1751,15 @@ def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_e
         if agent.browser:
             agent.browser.begin(stop)
     prepare = prepare or (lambda m: compact(m, budget) if budget else m)
-    for _ in range(MAX_STEPS if tools else 1):
+    while True:
         on_event("assistant_start", "")
         send = prepare(messages)
-        for attempt in range(4):
+        for attempt in range(5):
             try:
                 text, calls, reasoning = chat_turn(url(), send, params, tools, stop, on_event)
                 break
             except ContextFull as e:
-                retry = on_overflow(messages, send, e) if on_overflow and attempt < 3 else None
+                retry = on_overflow(messages, send, e) if on_overflow and attempt < 4 else None
                 if stop.is_set():
                     return
                 if retry is None:
@@ -1772,10 +1771,13 @@ def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_e
         if reasoning.strip():
             msg["_thinking"] = reasoning.strip()
         messages.append(msg)
-        if stop.is_set() or not calls or not tools:
+        if not calls or not tools:
             return
         jobs = {}  # schon gestartet: Index → (Thread, Ergebnis)
         for i, c in enumerate(calls):
+            if stop.is_set():  # jeder Aufruf braucht ein Ergebnis, sonst lehnen manche Vorlagen die nächste Frage ab
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": STOPPED})
+                continue
             name, args = c["function"]["name"], c["function"]["arguments"]
             if i not in jobs and agent.parallel_ok(name):
                 # die direkt folgenden lesenden Aufrufe mit starten – vor bzw. nach einem anderen Werkzeug bleibt die
@@ -1792,7 +1794,5 @@ def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_e
             if shown:
                 msg["_image_files"] = [str(p) for p in shown]
             messages.append(msg)
-            if stop.is_set():
-                return
-    on_event("info", tr('Nach {0} Schritten angehalten. Schreib „weiter“, dann geht es an dieser Stelle weiter.',
-                        MAX_STEPS))
+        if stop.is_set():
+            return

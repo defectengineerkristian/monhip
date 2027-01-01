@@ -1391,13 +1391,31 @@ class ChatView:
             self.t.delete(r[0], r[-1])
             self._write_header(n, "hdr_ins")
 
+    def _body(self, n: int, text: str, *tags):
+        """Inhalt eines Blocks anhängen. Im Textfeld steht er nur aufgeklappt: Versteckte Zeilen bremsen Tk, in einer
+        langen Antwort mit jedem Schritt mehr."""
+        b, tags = self.blocks[n], (*tags, f"body:{n}")
+        if b["body"] and b["body"][-1][1] == tags:
+            b["body"][-1] = (b["body"][-1][0] + text, tags)
+        else:
+            b["body"].append((text, tags))
+        if b["open"]:
+            self.t.insert(self.t.tag_ranges(tags[-1])[-1], text, tags)
+
     def toggle(self, n: int):
         b = self.blocks.get(n)
         if not b or b["kind"] not in ("think", "tool"):
             return
         b["open"] = not b["open"]
-        self.t.tag_configure(f"body:{n}", elide=not b["open"])
+        with self._edit(follow=False):
+            if b["open"]:  # direkt unter die Kopfzeile
+                self.t.insert(f"{self.t.tag_ranges(f'hdr:{n}')[-1]}+1c", *(x for part in b["body"] for x in part))
+            else:
+                r = self.t.tag_ranges(f"body:{n}")
+                self.t.delete(r[0], r[-1])
         self._update_header(n)
+        if not b["live"]:  # Aufgeklapptes in Ruhe lesen, während die Antwort weiterläuft
+            self._stick = self._at_bottom()
 
     # ---------------------------------------------------------------- Denkprozess
 
@@ -1407,13 +1425,12 @@ class ChatView:
         self.md_finish()
         self.hide_pending()
         n = self._new("think", open=False, live=True, t0=time.monotonic(), title=None, secs=None,
-                      started=False, held="")
+                      started=False, held="", body=[])
         self.blocks[n]["fn"] = answer_now and (lambda: answer_now(n))
-        self.t.tag_configure(f"body:{n}", elide=True)
         self._live.add(n)
         with self._edit():
             self._insert_header(n)
-            self.t.insert(self._at, "\n", ("think_pad", f"body:{n}"))
+            self._body(n, "\n", "think_pad")
         self._animate()
         return n
 
@@ -1440,7 +1457,7 @@ class ChatView:
         b["held"] = text[len(body):]   # sonst entsteht eine Leerzeile im Block
         if body:
             with self._edit():
-                self.t.insert(self._at, body, ("think_body", f"body:{n}"))
+                self._body(n, body, "think_body")
 
     def think_end(self, n: int) -> int | None:
         """Block abschließen → Dauer in Sekunden."""
@@ -1452,8 +1469,8 @@ class ChatView:
         b["secs"] = max(1, round(time.monotonic() - b["t0"]))
         with self._edit():
             if b["started"]:
-                self.t.insert(self._at, "\n", ("think_body", f"body:{n}"))
-            self.t.insert(self._at, "\n", ("think_pad", f"body:{n}"))
+                self._body(n, "\n", "think_body")
+            self._body(n, "\n", "think_pad")
         self._update_header(n)
         return b["secs"]
 
@@ -1462,13 +1479,12 @@ class ChatView:
         self._ensure()
         self.md_finish()
         n = self._new("think", open=False, live=False, t0=0, title=title, secs=secs, started=True, held="",
-                      icon=icon)
-        self.t.tag_configure(f"body:{n}", elide=True)
+                      icon=icon, body=[])
         with self._edit():
             self._insert_header(n)
-            self.t.insert(self._at, "\n", ("think_pad", f"body:{n}"))
-            self.t.insert(self._at, text.strip() + "\n", ("think_body", f"body:{n}"))
-            self.t.insert(self._at, "\n", ("think_pad", f"body:{n}"))
+            self._body(n, "\n", "think_pad")
+            self._body(n, text.strip() + "\n", "think_body")
+            self._body(n, "\n", "think_pad")
         return n
 
     def set_think_title(self, n: int, title: str):
@@ -1483,8 +1499,7 @@ class ChatView:
         self._ensure()
         self.md_finish()
         self.hide_pending()
-        n = self._new("tool", open=False, live=True, label=label, detail=detail, icon=icon, ok=None)
-        self.t.tag_configure(f"body:{n}", elide=True)
+        n = self._new("tool", open=False, live=True, label=label, detail=detail, icon=icon, ok=None, body=[])
         self._live.add(n)
         with self._edit():
             self._insert_header(n)
@@ -1509,21 +1524,19 @@ class ChatView:
         result = error_text(result) if result is not None and not ok else result
         self._ensure()
         self.md_finish()
-        n = self._new("tool", open=False, live=False, label=label, detail=detail, icon=icon, ok=ok)
-        self.t.tag_configure(f"body:{n}", elide=True)
+        n = self._new("tool", open=False, live=False, label=label, detail=detail, icon=icon, ok=ok, body=[])
         with self._edit():
             self._insert_header(n)
             self._tool_section(n, tr("EINGABE"), args_text)
             self._tool_section(n, tr("ERGEBNIS"), result if result is not None else tr('(kein Ergebnis)'), last=True)
 
     def _tool_section(self, n: int, label: str, text: str, last: bool = False):
-        body = f"body:{n}"
         text = text if len(text) <= 4000 else text[:4000] + "\n…"
-        self.t.insert(self._at, "\n", ("pre_pad", body))
-        self.t.insert(self._at, label + "\n", ("tool_body", "tool_label", body))
-        self.t.insert(self._at, text.rstrip() + "\n", ("tool_body", body))
+        self._body(n, "\n", "pre_pad")
+        self._body(n, label + "\n", "tool_body", "tool_label")
+        self._body(n, text.rstrip() + "\n", "tool_body")
         if last:
-            self.t.insert(self._at, "\n", ("pre_pad", body))
+            self._body(n, "\n", "pre_pad")
 
     # ---------------------------------------------------------------- Sonstiges
 
@@ -1863,21 +1876,20 @@ class ChatView:
 
     def _selection(self) -> str:
         """Der markierte Text: aus einer Sprechblase oder aus dem Verlauf – dort samt den Sprechblasen dazwischen, ohne
-        Knöpfe und Zugeklapptes."""
+        Knöpfe."""
         m, sel = self._marked, self.t.tag_ranges("sel")
         if m and m["c"].winfo_exists() and m["c"].select_item():
             return m["text"][slice(*m["range"])]
         if not sel:
             return ""
         bubbles = {str(c): text for c, kind, text in self.bubbles if kind in ("bubble", "obubble")}
-        skip = NOT_COPIED | {f"body:{n}" for n, b in self.blocks.items() if b.get("open") is False}
         out = ""
         for kind, value, index in self.t.dump(sel[0], sel[-1], text=True, window=True):
             if kind == "window":
                 if value in bubbles:  # mit Leerzeile davor und danach
                     out = out.rstrip("\n")
                     out += ("\n\n" if out else "") + bubbles[value] + "\n"
-            elif skip.isdisjoint(self.t.tag_names(index)):
+            elif NOT_COPIED.isdisjoint(self.t.tag_names(index)):
                 out += value
         return out or self.t.get(sel[0], sel[-1])
 

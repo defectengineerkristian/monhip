@@ -196,25 +196,35 @@ class CutOff(unittest.TestCase):
         self.assertEqual(json.loads(sent[0]["tool_calls"][0]["function"]["arguments"])["content"], "<p>Hal")
         self.assertEqual(call["function"]["arguments"], broken)
 
-    def test_a_cut_answer_says_so(self):
+    def cut_server(self, text: str, reason: str = "length") -> str:
+        """Ein Modell, das nach text aufhört."""
         class Cut(Recorder):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 self.send_response(200)
                 self.end_headers()
-                for c in ({"choices": [{"delta": {"content": "Es war"}}]},
-                          {"choices": [{"delta": {}, "finish_reason": "length"}], "timings": {"predicted_n": 50}}):
+                for c in ({"choices": [{"delta": {"content": text}}]},
+                          {"choices": [{"delta": {}, "finish_reason": reason}], "timings": {"predicted_n": 50}}):
                     self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Cut)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return f"http://127.0.0.1:{srv.server_port}"
+
+    def test_a_cut_answer_says_so(self):
+        url = self.cut_server("Es war")
         for most, word in ((50, "(50)"), (900, "Kontext"), (-1, "Kontext")):
             seen = []
-            backend.chat_turn(f"http://127.0.0.1:{srv.server_port}", [], {"max_tokens": most}, None, threading.Event(),
-                              lambda *e: seen.append(e))
+            backend.chat_turn(url, [], {"max_tokens": most}, None, threading.Event(), lambda *e: seen.append(e))
             self.assertEqual([k for k, _ in seen], ["content", "info"])
             self.assertIn(word, seen[-1][1])
+
+    def test_a_cut_summary_ends_with_a_whole_line(self):
+        for text, reason, want in (("- a: 42\n- b: 1", "length", "- a: 42"), ("- a: 42\n- b: 16", "stop", None),
+                                   ("Nur eine Zeile", "length", None)):
+            with self.subTest(text=text):
+                self.assertEqual(backend.ask(self.cut_server(text, reason), "", "", 50, 0), want or text)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,16 @@ from werkzeugtexte import describe_call, format_args, off_hint, result_ok
 from widgets import precise_timer
 
 THINK_SETTLE_MS = 700  # so lange steht der Denkregler still, bevor das Modell neu einliest
+SAVE_EVERY = 60  # Sekunden: so oft wird der Chat während einer langen Antwort gespeichert
+MAX_TITLES = 40  # so viele Denkprozesse einer Antwort bekommen Überschriften – sonst rechnet das Modell minutenlang
+
+
+def whole_steps(messages: list) -> list:
+    """Ohne einen Schritt am Ende, dessen Ergebnisse noch ausstehen."""
+    last = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=None)
+    if last is not None and len(messages) - last <= len(messages[last].get("tool_calls") or []):
+        return messages[:last]
+    return messages
 
 
 class AntwortMixin:
@@ -336,7 +346,9 @@ class AntwortMixin:
         if self.chat_data is not None:
             self.chat_data.setdefault("eigene_werkzeuge", [o.name for o in agent.own.values()] if agent else [])
         self.turn = {"step": 0, "think": None, "thinks": [], "tool": None, "tps": None, "t0": time.monotonic(),
-                     "agent": agent}  # für „Rückgängig“ unter der Antwort
+                     "agent": agent,  # für „Rückgängig“ unter der Antwort
+                     "saved": time.monotonic(), "new": lambda: []}
+        turn = self.turn
         self._start_live_tts()
         asked = next((m.get("_text", m.get("content")) for m in reversed(self.history) if m.get("role") == "user"), "")
         self.sources.question(asked if isinstance(asked, str) else "")
@@ -367,6 +379,7 @@ class AntwortMixin:
                 put("done", [])
                 return
             n_before = len(messages)
+            turn["new"] = lambda: whole_steps(messages[n_before:])
             try:
                 run_conversation(lambda: url["base"], messages, params, agent, self.stop_event, put, budget=budget,
                                  prepare=window.prepare, on_overflow=window.overflow)
@@ -468,6 +481,8 @@ class AntwortMixin:
             view.md_finish()
             self.turn["step"] = self.turn.get("step", 0) + 1
             view.show_pending()
+            if time.monotonic() - self.turn["saved"] > SAVE_EVERY:
+                self.save_running()
         elif kind == "tool_call":
             self._close_think()
             name, args = data
@@ -492,7 +507,8 @@ class AntwortMixin:
             view.show_pending(tr('Komprimiere die Unterhaltung …'))
         elif kind == "compress":
             view.hide_pending()
-            view.show_pending(tr('Fasse ältere Unterhaltung zusammen …'))
+            view.show_pending(tr('Fasse frühere Schritte zusammen …') if data else
+                              tr('Fasse ältere Unterhaltung zusammen …'))
         elif kind == "progress":  # langes Werkzeug (Hörbuch, Decompiler)
             view.hide_pending()
             view.show_pending(data)
@@ -504,6 +520,11 @@ class AntwortMixin:
                 self._save_chat(touch=False)
             view.hide_pending()
             view.think_static(summary, self._summary_title(count), icon="≡")
+            view.show_pending()
+        elif kind == "steps":
+            view.hide_pending()
+            view.think_static(data, tr('Frühere Schritte zusammengefasst'), icon="≡")
+            view.show_pending()
         elif kind == "info":
             self._close_think()
             view.note(data)
@@ -572,7 +593,15 @@ class AntwortMixin:
             self.notify_done(tr('Antwort mit Fehler beendet') if self.turn.get("failed") and not answered
                              else tr('Antwort fertig'), self._chat_title, self.turn.get("t0"))
         if jobs and self.think_title_var.get():
-            self._make_think_titles(jobs)
+            self._make_think_titles(jobs[-MAX_TITLES:])
+
+    def save_running(self):
+        """Den Chat mit den fertigen Schritten der laufenden Antwort speichern – geht etwas schief, sind sie noch da."""
+        self.turn["saved"] = time.monotonic()
+        if self.chat_data is not None:
+            self.chat_data["messages"] = self.history + self.turn["new"]()
+            chats.save_soon(self.chat_data, touch=False, on_error=self._chat_save_failed)
+            self.chat_data["messages"] = self.history
 
     def _make_think_titles(self, jobs: list):
         """Im Hintergrund eine kurze Überschrift für jeden Denkprozess formulieren."""

@@ -6,6 +6,7 @@ import json
 from fehler import ToolError
 
 MAX_STEPS, MAX_CHARS = 20, 200
+TITLE = "Arbeitsplan ("
 MARKS = {"offen": "☐", "in_arbeit": "▶", "erledigt": "☑"}
 ALIASES = {"open": "offen", "pending": "offen", "todo": "offen", "in_progress": "in_arbeit", "in arbeit": "in_arbeit",
            "in-arbeit": "in_arbeit", "aktiv": "in_arbeit", "läuft": "in_arbeit", "done": "erledigt",
@@ -42,7 +43,7 @@ def normalize(schritte) -> list[dict]:
 
 def render(steps: list[dict]) -> str:
     done = sum(s["status"] == "erledigt" for s in steps)
-    lines = [f"Arbeitsplan ({done}/{len(steps)} erledigt):"]
+    lines = [f"{TITLE}{done}/{len(steps)} erledigt):"]
     lines += [f"{MARKS[s['status']]} {i}. {s['text']}" for i, s in enumerate(steps, 1)]
     nxt = next((s for s in steps if s["status"] == "in_arbeit"), None) or next(
         (s for s in steps if s["status"] == "offen"), None)

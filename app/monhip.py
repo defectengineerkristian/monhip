@@ -390,7 +390,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
         # ---- Verlauf: Chat und Gruppenchat übereinander
         box = self.theme.register_frame(tk.Frame(main, borderwidth=0, highlightthickness=0))
-        box.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        box.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(0, round(8 * self.ui_scale)))  # Abstand zur Eingabe
         box.rowconfigure(0, weight=1)
         box.columnconfigure(0, weight=1)
         self.chat_frame, self.chat, self.view = self._make_chat_view(box)
@@ -771,6 +771,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                 if m.get("_summary_before"):  # davor kennt das Modell nur noch die Zusammenfassung
                     self.view.think_static(m["_summary_before"], self._summary_title(m.get("_summary_count") or i),
                                            icon="≡")
+                if m.get("_steps_before"):  # ebenso bei den Schritten einer langen Antwort
+                    self.view.think_static(m["_steps_before"], tr('Frühere Schritte zusammengefasst'), icon="≡")
                 if role == "user":
                     self.view.user(m.get("_text", content), self._display_files(m.get("_files")), m.get("_quote"),
                                    self._msg_actions(i))
@@ -1172,7 +1174,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         if not (self.server.is_running() and self.server.model and self.server.n_ctx):
             return
         window, _budget = self._window({}, self._make_agent(), self.stop_event, None)
-        messages = window.plain()
+        messages = window.prepare(window.plain())
 
         def done(total, err):
             if gen == self._meter_gen and not err:
@@ -1423,7 +1425,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     # ================================================================ Event-Schleife
 
     STREAM_EVENTS = {"assistant_start", "request", "reasoning", "content", "tool_call", "tool_result", "stats", "info",
-                     "error", "confirm", "question", "done", "usage", "compress", "compressed", "context_full",
+                     "error", "confirm", "question", "done", "usage", "compress", "compressed", "steps", "context_full",
                      "progress"}
 
     def _poll_events(self):
@@ -1490,7 +1492,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             cancel.set()
         self.recorder.cancel()
         self.speaker.shutdown()
-        if not self.busy:  # Rechenstand des offenen Chats sichern
+        if self.busy:
+            self.save_running()
+        else:  # Rechenstand des offenen Chats sichern
             self._kv_save(self._kv_pending())
         self.room.ai_stop.set()
         self.room.shutdown()

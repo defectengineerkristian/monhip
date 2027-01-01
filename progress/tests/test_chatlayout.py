@@ -177,6 +177,7 @@ class Design(unittest.TestCase):
             tag = next(t for t in v.t.tag_names() if t.startswith("tbl:"))
             stop = int(str(root.tk.splitlist(v.t.tag_cget(tag, "tabs"))[0]))
             self.assertGreater(stop, v.f_base.measure("Monhip"))
+            self.check_margins(app, root)
             self.check_input(app, root)
             self.check_dictation(app, root)
             self.check_think_slider(app, root)
@@ -184,6 +185,39 @@ class Design(unittest.TestCase):
             self.assertEqual(errors, [])
         finally:
             app.on_close()
+
+    def check_margins(self, app, root):
+        """Um das Nachrichtenfeld herum bleibt Platz, und es ist so breit wie der Chat – nach jeder Größenänderung."""
+        import time
+        scale = app.ui_scale
+        gap, area, field, chat = round(24 * scale), app.main_content, app._inp_frame, app.view.t
+
+        def sides():
+            left = field.winfo_rootx() - area.winfo_rootx()
+            return left, area.winfo_width() - left - field.winfo_width()
+
+        def settled():
+            return (abs(field.winfo_rootx() - chat.winfo_rootx() - gap) <= 1 and min(sides()) >= gap
+                    and app.layout.compact == (area.winfo_width() < round(760 * scale)))
+
+        seen = set()
+        for width in (1000, 860, 980):
+            before = area.winfo_width()
+            root.geometry(f"{round(width * scale)}x{round(660 * scale)}")
+            end = time.monotonic() + 5
+            while time.monotonic() < end and not (area.winfo_width() != before and settled()):
+                root.update()
+                time.sleep(0.01)
+            self.assertGreaterEqual(min(sides()), gap, width)
+            self.assertLessEqual(max(sides()) - min(sides()), gap, width)  # rechts kommt nur der Scrollbalken dazu
+            self.assertLessEqual(abs(field.winfo_rootx() - chat.winfo_rootx() - gap), 1, width)  # bündig mit dem Text
+            self.assertEqual(app.layout.compact, area.winfo_width() < round(760 * scale), width)  # Kopfzeile
+            below = min(w.winfo_rooty() for w in (field, app.attach_bar) if w.winfo_ismapped())
+            for lower, upper in ((area.winfo_rooty() + area.winfo_height(), field.winfo_rooty() + field.winfo_height()),
+                                 (below, app.chat_frame.winfo_rooty() + app.chat_frame.winfo_height())):
+                self.assertGreaterEqual(lower - upper, round(8 * scale), width)
+            seen.add(field.winfo_width())
+        self.assertGreater(len(seen), 1)  # das Feld ist mitgewachsen
 
     def check_input(self, app, root):
         """Die Eingabe ist eine Zeile hoch und wächst mit dem Text; ist er zu lang, kommt ein Scrollbalken."""

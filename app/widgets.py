@@ -395,7 +395,7 @@ class LevelSlider(tk.Canvas):
             for key in keys:
                 self.bind(key, lambda e, step=step: self._choose(self._index() + step))
         for key in ("<Escape>", "<Return>", "<KP_Enter>"):
-            self.bind(key, lambda e: self.close(True))
+            self.bind(key, lambda e: self.close(True) or "break")
         self.bind("<Key>", self._typed)
         self.bind("<FocusOut>", lambda e: self.after(10, self._check_focus))
         self.winfo_toplevel().bind("<Button>", self._elsewhere, add="+")
@@ -449,7 +449,6 @@ class LevelSlider(tk.Canvas):
             self.button.state(["!selected"])
         if back:
             self.back.focus_set()
-        return "break"
 
     # ------------------------------------------------------------ Aufteilung & Zeichnen
 

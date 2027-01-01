@@ -248,8 +248,8 @@ def gui_worker():
                 "same_start": ahead[0]["messages"][0] == real["messages"][0] and bool(ahead[0]["tools"])
                 and ahead[0]["tools"] == real["tools"], "limit": real["thinking_budget_tokens"],
                 "ended": llama.ended, "link_gone": link_gone, "answer": "Hier ist die Antwort." in v.t.get("1.0", "end"),
-                "open": bool(v.t.tag_cget(f"body:{max(n for n, b in v.blocks.items() if b['kind'] == 'think')}", "elide")
-                             in ("0", "")), "next": [m["role"] for m in last["messages"]], "next_tokens": last["max_tokens"]}
+                "open": any(b["open"] for b in v.blocks.values() if b["kind"] == "think"),
+                "next": [m["role"] for m in last["messages"]], "next_tokens": last["max_tokens"]}
             app.new_chat()
             yield
             v.clear()
@@ -448,6 +448,14 @@ def gui_worker():
             report["chat_icons"] = images_in(app.root)
             report["render"] = bool(icons.RENDER)
             report["family"] = icons.FAMILY
+            # Zuletzt schließen, während eine Antwort läuft: Ihre fertigen Schritte bleiben im Chat
+            app.new_chat()
+            app.chat_data = chats.new_chat()
+            app.history = [{"role": "user", "content": "Frage"}]
+            calls = [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]
+            app.turn = {"new": lambda: [{"role": "assistant", "content": "", "tool_calls": calls},
+                                        {"role": "tool", "tool_call_id": "c1", "content": "Inhalt"}], "saved": 0}
+            app.busy = True
 
         it = steps()
 
@@ -463,9 +471,11 @@ def gui_worker():
 
         def finish():
             report["errors"] = [f"{type(e).__name__}: {e}" for e in errors]
-            print("REPORT " + json.dumps(report, ensure_ascii=False))
+            chat = app.chat_data and app.chat_data["id"]
             app.room.server = app.room.client = None
             app.on_close()
+            report["closed"] = [m["role"] for m in ((chat and chats.load(chat)) or {}).get("messages", [])]
+            print("REPORT " + json.dumps(report, ensure_ascii=False))
 
         root.after(600, tick)
         root.mainloop()
@@ -480,6 +490,7 @@ class GuiSmoke(unittest.TestCase):
         self.assertTrue(lines, result.stdout + result.stderr)
         report = json.loads(lines[-1][7:])
         self.assertEqual(report["errors"], [], result.stderr)
+        self.assertEqual(report["closed"], ["user", "assistant", "tool"])
         self.assertTrue(report["connected"], report)
         self.assertTrue(report["wheel_scrolled"], "Mausrad scrollt den Chat nicht")
         self.assertEqual(report["ahead"], {

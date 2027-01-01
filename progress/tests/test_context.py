@@ -125,6 +125,15 @@ class Compress(unittest.TestCase):
         self.assertEqual([k for k, _ in events], ["context_full"])
 
 
+    def test_length_of_the_summary(self):
+        """Listen mit Zahlen und Dateinamen brauchen mehr als üblich; ein kleiner Kontext bleibt trotzdem frei."""
+        got = []
+        with mock.patch.object(context, "ask", lambda _u, _s, _q, most, *_: got.append(most) or "S"):
+            for n_ctx in (1000, 4096, 8192, 16384, 24576, 262144):
+                context.summarize("", None, [{"role": "user", "content": "x"}], n_ctx, threading.Event())
+        self.assertEqual(got, [200, 614, 1200, 1638, 2457, 3000])
+
+
 class RoomPrompt(unittest.TestCase):
     """Teamwork: Was sich im Raum laufend ändert, steht vor der neuesten Nachricht – der System-Prompt bleibt gleich."""
 
@@ -214,7 +223,7 @@ class ToolResults(unittest.TestCase):
 
     def test_oldest_first_never_the_newest_or_short_ones(self):
         msgs = [{"role": "user", "content": "Frage"}]
-        for i, size in enumerate((500, 9000, 9000, 9000, 12_000)):
+        for i, size in enumerate((500, 12_000, 12_000, 9000, 12_000)):
             msgs += tool_round(i, size)
         send = context.compact(msgs, self.BUDGET)
         self.assertEqual(shortened(send), {"1", "2"})  # 0 ist kurz, 3 passt noch, 4 ist das neueste
@@ -253,7 +262,7 @@ class ToolResults(unittest.TestCase):
             prev = send
         self.assertGreater(len(shortened(prev)), 20)
         # gekürzt wird in 34 der 40 Schritte; früher änderte sich dabei jedes Mal der Anfang des Prompts
-        self.assertLessEqual(rewrites, 20, "fast jeder Schritt änderte den Anfang des Prompts")
+        self.assertLessEqual(rewrites, 10, "zu oft änderte sich der Anfang des Prompts")
 
 
 class DateAndTime(unittest.TestCase):

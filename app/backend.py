@@ -683,12 +683,15 @@ TITLE_PROMPT = (
 
 def ask(base_url: str, system: str, user: str, max_tokens: int, temperature: float,
         stop: threading.Event | None = None) -> str:
-    """Nebenfrage ans geladene Modell, ohne Denken → Antwort; nach stop nur ihr Anfang."""
+    """Nebenfrage ans geladene Modell, ohne Denken → Antwort; nach stop nur ihr Anfang. Reicht max_tokens nicht, endet
+    sie mit der letzten ganzen Zeile."""
+    cut = []
     text, _calls, _reasoning = chat_turn(
         base_url, [{"role": "system", "content": system}, {"role": "user", "content": user}],
         {"max_tokens": max_tokens, "temperature": temperature, **NO_THINKING}, None, stop or threading.Event(),
-        lambda *_: None)
-    return without_thoughts(text)
+        lambda kind, _data: cut.append(kind) if kind == "info" else None)
+    text = without_thoughts(text)
+    return (text.rpartition("\n")[0].rstrip() or text) if cut else text
 
 
 def thinking_title(base_url: str, thinking: str, stop: threading.Event | None = None) -> str:

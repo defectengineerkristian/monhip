@@ -1026,10 +1026,12 @@ class RemoteWorker:
                                     budget=budget)
             messages = window.begin()
             n_before = len(messages)
-            run_conversation(url, messages, params, agent, stop, self._events(rep, job), budget=budget,
-                             prepare=window.prepare, on_overflow=window.overflow)
-            self.history += messages[n_before:]
-            self._save_chat(text)
+            try:
+                run_conversation(url, messages, params, agent, stop, self._events(rep, job), budget=budget,
+                                 prepare=window.prepare, on_overflow=window.overflow)
+            finally:  # auch nach einem Fehler mittendrin
+                self.history += messages[n_before:]
+                self._save_chat(text)
             rep.add({"typ": "fertig", "job": job, "fehler": "Gestoppt." if stop.is_set() else ""})
         except Exception as e:  # noqa: BLE001 – geht als Meldung an den PC
             rep.add({"typ": "fertig", "job": job, "fehler": error_text(e) or type(e).__name__})

@@ -35,6 +35,7 @@ MAX_BODY = 4 * 1024 * 1024        # Bytes pro Anfrage
 MAX_FILE = 100 * 1024 * 1024      # Bytes pro geteilter Datei
 MAX_ROOM_FILES = 2 * 1024 ** 3    # Dateien je Raum
 MAX_TEXT = 600_000                # Zeichen pro Nachricht samt Dokumenten
+MAX_TOOL_LINES = 500              # Werkzeug-Zeilen über einer Antwort, die alle im Raum sehen
 MAX_MESSAGES = 1500
 POLL_WAIT = 20                    # Sekunden, die /api/events auf Neues wartet
 OFFLINE_AFTER = 45                # Sekunden ohne Abfrage
@@ -832,16 +833,14 @@ class RoomServer:
             msg = self.messages.get(d.get("id", ""))
             if not msg or msg["author"] != m["id"]:
                 raise RoomError(403, "Nur eigene Nachrichten können fortgeschrieben werden.")
-            append = str(d.get("append", ""))
-            if len(msg["content"]) + len(append) > MAX_TEXT:
-                raise RoomError(413, "Nachricht zu lang.")
+            append = str(d.get("append", ""))[:max(0, MAX_TEXT - len(msg["content"]))]
             msg["text"] += append
             msg["content"] += append
             event = {"type": "patch", "id": msg["id"], "append": append, "done": bool(d.get("done"))}
             if isinstance(d.get("tools"), list):
                 msg["tools"] = [{k: str(t.get(k, ""))[:120] for k in ("icon", "label", "detail")}
                                 | {"ok": t.get("ok") if t.get("ok") in (True, False, None) else None}
-                                for t in d["tools"][:50] if isinstance(t, dict)]
+                                for t in d["tools"][:MAX_TOOL_LINES] if isinstance(t, dict)]
                 event["tools"] = msg["tools"]
             if isinstance(d.get("files"), list):  # immer die ganze Liste
                 msg["files"] = event["files"] = self._clean_files(d["files"])

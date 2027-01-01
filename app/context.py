@@ -1,41 +1,54 @@
-"""Verlauf in Tokens zählen und ältere Teile zusammenfassen, bevor der Kontext voll ist. Die Zusammenfassung hängt an
-der ersten Nachricht, die wieder vollständig mitgeht (`_summary_before`); gespeichert und angezeigt wird weiter
-alles."""
+"""Verlauf in Tokens zählen und ältere Teile zusammenfassen, bevor der Kontext voll ist: ältere Fragen und Antworten, in
+einer langen Antwort auch deren frühere Schritte. Die Zusammenfassung hängt an der ersten Nachricht, die wieder
+vollständig mitgeht (`_summary_before` bzw. `_steps_before`); gespeichert und angezeigt wird weiter alles."""
 
 import json
 from datetime import datetime
 
+import arbeitsplan
 from backend import ask, count_tokens, whole_args
 
 TRIGGER = 0.8          # ab so viel belegtem Kontext wird zusammengefasst …
 ANSWER_SHARE = 0.25  # … oder früher, damit so viel Platz für die Antwort bleibt
 TARGET = 0.5  # danach belegt der Verlauf etwa so viel vom Grenzwert
-SUMMARY_TOKENS = 1200  # Länge der Zusammenfassung (bei kleinem Kontext 15 % davon)
+WORTH = 0.25           # so viel davon muss das Zusammenfassen früherer Schritte frei machen, sonst wartet es
+SUMMARY_TOKENS = 1200  # übliche Länge der Zusammenfassung (bei kleinem Kontext 15 % davon) …
+SUMMARY_MAX = 3000     # … Listen mit Zahlen und Dateinamen brauchen mehr (höchstens 10 % des Kontexts)
 MSG_OVERHEAD = 6       # Tokens der Chat-Vorlage je Nachricht
 LINE_CHARS = 3000      # so viel Text je Nachricht geht in die Zusammenfassung ein
 
+# Im Kopf gerechnete Zwischensummen stimmten nicht, und das Modell verließ sich darauf
+NO_MATH = "Übernimm Zahlen einzeln und unverändert; rechne nichts selbst aus, auch keine Zwischensummen. "
 SUMMARY_PROMPT = (
     "Du fasst den bisherigen Verlauf eines Chats zwischen einem Nutzer und einem KI-Assistenten zusammen, damit "
     "der Assistent ohne die alten Nachrichten nahtlos weitermachen kann. Schreibe auf Deutsch, sachlich und knapp "
     "in Stichpunkten. Behalte alles, was später noch wichtig sein kann: Ziele, Wünsche und Vorlieben des Nutzers, "
     "Fakten, Zahlen, Namen, Entscheidungen und Ergebnisse, Dateinamen und Pfade, Code-Stände in Kurzform, offene "
-    "Fragen und Aufgaben. Lass Höflichkeiten, Wiederholungen und Nebensächliches weg. Höchstens etwa 400 Wörter. "
-    "Antworte nur mit der Zusammenfassung.")
+    f"Fragen und Aufgaben. {NO_MATH}Lass Höflichkeiten, Wiederholungen und Nebensächliches weg. Höchstens etwa 400 "
+    "Wörter. Antworte nur mit der Zusammenfassung.")
 ROOM_SUMMARY_PROMPT = (  # Teamwork
     "Du fasst den bisherigen Verlauf eines Gruppenchats zusammen, in dem mehrere Menschen und ihre KIs schreiben, "
     "damit die KI „{ai}“ ohne die alten Nachrichten nahtlos weitermachen kann. Zeilen „[Nutzer]“ stammen von den "
     "anderen (ihr Name folgt in eckigen Klammern), „[Assistent]“ ist {ai} selbst. Schreibe auf Deutsch, sachlich und "
     "knapp in Stichpunkten und nenne jeweils, wer etwas gesagt, gewünscht oder entschieden hat. Behalte alles, was "
     "später noch wichtig sein kann: Ziele, Aufgaben und wer sie übernommen hat, Fakten, Zahlen, Namen, Entscheidungen "
-    "und Ergebnisse, Dateinamen und Pfade, offene Fragen. Lass Höflichkeiten, Wiederholungen und Nebensächliches weg. "
-    "Höchstens etwa 400 Wörter. Antworte nur mit der Zusammenfassung.")
+    "und Ergebnisse, Dateinamen und Pfade, offene Fragen. " + NO_MATH + "Lass Höflichkeiten, Wiederholungen und "
+    "Nebensächliches weg. Höchstens etwa 400 Wörter. Antworte nur mit der Zusammenfassung.")
+STEPS_PROMPT = (  # frühere Schritte einer langen Antwort
+    "Du fasst die bisherigen Arbeitsschritte eines KI-Assistenten an einer Aufgabe zusammen, damit er ohne die alten "
+    "Nachrichten nahtlos weiterarbeiten kann. Schreibe auf Deutsch, sachlich und knapp in Stichpunkten: was erledigt "
+    "ist, welche Dateien er angelegt oder geändert hat (mit Pfad), was er herausgefunden hat (Fakten, Zahlen, Namen, "
+    f"Fehlermeldungen), was nicht geklappt hat und was noch offen ist. {NO_MATH}Lass Wiederholungen und "
+    "Nebensächliches weg. Höchstens etwa 400 Wörter. Antworte nur mit der Zusammenfassung.")
+STEPS_NOTE = ("[Deine bisherigen Schritte zu dieser Aufgabe, aus Platzgründen zusammengefasst – arbeite danach weiter. "
+              "Fehlen dir Einzelheiten daraus, lies sie neu nach.]\n\n{summary}")
 SYSTEM_NOTE = ("Zusammenfassung des früheren Teils dieser Unterhaltung – die älteren Nachrichten wurden aus "
                "Platzgründen zusammengefasst. Fehlen dir Einzelheiten daraus, frag kurz nach.\n\n{summary}")
 FALLBACK = "(Ältere Nachrichten wurden weggelassen, weil der Kontext voll war; eine Zusammenfassung war nicht möglich.)"
 FULL_NOTE = "Kontextfenster an kritischer Grenze. Konversation wird nun komprimiert, um den Chat fortführen zu können."
 ROLES = {"user": "Nutzer", "assistant": "Assistent", "tool": "Werkzeug-Ergebnis"}
 KEEP_HEAD = 800                        # compact: so viel bleibt von älteren Werkzeug-Ergebnissen
-COMPACT_STEP = 1 / 3                   # compact kürzt in Stufen dieses Anteils am Budget
+COMPACT_STEP = 2 / 3                   # compact kürzt in Stufen dieses Anteils am Budget; jede kostet neues Einlesen
 TIME_FMT = "%Y-%m-%d %H:%M"  # „_time“ einer Nutzernachricht
 TIME_NOTE = "Datum und Uhrzeit stehen am Ende jeder Nachricht des Nutzers."  # im System-Prompt
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
@@ -141,6 +154,12 @@ def cap_tools(messages: list, newest: int | None = None, older: int = 300) -> li
     return out
 
 
+def _plan(messages: list) -> str:
+    """Der letzte Arbeitsplan des Modells darin."""
+    return next((m["content"] for m in reversed(messages) if m.get("role") == "tool"
+                 and (m.get("content") or "").startswith(arbeitsplan.TITLE)), "")
+
+
 def limit(n_ctx: int, max_tokens: int) -> int:
     """Ab so vielen Tokens im Verlauf wird zusammengefasst."""
     reserve = min(max(0, max_tokens or 0), int(n_ctx * ANSWER_SHARE))
@@ -160,6 +179,27 @@ def with_summary(system: str, summary: str | None) -> str:
         return system
     note = SYSTEM_NOTE.format(summary=summary.strip())
     return f"{system}\n\n{note}" if system else note
+
+
+def with_steps(question: dict, steps: str | None) -> dict:
+    """Die Frage, dahinter die zusammengefassten Schritte der Antwort darauf."""
+    if not steps:
+        return question
+    return {**question, "content": f"{question.get('content') or ''}\n\n{STEPS_NOTE.format(summary=steps.strip())}"}
+
+
+def without_done(history: list, api_msgs: list) -> tuple[list[int], list]:
+    """(Stellen im Verlauf, Nachrichten) ohne die Schritte, die eine lange Antwort schon zusammengefasst hat."""
+    at, msgs = [], []
+    for i, m in enumerate(history):
+        if m.get("_steps_before"):
+            asked = next((k for k in range(len(at) - 1, -1, -1) if history[at[k]].get("role") == "user"), None)
+            if asked is not None:
+                del at[asked + 1:], msgs[asked + 1:]
+                msgs[asked] = with_steps(api_msgs[at[asked]], m["_steps_before"])
+        at.append(i)
+        msgs.append(api_msgs[i])
+    return at, msgs
 
 
 def _text(m: dict) -> str:
@@ -215,7 +255,7 @@ def _summarize_once(base_url: str, previous: str | None, part: str, max_out: int
 def summarize(base_url: str, previous: str | None, old: list, n_ctx: int, stop,
               prompt: str = SUMMARY_PROMPT) -> str | None:
     """Zusammenfassung von previous + old, langes old stückweise. None = abgebrochen."""
-    max_out = max(200, min(SUMMARY_TOKENS, int(n_ctx * 0.15)))
+    max_out = max(200, min(SUMMARY_TOKENS, int(n_ctx * 0.15)), min(SUMMARY_MAX, n_ctx // 10))
     piece_chars = max(3000, int(n_ctx * 0.35 * 3))  # ~35 % des Kontexts je Durchgang
     pieces, cur = [], ""
     for line in (_line(m) for m in old):
@@ -235,16 +275,20 @@ def summarize(base_url: str, previous: str | None, old: list, n_ctx: int, stop,
 
 class Window:
     """Was vom Verlauf für eine Antwort ans Modell geht: begin() vor dem Senden, prepare() vor jedem Schritt, overflow()
-    bei „Kontext voll“ mitten in der Antwort. report(art, daten): "compress", "compressed", "context_full", "info"."""
+    bei „Kontext voll“ mitten in der Antwort. report(art, daten): "compress", "compressed" (Verlauf), "steps" (Schritte
+    dieser Antwort), "context_full", "info"."""
 
     def __init__(self, base_url: str, system: str, history: list, api_msgs: list, tools: list | None,
                  n_ctx: int | None, max_tokens: int, image_tokens: int, stop, report, auto: bool = True,
                  budget: int | None = None, prompt: str = SUMMARY_PROMPT):
-        self.base_url, self.system, self.history, self.api_msgs = base_url, system, history, api_msgs
+        self.base_url, self.system = base_url, system
+        self.at, self.api_msgs = without_done(history, api_msgs)
+        self.history = [history[i] for i in self.at]
         self.tools, self.n_ctx, self.max_tokens, self.image_tokens = tools, n_ctx, max_tokens, image_tokens
         self.stop, self.report, self.auto, self.budget, self.prompt = stop, report, auto, budget, prompt
-        self.start, self.summary = latest_summary(history)
+        self.start, self.summary = latest_summary(self.history)
         self.head = 0  # so viele Nachrichten am Anfang stammen aus dem Verlauf
+        self.done, self.steps, self.plan = 0, None, ""  # so viele danach sind zusammengefasst: Text, letzter Plan
         self.newest_cap = None    # nach „Kontext voll“: Zeichen für das neueste Werkzeug-Ergebnis
         self.warned = False
 
@@ -261,7 +305,7 @@ class Window:
         """Startliste für run_conversation; fasst vorher zusammen, wenn der Verlauf zu voll ist."""
         msgs = self._head()
         if self.auto and self.n_ctx and len(self.history) - self.start >= 2:
-            total, per = measure(self.base_url, msgs, self.tools, self.image_tokens)
+            total, per = measure(self.base_url, self._fitted(msgs), self.tools, self.image_tokens)
             lim = limit(self.n_ctx, self.max_tokens)
             if total > lim:
                 boundary = self._boundary(msgs, total, per, lim)
@@ -272,11 +316,11 @@ class Window:
 
     def ahead(self) -> list | None:
         """Was vor der nächsten Nachricht feststeht; None, wenn vorher zusammengefasst würde."""
-        msgs = self._head()
+        msgs = self._fitted(self._head())
         if self.auto and self.n_ctx and measure(self.base_url, msgs, self.tools, self.image_tokens)[0] > limit(
                 self.n_ctx, self.max_tokens):
             return None
-        return compact(msgs, self.budget) if self.budget else msgs
+        return msgs
 
     def _boundary(self, msgs: list, total: int, per: list, lim: int) -> int | None:
         """Ab dieser Nachricht bleibt alles vollständig: so viele, wie passen, mindestens die letzte des Nutzers.
@@ -295,18 +339,21 @@ class Window:
 
     def _compress(self, boundary: int) -> bool:
         """Bis boundary zusammenfassen. False = abgebrochen."""
-        self.report("compress", None)
-        try:
-            new = summarize(self.base_url, self.summary, self.api_msgs[self.start:boundary], self.n_ctx or 4096,
-                            self.stop, self.prompt)
-        except Exception as e:  # dann fallen die ältesten Nachrichten weg
-            self.report("info", f"Zusammenfassen nicht möglich ({e}) – die älteren Nachrichten werden weggelassen.")
-            new = (self.summary.strip() + "\n\n" if self.summary else "") + FALLBACK
+        new = self._summarize(self.summary, self.api_msgs[self.start:boundary], self.prompt)
         if new is None:
             return False
         self.start, self.summary = boundary, new
-        self.report("compressed", (boundary, new, boundary))
+        self.report("compressed", (self.at[boundary], new, self.at[boundary]))
         return True
+
+    def _summarize(self, previous: str | None, old: list, prompt: str) -> str | None:
+        """None = abgebrochen."""
+        self.report("compress", prompt is STEPS_PROMPT)
+        try:
+            return summarize(self.base_url, previous, old, self.n_ctx or 4096, self.stop, prompt)
+        except Exception as e:  # dann fallen die ältesten Nachrichten weg
+            self.report("info", f"Zusammenfassen nicht möglich ({e}) – die älteren Nachrichten werden weggelassen.")
+            return (previous.strip() + "\n\n" if previous else "") + FALLBACK
 
     def compress_now(self) -> bool:
         """Alles vor der laufenden Frage zusammenfassen, z. B. bevor das Modell für ein Bild entladen wird."""
@@ -316,20 +363,84 @@ class Window:
         return self._compress(current)
 
     def prepare(self, messages: list) -> list:
-        send = self._head() + messages[self.head:]
-        if self.budget:
-            send = compact(send, self.budget)
-        if self.newest_cap:
-            send = cap_tools(send, self.newest_cap)
+        send = self._sent(messages)
+        while len(messages) > self.head and self._crowded(send) and self._shrink(messages):
+            send = self._sent(messages)
         return send
+
+    def _sent(self, messages: list) -> list:
+        """Der Verlauf und was von der laufenden Antwort noch mitgeht."""
+        head = self._head()
+        head[-1] = with_steps(head[-1], self._done_text())
+        return self._fitted(head + messages[self.head + self.done:])
+
+    def _fitted(self, msgs: list) -> list:
+        if self.budget:
+            msgs = compact(msgs, self.budget)
+        return cap_tools(msgs, self.newest_cap) if self.newest_cap else msgs
+
+    def _crowded(self, send: list) -> bool:
+        """Bleibt für den nächsten Schritt zu wenig Platz? Genau gezählt wird nur, wenn es knapp sein kann."""
+        if not (self.auto and self.n_ctx):
+            return False
+        lim = limit(self.n_ctx, self.max_tokens)
+        most = sum(len(_text(m)) // 2 + len(m.get("_image_files") or []) * self.image_tokens for m in send)
+        most += len(json.dumps(self.tools, ensure_ascii=False)) // 2 if self.tools else 0
+        return most > lim and measure(self.base_url, send, self.tools, self.image_tokens)[0] > lim
+
+    def _shrink(self, messages: list, err=None) -> bool:
+        """Mitten in der Antwort Platz schaffen: alles vor der Frage zusammenfassen, sonst die früheren Schritte. err:
+        Der Server hat schon abgelehnt. False: geht nicht, oder abgebrochen."""
+        current = len(self.history) - 1  # die Nutzernachricht dieser Antwort
+        if current > self.start:  # ältere Runden vorhanden
+            self._warn(err)
+            return self._compress(current)
+        send = self._sent(messages)
+        first = 1 + len(self.api_msgs) - self.start  # davor System-Prompt und Verlauf
+        cut = self._cut(send, first, err)
+        if not cut:
+            return False
+        self._warn(err)
+        new = self._summarize(self.steps, [self.api_msgs[-1]] + send[first:cut], STEPS_PROMPT)
+        if new is None:
+            return False
+        old, self.steps = self.head + self.done, new
+        self.done += cut - first
+        kept = self.head + self.done
+        # der Arbeitsplan bleibt im Wortlaut, solange kein neuerer folgt
+        self.plan = "" if _plan(messages[kept:]) else _plan(messages[old:kept]) or self.plan
+        messages[old] = {k: v for k, v in messages[old].items() if k != "_steps_before"}
+        messages[kept] = {**messages[kept], "_steps_before": self._done_text()}
+        self.report("steps", self._done_text())
+        return True
+
+    def _done_text(self) -> str | None:
+        return f"{self.steps}\n\n{self.plan}".strip() if self.steps else None
+
+    def _cut(self, send: list, first: int, err) -> int | None:
+        """Ab hier bleiben die Schritte vollständig: so viele, wie passen, mindestens der letzte. None: nichts davor,
+        oder es machte zu wenig frei."""
+        n_ctx = self.n_ctx or err and err.n_ctx or 4096
+        total, per = measure(self.base_url, send, self.tools, self.image_tokens)
+        lim = limit(n_ctx, self.max_tokens)
+        keep_budget = int(lim * TARGET) - (total - sum(per[first:])) - min(SUMMARY_TOKENS, int(n_ctx * 0.15))
+        cut, kept = None, 0
+        for i in range(len(send) - 1, first, -1):
+            kept += per[i]
+            if send[i].get("role") == "assistant":
+                if cut is None or kept <= keep_budget:
+                    cut = i
+                if kept > keep_budget:
+                    break
+        return cut if cut and (err or sum(per[first:cut]) > lim * WORTH) else None
 
     def overflow(self, messages: list, send: list, err) -> list | None:
         if self.stop.is_set():
             return None
-        current = len(self.history) - 1  # die Nutzernachricht dieser Antwort
-        if self.auto and current > self.start:  # ältere Runden vorhanden
-            self._warn(err)
-            return self.prepare(messages) if self._compress(current) else None
+        if self.auto and self._shrink(messages, err):
+            return self.prepare(messages)
+        if self.stop.is_set():
+            return None
         # sonst die Werkzeug-Ergebnisse dieser Antwort stärker kürzen, bis 30 % des Kontexts frei sind
         n_ctx = err.n_ctx or self.n_ctx or 4096
         n_prompt = err.n_prompt or int(n_ctx * 1.2)
@@ -347,6 +458,6 @@ class Window:
         return self.prepare(messages)
 
     def _warn(self, err):
-        if not self.warned:
+        if err and not self.warned:
             self.warned = True
             self.report("context_full", (err.n_prompt, err.n_ctx))

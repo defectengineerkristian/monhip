@@ -2469,7 +2469,7 @@ class RoomMode:
                 self.app._draw_meter()
                 self._fill_members()
             elif kind in ("content", "tool_call", "tool_result", "error", "done", "assistant_start", "compress",
-                          "compressed", "context_full", "info", "asked", "image_phase"):
+                          "compressed", "steps", "context_full", "info", "asked", "image_phase"):
                 if loc["think"] is not None and kind != "tool_result":
                     v.think_end(loc["think"])
                     loc["think"] = None
@@ -2486,11 +2486,17 @@ class RoomMode:
                     v.note(tr('Fehler: {0}', payload), "error")
                 elif kind == "compress":
                     v.hide_pending()
-                    v.show_pending(tr('Fasse ältere Unterhaltung zusammen …'))
+                    v.show_pending(tr('Fasse frühere Schritte zusammen …') if payload else
+                                   tr('Fasse ältere Unterhaltung zusammen …'))
                 elif kind == "compressed":
                     self._add_summary(payload, loc.get("id"))
                     v.hide_pending()
                     v.think_static(payload["text"], self.app._summary_title(payload["count"]), icon="≡")
+                    v.show_pending(tr('denkt nach …'))
+                elif kind == "steps":
+                    v.hide_pending()
+                    v.think_static(payload, tr('Frühere Schritte zusammengefasst'), icon="≡")
+                    v.show_pending(tr('denkt nach …'))
                 elif kind == "context_full":
                     v.hide_pending()
                     v.note(context.FULL_NOTE, "warn")

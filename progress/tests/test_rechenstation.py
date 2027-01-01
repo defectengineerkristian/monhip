@@ -588,6 +588,23 @@ class RemoteWork(StationBase):
             self.assertNotIn("Äpfel Äpfel", json.dumps(body["messages"], ensure_ascii=False))
             self.assertEqual(body["thinking_budget_tokens"], 256 * 2 // 3)
 
+    def test_steps_before_an_error_are_kept(self):
+        class Crashing(ScriptedLlama):
+            def do_POST(self):
+                if sum(path == "/v1/chat/completions" for _m, path, *_rest in FakeLlama.seen) < 2:
+                    return super().do_POST()
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        worker, dev, _ws = self.start_worker()
+        self.llama.RequestHandlerClass = Crashing
+        self.assertTrue(self.srv.send(dev, {"typ": "aufgabe", "id": "j1", "text": "Lege bericht.txt an"}))
+        self.assertTrue(self.done.wait(30), self.events)
+        self.assertTrue(next(e["fehler"] for e in self.events if e.get("typ") == "fertig"))
+        self.assertEqual([m["role"] for m in worker.history], ["user"] + ["assistant", "tool"] * 2)
+        self.assertTrue(self.save.called)
+
     def test_levels_of_the_pcs_model_are_used(self):
         info = {**self.srv.loaded(), "stufen": ["off", "low", "high"], "stufe": "high"}
         self.srv.loaded = lambda: info

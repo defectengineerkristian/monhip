@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.8
+## v0.1.9
 - 01.01.2027: „Browser startet …“ liegt unter Windows nicht mehr über der Seite, wenn du eine neue Adresse oder einen
   neuen Tab öffnest oder den Browser wieder aufklappst.
 - 01.01.2027: Die Breite des Browsers in der Seitenleiste stellst du jetzt selbst ein: Zieh die Kante zum Chat mit der

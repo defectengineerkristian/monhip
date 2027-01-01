@@ -131,6 +131,31 @@ class RealBrowser(unittest.TestCase):
         self.until(lambda: "Browser" == self.read(second)["title"], "Startseite kam nicht")
         self.assertEqual(self.tabs(), [second])
 
+    def test_closing_the_visible_tab(self):
+        """Ohne Nummer gilt dann sofort ein anderer: Das Modell schließt und liest manchmal in einem Zug."""
+        self.open("eins")
+        second = self.host.request("new")["tab"]
+        self.host.request("show", tab=second)
+        self.host.request("close", tab=second)
+        self.assertIn("Seite eins", self.host.request("read")["text"])
+
+    def test_back(self):
+        back = lambda: self.host.request("back", tab=self.tab)["result"]  # noqa: E731
+        new = self.host.request("new")["tab"]
+        self.host.request("close", tab=self.tab)  # ein frischer Tab: vor der ersten Seite nur die Startseite
+        self.tab = new
+        self.open("eins")
+        self.open("zwei")
+        self.click(self.tab, "Weiter")
+        self.assertIn("Seite drei", self.read(self.tab)["text"])
+        self.assertEqual(back(), "ok")
+        self.assertIn("Seite zwei", self.read(self.tab)["text"])
+        self.assertTrue(self.click(self.tab, "Weiter")["navigated"])  # die Seite ist wieder voll bedienbar
+        self.assertEqual([back(), back()], ["ok", "ok"])
+        self.assertIn("Seite eins", self.read(self.tab)["text"])
+        self.assertEqual(back(), "none")
+        self.assertIn("Seite eins", self.read(self.tab)["text"])
+
     def test_links_open_in_new_tabs(self):
         self.open("eins")
         out = self.click(self.tab, "Zwei öffnen")

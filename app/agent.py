@@ -105,9 +105,9 @@ class Agent:
                  share_files: bool = False, expert=None, expert_start=None, notes=None, room=None,
                  git: bool = False, always_ask: bool = True, ask_every: bool = False, groups: dict | None = None,
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
-                 audiobook: bool = False, network: bool = False, send_file=None, videos: str = "",
-                 devices: bool = False, system_info: bool = False, attached=None, ask_user=None, own=None,
-                 approve=None):
+                 browser_tor: bool = False, audiobook: bool = False, network: bool = False, send_file=None,
+                 videos: str = "", devices: bool = False, system_info: bool = False, attached=None, ask_user=None,
+                 own=None, approve=None):
         self.confirm = confirm              # confirm(titel, text) → "yes" | "no" | "all", blockiert bis zur Antwort
         self.groups = {g: bool((groups or {}).get(g, True)) for g in texte.TOOL_GROUPS}
         # Teamwork: always_ask=False („Alles erlauben“) fragt auch in _ask_always nicht, ask_every („Strikt“) vor jeder
@@ -155,6 +155,7 @@ class Agent:
         # dann geht das Web nur über ihn (der Nutzer sieht mit)
         self.browser_only = bool(self.browser) and (browser_only or bool(getattr(self.browser, "is_open",
                                                                                   lambda: False)()))
+        self.browser_tor = browser_tor      # es gäbe ihn, aber nicht über Tor
         self.control = bool(control and vision)
         self._controlled: set[int] = set()      # in dieser Antwort erlaubte …
         self._refused: set[int] = set()         # … und abgelehnte Fenster
@@ -251,6 +252,8 @@ class Agent:
         add(self.repo, texte.GIT_PROMPT)
         add(self.web and not self.browser_only, texte.WEB_PROMPT)
         add(bool(self.browser), texte.BROWSER_OPEN_PROMPT if self.browser_only else texte.BROWSER_PROMPT)
+        add(self.web and self.browser_tor, texte.BROWSER_TOR_PROMPT)
+        add(self.web and self.commands and web.tor_enabled(), texte.TOR_PROMPT)
         add(self.files and self.vision, texte.VISION_PROMPT)
         add("take_screenshot", texte.SCREEN_PROMPT)
         add("fenster_bedienen", texte.CONTROL_PROMPT)
@@ -729,6 +732,9 @@ class Agent:
         if not self._ok(tr('Im Browser eingeben?'), self.browser.describe(nr, tab) + "\n\n" + str(text)):
             return "Vom Nutzer abgelehnt."
         return self.browser.type(nr, text, enter, tab)
+
+    def tool_browser_zurueck(self, tab=None):
+        return self.browser.back(tab)
 
     def tool_browser_tabs(self, aktion, tab=None):
         return self.browser.tabs(aktion, tab)

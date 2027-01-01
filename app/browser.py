@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import plattform
+import web
 from fehler import ToolError
 from i18n import tr
 
@@ -115,8 +116,12 @@ def start_page(colors: dict) -> str:
     esc = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")  # noqa: E731
     return START_HTML.format(
         title=esc(tr('Browser')), placeholder=esc(tr('Suchen oder Adresse eingeben')), go=esc(tr('Los')),
-        hint=esc(tr('Das Modell kann hier Seiten öffnen, lesen und bedienen – frag im Chat zum Beispiel „Googel nach …“ '
-                    'oder „Öffne …“. Anmeldungen und Captchas erledigst du selbst, danach oben „Fertig – weiter“.')),
+        hint=esc(tr('Das Modell benutzt diesen Browser gerade nicht: Er geht direkt ins Netz, eingestellt ist aber die '
+                    'Suche über Tor. Ändern kannst du das in den Einstellungen unter „Werkzeuge“ bei „Suchen über“.')
+                 if web.tor_enabled() else
+                 tr('Das Modell kann hier Seiten öffnen, lesen und bedienen – frag im Chat zum Beispiel „Googel '
+                    'nach …“ oder „Öffne …“. Anmeldungen und Captchas erledigst du selbst, danach oben '
+                    '„Fertig – weiter“.')),
         scheme="dark" if colors["dark"] else "light",
         **{k: colors[k] for k in ("bg", "fg", "muted", "border", "surface", "accent", "accent_fg")})
 

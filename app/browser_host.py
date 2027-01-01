@@ -176,6 +176,8 @@ class Tab:
             return {"ready": self.settle(float(cmd.get("timeout", SETTLE_TIMEOUT)))}
         if op == "read":
             return {**json.loads(self.js(READ_JS) or "{}"), "tab": self.number, "tabs": self.tabs.overview()}
+        if op == "back":
+            return {"result": "ok" if self.back() else "none"}
         if op == "click":
             return self.act(CLICK_JS % int(cmd["nr"]))
         if op == "type":
@@ -193,6 +195,27 @@ class Tab:
         """Zurück, vor, neu laden oder eine Adresse – ohne zu warten, auch mitten im Laden."""
         code = {"back": "history.back()", "forward": "history.forward()", "reload": "location.reload()"}.get(where)
         self.js(code) if code else self.win.load_url(where)
+
+    def back(self) -> bool:
+        """Eine Seite zurück und warten. False: Davor war keine, der Tab bleibt auf seiner Seite."""
+        before, since, end = self.where(), self.loads, time.monotonic() + CLICK_SETTLE
+        self.js("history.back()")
+        while (now := self.where()) in ("", before) and self.loads == since:
+            if self.closed or time.monotonic() > end:
+                return False
+            time.sleep(0.05)
+        if now == "about:blank":  # die Startseite
+            self.navigate(lambda: self.js("history.forward()"), SETTLE_TIMEOUT)
+            return False
+        self.settle()
+        return True
+
+    def where(self) -> str:
+        """Adresse der Seite; leer, solange gerade gewechselt wird."""
+        try:
+            return self.js("location.href") or ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def home(self):
         self.win.load_html(self.tabs.start_page() or "")
@@ -310,6 +333,12 @@ class Tabs:
     def of(self, win) -> Tab | None:
         return next((tab for tab in list(self.all.values()) if tab.win is win), None)
 
+    def find(self, number: int | None) -> Tab | None:
+        """Ohne Nummer der sichtbare Tab; wurde der gerade geschlossen, der neueste."""
+        if number:
+            return self.all.get(number)
+        return self.all.get(self.shown) or next(reversed(list(self.all.values())), None)
+
     def overview(self) -> list[dict]:
         return [{"tab": tab.number, "title": tab.title, "url": tab.address} for tab in list(self.all.values())]
 
@@ -356,7 +385,7 @@ class Tabs:
                 url.startswith(("http://", "https://"))):
             full = len(self.all) >= self.options["limit"]
             # eigener Thread: aus dem Hauptthread (GTK) legt pywebview keine weiteren Fenster an
-            threading.Thread(target=(opener or self.all[self.shown]).go if full else self.create,
+            threading.Thread(target=(opener or self.find(None)).go if full else self.create,
                              args=(url,) if full else (url, opener), daemon=True).start()
 
     def show(self, tab: Tab):
@@ -404,8 +433,8 @@ class Tabs:
                 continue
             if cmd.get("op") == "quit":
                 break
-            tab = self.all.get(cmd.get("tab") or self.shown)
-            if tab and cmd.get("op") in ("open", "settle", "read", "click", "type"):
+            tab = self.find(cmd.get("tab"))
+            if tab and cmd.get("op") in ("open", "settle", "read", "back", "click", "type"):
                 tab.submit(cmd)
             elif tab and cmd.get("op") == "go":
                 threading.Thread(target=tab.go, args=(cmd["where"],), daemon=True).start()
@@ -424,7 +453,7 @@ class Tabs:
             send(id=cmd["id"], **answer)
 
     def handle(self, cmd: dict) -> dict:
-        op, tab = cmd.get("op"), self.all.get(cmd.get("tab") or self.shown)
+        op, tab = cmd.get("op"), self.find(cmd.get("tab"))
         if op == "decline":  # gilt für neue Tabs
             self.script = cookiehinweise.SCRIPT if cmd.get("on") else ""
             return {}

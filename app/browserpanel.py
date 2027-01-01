@@ -554,6 +554,11 @@ class BrowserTools:
         _out, number = self._act("type", tab, nr=int(nr), text=str(text), enter=bool(enter))
         return "Eingegeben." + (f"\n\n{self.read(tab=number)}" if enter else "")
 
+    def back(self, tab=None) -> str:
+        """Eine Seite zurück, wie der Knopf in der Leiste."""
+        out, number = self._act("back", tab)
+        return ("Davor war hier keine andere Seite.\n\n" if out.get("result") == "none" else "") + self.read(tab=number)
+
     def ask_user(self, message: str, stop: threading.Event | None = None) -> str:
         """Hinweis zeigen und warten, bis der Nutzer „Fertig – weiter“ oder „Abbrechen“ drückt (oder gestoppt wird)."""
         self._ensure()

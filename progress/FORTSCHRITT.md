@@ -15,13 +15,17 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.6
+## v0.1.7
 - 01.01.2027: Die KI arbeitet ohne Höchstzahl an Schritten weiter, bis sie fertig ist oder du „Stopp“ drückst. Wird der
   Kontext dabei knapp, fasst Monhip ihre früheren Schritte zusammen, und sie macht danach weiter.
 - 01.01.2027: Auch sehr lange Antworten bleiben flüssig, und der Chat wird währenddessen gespeichert. Was du aufklappst,
   bleibt beim Lesen stehen, während die Antwort weiterläuft.
 - 01.01.2027: Um das Nachrichtenfeld herum ist wieder Platz, es ist so breit wie der Chat. Im schmalen Fenster ordnet
   sich auch die Kopfzeile wieder passend an.
+- 01.01.2027: Im Browser kann die KI jetzt auch eine Seite zurückgehen. Schließt sie einen Tab, geht es sofort in einem
+  anderen weiter.
+- 01.01.2027: Suchst du über Tor, sagen dir Startseite und KI, dass sie den Browser dann nicht benutzt. Außerdem ist sie
+  angewiesen, Webseiten nicht mit Befehlen an Tor vorbei abzurufen.
 
 ## v0.1.6
 - 31.12.2026: Ist etwas unklar, fragt die KI mitten in der Arbeit nach – mit fertigen Antworten zum Anklicken oder mit

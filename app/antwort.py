@@ -255,7 +255,8 @@ class AntwortMixin:
                      groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
                      # über Tor nie: dieser Browser ginge direkt ins Netz
                      browser=self.browser_tools if web_access and browser.available() and not tor else None,
-                     browser_only=self.web_browser_var.get() and not tor, audiobook=files, network=net,
+                     browser_only=self.web_browser_var.get() and not tor, browser_tor=tor and browser.available(),
+                     audiobook=files, network=net,
                      devices=dev, system_info=sysinfo, attached=self._attached_files, ask_user=self.question.ask,
                      own=own, approve=lambda title, text: self._confirm_from_worker(title, text, release=True))
 

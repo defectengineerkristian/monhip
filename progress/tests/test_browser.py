@@ -24,6 +24,7 @@ import browser
 import browserpanel
 import icons
 import themes
+import web
 import werkzeugtexte
 from fehler import ToolError
 from i18n import tr
@@ -262,6 +263,15 @@ class Tools(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "Nummer eines Tabs"):
             tools.read(tab="zwei")
 
+    def test_back(self, _available):
+        tools, panel = self.tools(back={"result": "ok"})
+        panel.tabs.append(browserpanel.Tab(2, None))
+        self.assertTrue(tools.back(2).startswith("Offene Tabs: 1 „"))
+        self.assertEqual(panel.host.calls, [("back", {"tab": 2}), ("read", {"tab": 2})])
+        self.assertEqual((panel.shown, tools.tab), (2, 2))  # der Nutzer sieht mit
+        tools, _panel = self.tools(back={"result": "none"})
+        self.assertTrue(tools.back().startswith("Davor war hier keine andere Seite.\n\nSeite: "))
+
     def test_links_into_new_tabs(self, _available):
         tools, panel = self.tools(click={"result": "ok", "opened": [7]})
         panel.tabs.append(browserpanel.Tab(7, None, 1))
@@ -309,7 +319,8 @@ class AgentTools(unittest.TestCase):
         tools.is_open.return_value = False
         names = lambda a: {t["function"]["name"] for t in a.tools}  # noqa: E731
         with_web = agent.Agent(lambda *a: "yes", web_access=True, browser=tools)
-        self.assertLessEqual({"browser_oeffnen", "browser_tabs", "browser_nutzer_fragen"}, names(with_web))
+        self.assertLessEqual({"browser_oeffnen", "browser_zurueck", "browser_tabs", "browser_nutzer_fragen"},
+                             names(with_web))
         self.assertIn(werkzeugtexte.BROWSER_TABS, with_web.system_prompt())
         self.assertIn("browser_nutzer_fragen", with_web.system_prompt())
         self.assertIn("googeln", with_web.system_prompt())  # Suchen und Seiten zeigen: im Browser
@@ -327,6 +338,20 @@ class AgentTools(unittest.TestCase):
         self.assertFalse(names(agent.Agent(lambda *a: "yes", web_access=False, browser=tools)) & {"browser_oeffnen"})
         self.assertFalse(names(agent.Agent(lambda *a: "yes", web_access=True)) & {"browser_oeffnen"})
 
+    def test_over_tor(self):
+        """Der Browser ginge direkt ins Netz: Das Modell bekommt ihn nicht, weiß aber, woran es liegt."""
+        a = agent.Agent(lambda *a: "yes", web_access=True, browser_tor=True)
+        self.assertFalse([t for t in a.tools if t["function"]["name"].startswith("browser_")])
+        self.assertIn(werkzeugtexte.BROWSER_TOR_PROMPT, a.system_prompt())
+        self.assertNotIn(werkzeugtexte.BROWSER_TOR_PROMPT,
+                         agent.Agent(lambda *a: "yes", web_access=True).system_prompt())
+        self.addCleanup(web.use_tor, False)
+        for tor, hint in ((True, "benutzt diesen Browser gerade nicht"), (False, "kann hier Seiten öffnen")):
+            web.use_tor(tor)
+            self.assertIn(hint, browser.start_page(themes.THEMES["dark"]))
+            a = agent.Agent(lambda *a: "yes", web_access=True, commands=True)
+            self.assertEqual(werkzeugtexte.TOR_PROMPT in a.system_prompt(), tor)  # Befehle gingen an Tor vorbei
+
     def test_click_and_type_ask_first(self):
         tools = mock.Mock()
         tools.is_open.return_value = False
@@ -342,6 +367,8 @@ class AgentTools(unittest.TestCase):
         self.assertEqual(a.execute("browser_lesen", "{}"), "Seite")  # lesen fragt nicht
         a.execute("browser_oeffnen", json.dumps({"url": "example.org", "neuer_tab": True}))
         tools.open.assert_called_once_with("example.org", True)
+        tools.back.return_value = "Liste"
+        self.assertEqual(a.execute("browser_zurueck", "{}"), "Liste")
         tools.tabs.return_value = "Offene Tabs: 1 „Seite“"
         self.assertEqual(a.execute("browser_tabs", json.dumps({"aktion": "zeigen"})), "Offene Tabs: 1 „Seite“")
         self.assertEqual(len(asked), 2)

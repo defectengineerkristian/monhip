@@ -914,6 +914,7 @@ class EinstellungenMixin:
         self.route_var.set(route_labels()[key])
         self.cfg["web_route"] = key
         web.use_tor(key == "tor")
+        self.browser.host.write_start_page(self.theme.pal)  # sagt, ob das Modell den Browser benutzt
         if key != "tor":
             if self._tor_job:
                 self._tor_job.set()

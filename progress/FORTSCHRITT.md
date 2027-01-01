@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.7
+## v0.1.8
 - 01.01.2027: Diktate und Aufnahmen schreibt jetzt Cohere Transcribe 2 Nano ab statt Whisper, ohne „ähm“ und ohne
   Grafikspeicher, auch unter Linux und macOS. Das Modell lädst du beim ersten Diktat einmal herunter.
 - 01.01.2027: Bei Stille erfindet die Spracherkennung keinen Text mehr, und in langen Aufnahmen gehen keine Sätze mehr

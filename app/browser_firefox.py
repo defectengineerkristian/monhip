@@ -202,9 +202,8 @@ MAIN_JS = r"""
   const show = file => {
     const at = files.indexOf(file), {error, target} = file, total = file.hasProgress ? file.totalBytes : 0;
     if (at < 0) return;
-    const cut = file.succeeded && target.size < total;  // die Verbindung riss ab, für Firefox ist die Datei fertig
     tell('file', {file: at, got: file.succeeded ? target.size : file.currentBytes, total,
-      state: file.canceled ? 'canceled' : error || cut ? 'failed' : file.succeeded ? 'done' : 'running',
+      state: file.canceled ? 'canceled' : error ? 'failed' : file.succeeded ? 'done' : 'running',
       problem: error?.becauseTargetFailed ? 'disk' : error?.becauseBlocked ? 'blocked' : ''});
   };
   const list = Downloads.getList(Downloads.ALL);

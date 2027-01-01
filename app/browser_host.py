@@ -557,6 +557,8 @@ class Saving:
 
     def update(self, state: str, got: int = 0, total: int = 0, problem: str = ""):
         """state: running, done, failed oder canceled"""
+        if state == "done" and got < total:  # die Verbindung riss ab, für den Browser ist die Datei trotzdem fertig
+            state = "failed"
         if self.state == "running" and (state != "running" or time.monotonic() - self.sent >= PROGRESS):
             self.state, self.sent = state, time.monotonic()
             send(event="file", file=self.number, path=self.path, state=state, got=max(0, got), total=max(0, total),

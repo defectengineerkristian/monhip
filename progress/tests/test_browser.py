@@ -359,8 +359,9 @@ class HostTabs(unittest.TestCase):
             file.update("running", 6, 9)
             file.update("done", 9, 9)
             file.update("failed")  # zu spät
+            host.Tabs({}).save("b.zip", None).update("done", 4, 9)  # die Verbindung riss ab
         self.assertEqual([(c.kwargs["file"], c.kwargs["state"], c.kwargs["got"]) for c in send.call_args_list],
-                         [(1, "running", 0), (1, "running", 6), (1, "done", 9)])
+                         [(1, "running", 0), (1, "running", 6), (1, "done", 9), (1, "running", 0), (1, "failed", 4)])
 
     def test_a_free_name(self):
         webkit = load_webkit()

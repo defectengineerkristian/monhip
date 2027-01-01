@@ -247,6 +247,7 @@ class Design(unittest.TestCase):
     def check_error_log(self, app, root):
         """Ein unerwarteter Fehler steht kurz in der Statuszeile, der Knopf in den Einstellungen öffnet das Protokoll."""
         import protokoll
+        from i18n import tr
         with mock.patch.object(app, "_flash_status") as flash, mock.patch.object(protokoll, "record") as record:
             app.background(lambda: {}["fehlt"])
             app.background(lambda: open("gibt-es-nicht"))
@@ -255,7 +256,7 @@ class Design(unittest.TestCase):
                 time.sleep(0.01)
             app.on_error()
         self.assertEqual([type(call.args[0]) for call in record.call_args_list], [KeyError])
-        self.assertIn("Erweitert", flash.call_args.args[0])
+        self.assertIn(tr('Erweitert'), flash.call_args.args[0])
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(protokoll, "FILE", Path(tmp) / "fehler.log"), \
                 mock.patch("plattform.open_path") as opened, mock.patch("dialogs.showinfo") as info:
             app.error_log_btn.invoke()

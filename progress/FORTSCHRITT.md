@@ -22,6 +22,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   Chromium oder Brave an.
 - 01.01.2027: Der Browser speichert Downloads im Ordner „Downloads“ und zeigt ihren Stand. Strg+F sucht auf der Seite, F5
   lädt sie neu, und die rechte Maustaste öffnet ein Menü.
+- 01.01.2027: Unter Linux liest und bedient die KI auch Seiten, die fremde Skripte verbieten, etwa GitHub.
 - 01.01.2027: Links aus Antworten und Quellen öffnen im Browser der Seitenleiste, mit „Suchen über Tor“ also über Tor.
 - 01.01.2027: Die KI liest jetzt auch Webseiten, deren Adresse Umlaute oder Leerzeichen enthält.
 - 01.01.2027: Unerwartete Fehler stehen in einem Fehlerprotokoll, zu finden in den Einstellungen unter „Erweitert“. Es

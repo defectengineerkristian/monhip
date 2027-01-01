@@ -300,6 +300,7 @@ class WithPages(unittest.TestCase):
         for tab in self.tabs()[1:]:
             self.host.request("close", tab=tab)
         self.tab = self.tabs()[0]
+        self.host.request("show", tab=self.tab)  # wie die Seitenleiste
 
     def tabs(self) -> list[int]:
         return [tab["tab"] for tab in self.host.request("tabs")["tabs"]]

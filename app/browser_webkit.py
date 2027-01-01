@@ -2,6 +2,7 @@
 (browser_host.py), denn pywebview braucht den Hauptthread, den in Monhip schon Tk hat."""
 
 import itertools
+import json
 import os
 import sys
 import threading
@@ -14,6 +15,7 @@ import webview
 
 import browser_bedienung
 
+LOAD_WAIT = 20           # Sekunden, wie in pywebview
 open_outside = webbrowser.open
 
 
@@ -140,6 +142,27 @@ def hook_gtk(engine: WebKit):
         except gtk.glib.Error:
             return None
 
+    def evaluate(window, view, code: str):
+        """Wie evaluate_js von pywebview, nur ohne eval(): Das verbieten viele Seiten, und dann käme nie ein Ergebnis."""
+        done, found = threading.Event(), []
+
+        def finished(_view, task):
+            try:
+                value = finish_js(view, task)
+                found.append(value.to_json(0) if value else None)
+            finally:
+                done.set()
+
+        def start():
+            view.evaluate_javascript(script=code, length=-1, world_name=None, source_uri=None, cancellable=None,
+                                     callback=finished)
+
+        if not window.events.loaded.wait(LOAD_WAIT):
+            raise TimeoutError("Die Seite lädt nicht.")
+        gtk.glib.idle_add(start)
+        done.wait()
+        return json.loads(found[0]) if found and found[0] else None
+
     def message_box(self, text):
         """alert() in neueren Fassungen von pywebview, sonst kommt es als script-dialog"""
         tab = tabs.of(self.pywebview_window)
@@ -207,6 +230,7 @@ def hook_gtk(engine: WebKit):
         view = window.view = self.webview
         finder, menu = browser_bedienung.Finder(view), []
         window.finder = finder
+        window.evaluate_js = lambda code: evaluate(window, view, code)
         if view.get_context() not in watched:
             watched.append(view.get_context())
             view.get_context().connect("download-started", on_download)

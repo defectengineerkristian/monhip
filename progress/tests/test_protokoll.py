@@ -85,7 +85,7 @@ for error in (FileNotFoundError("weg"), ValueError("falsche Adresse"), Attribute
         out, log = self.run_code("raise RuntimeError('so geht das nicht')")
         self.assertIn("so geht das nicht", log)
         self.assertIn("RuntimeError: so geht das nicht", out)
-        self.assertIn(str(self.data / "fehler.log"), out)
+        self.assertIn(str((self.data / "fehler.log").resolve()), out)
 
     def test_crash_is_noted_next_time(self):
         _out, log = self.run_code("import faulthandler; faulthandler._sigsegv()")

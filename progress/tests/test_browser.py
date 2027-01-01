@@ -2,6 +2,7 @@
 ohne Netz: Adressen, Aufbereitung einer Seite fürs Modell, das Protokoll mit einem Ersatz-Browser-Prozess, Tabs, das
 Warten auf den Nutzer und die Werkzeuge des Modells: python -m unittest discover -s progress/tests -p test_browser.py"""
 
+import ctypes
 import gc
 import json
 import os
@@ -622,6 +623,21 @@ class Panel(unittest.TestCase):
             self.assertEqual(started, [tor])
             tor.on_event({"event": "tab", "tab": 2, "hwnd": 8, "front": True})  # Nachzügler des alten Browsers
             self.assertEqual(self.panel.tabs, [])
+
+    @unittest.skipUnless(sys.platform == "win32", "nur unter Windows liegt er im Fenster von Monhip")
+    def test_closing_does_not_wait_for_each_other(self):
+        """Die Fenster des Browsers schließen erst, wenn das von Monhip ihnen antwortet."""
+        window, answered = self.panel.view.winfo_id(), []
+
+        def stop():  # wie der Browser: fragt aus einem anderen Thread und wartet auf die Antwort
+            other = threading.Thread(target=lambda: answered.append(
+                ctypes.windll.user32.SendMessageTimeoutW(window, 0, 0, 0, 0, 2000, None)))
+            other.start()
+            other.join()
+
+        self.host.stop.side_effect = stop
+        self.panel.shutdown()
+        self.assertEqual(answered, [1])
 
     def test_opening_outside_warns_over_tor(self):
         self.addCleanup(web.use_tor, False)

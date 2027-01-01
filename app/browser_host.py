@@ -525,16 +525,8 @@ open_outside = webbrowser.open
 
 def hook_windows(tabs: Tabs):
     from webview.platforms import edgechromium
-    EdgeChrome, state = edgechromium.EdgeChrome, edgechromium._state
-    build, start, load = EdgeChrome.__init__, EdgeChrome.on_webview_ready, EdgeChrome.load_url
-
-    def private(self, *args):
-        """InPrivate: Nichts kommt auf die Platte. Nur beim Anlegen, sonst leerte pywebview je Tab alle Cookies."""
-        edgechromium._state = {**state, "private_mode": True}
-        try:
-            build(self, *args)
-        finally:
-            edgechromium._state = state
+    EdgeChrome = edgechromium.EdgeChrome
+    start, load = EdgeChrome.on_webview_ready, EdgeChrome.load_url
 
     def on_ready(self, sender, args):
         core, popup = sender.CoreWebView2 if args.IsSuccess else None, getattr(self, "popup", None)
@@ -584,8 +576,22 @@ def hook_windows(tabs: Tabs):
     EdgeChrome.on_webview_ready, EdgeChrome.on_new_window_request = on_ready, on_new_window
     EdgeChrome.load_url = load_url
     if tabs.proxy:
-        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = PROXY_FLAGS % tabs.proxy
-        EdgeChrome.__init__ = private
+        edgechromium.WebView2 = proxy_webview(edgechromium.WebView2, tabs.proxy)
+
+
+def proxy_webview(webview2, port: int):
+    """Für pywebview anstelle von WebView2: nur über den Proxy und InPrivate, damit nichts auf die Platte kommt. Die
+    Umgebungsvariable für die Schalter gilt nicht, wenn Monhip als Administrator läuft; mit private_mode löschte
+    pywebview bei jedem neuen Tab alle Cookies."""
+
+    class ProxyWebView2(webview2):
+        def EnsureCoreWebView2Async(self, *args):  # noqa: N802
+            options = self.CreationProperties
+            options.AdditionalBrowserArguments += " " + PROXY_FLAGS % port
+            options.set_IsInPrivateModeEnabled(True)
+            return super().EnsureCoreWebView2Async(*args)
+
+    return ProxyWebView2
 
 
 class ProxyWebKit:
@@ -610,6 +616,16 @@ def hook_gtk(tabs: Tabs):
     from webview.platforms import gtk
     webkit, View = gtk.webkit, gtk.BrowserView
     build, contexts = View.__init__, []
+    finish = webkit.WebView.evaluate_javascript_finish
+
+    def finish_js(view, task):
+        """Ohne Ergebnis, wenn die Seite gerade wechselt (etwa zur Fehlerseite): pywebview 5 wartete sonst für immer."""
+        try:
+            return finish(view, task)
+        except gtk.glib.Error:
+            return None
+
+    webkit.WebView.evaluate_javascript_finish = finish_js
     if tabs.proxy:
         gtk.webkit = ProxyWebKit(webkit, tabs.proxy)
     if hasattr(webkit.WebContext, "new_with_website_data_manager"):  # ein Speicher für alle: Anmeldungen teilen

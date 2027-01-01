@@ -23,6 +23,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
 - 01.01.2027: Kommt der Browser einmal nicht bei Tor an, bleibt er zu, statt direkt ins Netz zu gehen. Startet Tor noch,
   warten Suche und Seiten darauf.
 - 01.01.2027: Die Vorschau selbst gebauter Webseiten konnte mit Tor über WebRTC direkt ins Netz gehen. Das ist behoben.
+- 01.01.2027: Mit offenem Browser schließt Monhip jetzt ohne Wartezeit, und eine Anmeldung kurz davor geht nicht mehr
+  verloren. Unter Linux bleibt ein Tab benutzbar, wenn sich eine Seite nicht laden lässt.
 
 ## v0.1.7
 - 01.01.2027: Die KI arbeitet ohne Höchstzahl an Schritten weiter, bis sie fertig ist oder du „Stopp“ drückst. Wird der

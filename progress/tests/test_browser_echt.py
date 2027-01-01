@@ -231,6 +231,15 @@ class RealBrowser(WithPages):
         self.until(lambda: "angemeldet" in self.read(self.tab)["text"], "Die Anmeldung kam nicht an")
         self.until(lambda: login not in self.tabs(), "Das Fenster der Anmeldung blieb offen")
 
+    def test_unreachable_page(self):
+        """Danach geht der Tab weiter – unter Linux hing er."""
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]  # gleich wieder frei
+        self.host.request("open", tab=self.tab, url=f"http://127.0.0.1:{port}/")
+        self.assertNotIn("Seite eins", self.read(self.tab)["text"])
+        self.open("eins")
+        self.assertIn("Seite eins", self.read(self.tab)["text"])
+
     def test_pages_do_not_open_windows_on_their_own(self):
         self.open("werbung")
         time.sleep(1)

@@ -1,6 +1,7 @@
 """Seitenleiste „Browser“ rechts im Chat: Tabs, Zeile mit Zurück/Vor/Neu laden/Adresse, darunter die Seite. Wartet das
 Modell auf den Nutzer (Anmeldung, Captcha), steht oben „Fertig – weiter“. BrowserTools: die Seite des Modells."""
 
+import _tkinter
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
@@ -257,7 +258,13 @@ class BrowserPanel:
         self._closing = True
         if self._answer is not None:
             self._finish(False)
-        self.host.stop()
+        # Die Fenster des Browsers liegen in unserem und schließen erst, wenn Tk ihre Nachrichten annimmt – nur diese,
+        # denn ein after könnte jetzt noch ein Fenster öffnen
+        stopping = threading.Thread(target=self.host.stop, daemon=True)
+        stopping.start()
+        while stopping.is_alive():
+            if not self.app.root.tk.dooneevent(_tkinter.WINDOW_EVENTS | _tkinter.DONT_WAIT):
+                stopping.join(0.01)
         if self.proxy:
             self.proxy.close()
 

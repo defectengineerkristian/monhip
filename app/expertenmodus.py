@@ -260,7 +260,7 @@ class ExpertenModusMixin:
             self.expert_bar.pack_forget()
             return
         if not self.expert_bar.winfo_manager():
-            self.expert_bar.pack(side=tk.LEFT)
+            self.expert_bar.pack(side=tk.LEFT, padx=(0, round(12 * self.ui_scale)))
         for w in self.expert_links.winfo_children():
             w.destroy()
         if job:

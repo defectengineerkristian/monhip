@@ -3,6 +3,7 @@ Eingabe. Farben: themes.THEMES[…]["look"]."""
 import functools
 import math
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 
 import icons
@@ -10,7 +11,7 @@ from chatview import MAX_COLUMN
 from i18n import number, tr
 from icons import png
 from themes import FAMILY, mix, mix_hex, pixels, rgb
-from widgets import bind_wheel
+from widgets import bind_wheel, short
 
 
 @functools.lru_cache(maxsize=24)
@@ -99,8 +100,16 @@ def name_button(button, label, colors, span=None):
 
     for event in ("<Enter>", "<FocusIn>", "<<Hover>>"):
         button.bind(event, schedule, add="+")
-    for event in ("<Leave>", "<FocusOut>", "<ButtonPress>", "<Unmap>", "<Escape>", "<<Unhover>>"):
+    for event in ("<Leave>", "<FocusOut>", "<ButtonPress>", "<Unmap>", "<Destroy>", "<Escape>", "<<Unhover>>"):
         button.bind(event, hide, add="+")
+
+
+def _fitted(text, font, room):
+    """text, wenn er auf room Pixel passt, sonst mit „…“ gekürzt; für ein, zwei Buchstaben gar nichts."""
+    if font.measure(text) <= room:
+        return text
+    cut = short(text, font, room)
+    return cut if len(cut) > 3 else ""
 
 
 class Layout:
@@ -115,6 +124,11 @@ class Layout:
                            (app.browser_btn, tr("Browser")), (app.attach_btn, tr("Dateien anhängen")),
                            (app.mic_btn, app.mic_hint), (app.send_btn, tr("Senden"))):
             name_button(btn, label, lambda: self.pal["look"]["tip"])
+        for label, var in ((app.chat_title, app.title_var), (app._status_labels[0], app.status_var)):
+            var.trace_add("write", lambda *_: self.fit_header())
+            name_button(label, lambda lb=label, v=var: v.get() if v.get() != lb.cget("text") else "",
+                        lambda: self.pal["look"]["tip"])
+        app.chat_title.bind("<Configure>", lambda e: self.fit_header(), add="+")
         name_button(app.think_bar, app.think_hint, lambda: self.pal["look"]["tip"])
         name_button(app.think_btn, lambda: "" if app.think_bar.open else app.think_hint(), lambda: self.pal["look"]["tip"])
         app.main_content.bind("<Configure>", lambda e: self.align(e.width), add="+")
@@ -137,12 +151,29 @@ class Layout:
             return
         self.compact = compact
         a = self.app
-        # Auf schmalen Flächen teilen sich Titel und Status die Zeile unter der Modellwahl.
+        # Auf schmalen Flächen teilen sich Titel und Status die Zeile unter der Modellwahl. Beide gehen über alle
+        # Spalten, sonst schiebt ein langer Status die Knöpfe auseinander.
         a.chat_title.grid_configure(row=1 if compact else 0, rowspan=1 if compact else 2,
-                                    columnspan=3 if compact else 1, pady=(4, 0) if compact else 0)
+                                    columnspan=7 if compact else 1, pady=(4, 0) if compact else 0)
         a.model_combo.grid_configure(column=0 if compact else 2, columnspan=3 if compact else 1,
                                      sticky="ew" if compact else "e")
-        a._status_labels[0].grid_configure(column=3 if compact else 2, columnspan=4 if compact else 5)
+        a._status_labels[0].grid_configure(column=0 if compact else 2, columnspan=7 if compact else 5)
+        self.fit_header()
+
+    def fit_header(self):
+        """Titel und Status des Modells enden mit „…“, wo der Platz nicht reicht. In einer gemeinsamen Zeile behält der
+        Titel ein Stück, nur einer kurzen Meldung macht er ganz Platz."""
+        if not self.pal:  # noch kein Design, also auch keine Schrift
+            return
+        a, (big, small) = self.app, self.fonts
+        title, status, name, text = a.chat_title, a._status_labels[0], a.title_var.get(), a.status_var.get()
+        room = title.winfo_width()
+        if self.compact:
+            keep = min(big.measure(name), round(140 * a.ui_scale)) if text.startswith(a._status_base[0]) else 0
+            icon = status.winfo_reqwidth() - small.measure(status.cget("text"))
+            text = _fitted(text, small, room - keep - icon)
+        status.configure(text=text)
+        title.configure(text=_fitted(name, big, room - status.winfo_reqwidth() if self.compact else room))
 
     def align(self, width):
         if width <= 1:  # noch nicht angezeigt
@@ -165,6 +196,9 @@ class Layout:
                                muted=pal["muted"])
         if self.pal is not pal:
             self.pal = pal
+            self.fonts = [tkfont.Font(font=ttk.Style(a.root).lookup(style, "font"))
+                          for style in ("Title.TLabel", "Muted.TLabel")]
+            self.fit_header()
             _keep, self.images = self.images, {}  # leben, bis die Knöpfe neue Bilder haben (sonst Tk-Fehler)
             a.refresh_send()
             a.show_mic()

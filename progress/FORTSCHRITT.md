@@ -15,6 +15,17 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.1.8
+- 01.01.2027: „Browser startet …“ liegt unter Windows nicht mehr über der Seite, wenn du eine neue Adresse oder einen
+  neuen Tab öffnest oder den Browser wieder aufklappst.
+- 01.01.2027: Die Breite des Browsers in der Seitenleiste stellst du jetzt selbst ein: Zieh die Kante zum Chat mit der
+  Maus. Monhip merkt sie sich, ein Doppelklick auf die Kante stellt die übliche Breite wieder her.
+- 01.01.2027: Ist im Fenster wenig Platz, macht sich der Browser jetzt von selbst schmaler, damit der Chat lesbar
+  bleibt. Seine Hinweise werden nicht mehr abgeschnitten.
+- 01.01.2027: Im schmalen Chat bleiben Modellauswahl und Knöpfe jetzt an ihrem Platz. Lange Titel und Modellnamen enden
+  mit „…“, ganz stehen sie dann im Hinweis unter der Maus.
+- 01.01.2027: Markierte Einträge in den Listen der Seitenleisten haben jetzt runde Ecken, zum Beispiel in der Chatliste.
+
 ## v0.1.8
 - 01.01.2027: Diktate und Aufnahmen schreibt jetzt Cohere Transcribe 2 Nano ab statt Whisper, ohne „ähm“ und ohne
   Grafikspeicher, auch unter Linux und macOS. Das Modell lädst du beim ersten Diktat einmal herunter.

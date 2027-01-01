@@ -65,7 +65,7 @@ from modelle import ModelleMixin
 from speicher import size_text
 from sprache import SpracheMixin
 from teamwork import RoomMode
-from themes import FAMILY, ThemeManager, mix_hex, start_key
+from themes import FAMILY, ThemeManager, hover_row, mix_hex, start_key
 from werkzeugtexte import describe_call, format_args, result_ok
 from widgets import EditMenu, GrowingText, LevelSlider, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
 
@@ -322,8 +322,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         top = self.top_bar = ttk.Frame(main, style="Top.TFrame", padding=(24, 16, 20, 10))
         top.pack(side=tk.TOP, fill=tk.X)
         self.title_var = tk.StringVar(value=tr('Neuer Chat'))
-        # width=1 + Gewicht: ein langer Titel wird abgeschnitten, statt die Modellauswahl zu verdrängen
-        self.chat_title = ttk.Label(top, textvariable=self.title_var, style="Title.TLabel", width=1)
+        # width=1 + Gewicht: ein langer Titel wird gekürzt (layout.fit_header), statt die Modellauswahl zu verdrängen
+        self.chat_title = ttk.Label(top, style="Title.TLabel", width=1)
         self.chat_title.grid(row=0, column=0, rowspan=2, sticky="ew", padx=(0, 12))
         self.model_var = tk.StringVar()
         self.model_combo = ttk.Combobox(top, textvariable=self.model_var, state="readonly", width=32)
@@ -343,7 +343,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.browser_btn.grid(row=0, column=6, padx=(4, 0))
         self.status_var = tk.StringVar(value=tr('Kein Modell geladen'))
         self._status_base = (tr('Kein Modell geladen'), False)  # Status ohne Zusatz der Rechenstation
-        self._status_labels = [ttk.Label(top, textvariable=self.status_var, style="Muted.TLabel")]
+        self._status_labels = [ttk.Label(top, style="Muted.TLabel")]
         # rechts bündig mit dem letzten Knopf
         self._status_labels[0].grid(row=1, column=2, columnspan=5, sticky="e", pady=(3, 0))
         # wird es eng, werden Titel und Modellauswahl schmaler
@@ -366,11 +366,11 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._proc_count, self.proc_win = 0, None
         # Experten-Modus: Stand und „Pausieren · Stoppen“ bzw. „Fortsetzen“
         self.expert_bar = ttk.Frame(meter)
+        self.expert_links = ttk.Frame(self.expert_bar)
+        self.expert_links.pack(side=tk.RIGHT)  # zuerst: Wird es eng, endet eher der Text davor
         self.expert_status = tk.StringVar()
         ttk.Label(self.expert_bar, textvariable=self.expert_status, style="Muted.TLabel", font=(FAMILY, 8)).pack(
             side=tk.LEFT)
-        self.expert_links = ttk.Frame(self.expert_bar)
-        self.expert_links.pack(side=tk.LEFT)
         inp = ttk.Frame(main, style="Composer.TFrame", padding=(12, 8, 12, 10))
         inp.pack(side=tk.BOTTOM, fill=tk.X)
         self._inp_frame = inp
@@ -527,7 +527,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             title = f"Teamwork  ·  {info['room']}" if info else tr('Netzwerk')
         else:
             title = self._chat_title
-        self.title_var.set(title if len(title) <= 60 else title[:59] + "…")
+        self.title_var.set(title)
 
     def theme_chat(self) -> dict:
         """Chatfarben des Designs."""
@@ -617,11 +617,11 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             return
         old = self._tree_of(self._hover)
         if old:
-            old.item(self._hover, tags=[t for t in old.item(self._hover, "tags") if t != "hover"])
+            hover_row(old, self._hover, False)
         self._hover = None
         tree = self._tree_of(item)
         if tree and not item.startswith("grp:") and item not in tree.selection():
-            tree.item(item, tags=list(tree.item(item, "tags")) + ["hover"])
+            hover_row(tree, item, True)
             self._hover = item
 
     def _on_tree_hover(self, e):
@@ -1160,9 +1160,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         """Statuszeile des Modells: Haken, wenn geladen, dahinter ggf. die Freigabe als Rechenstation."""
         self._status_base = (text, ok)
         station = getattr(self, "station", None)
-        self.status_var.set(text + (station.status_suffix() if station else ""))
         for label in self._status_labels:
             label.configure(**(icons.opts("check", "ok", 14, disabled=None) if ok else {"image": ""}))
+        self.status_var.set(text + (station.status_suffix() if station else ""))
 
     def refresh_status(self):
         self._set_status(*self._status_base)

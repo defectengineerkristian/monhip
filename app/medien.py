@@ -34,7 +34,7 @@ from backend import model_name
 from i18n import count, error_text, number, tr
 from speicher import size_text
 from themes import FAMILY
-from widgets import Glide, PopupMenu, bind_right_click
+from widgets import Glide, PopupMenu, bind_right_click, short
 
 THUMB = 56                      # Pixel bei 100 %
 SOURCE_THUMB = 44
@@ -129,22 +129,6 @@ def fit_photo(src: tk.PhotoImage, box_w: int, box_h: int, master) -> tk.PhotoIma
     out = tk.PhotoImage(master=master)
     out.tk.call(out, "copy", src, "-zoom", z, z, "-subsample", d, d)
     return out
-
-
-def short(text: str, font, width: int) -> str:
-    """Erste Zeile von text, mit „…“ auf width Pixel gekürzt (halbierend gesucht, sonst tausende Messungen)."""
-    line = " ".join((text or "").split())
-    # jedes Zeichen ist mindestens ein Pixel breit
-    if len(line) <= width and font.measure(line) <= width:
-        return line
-    lo, hi = 0, min(len(line), width)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if font.measure(line[:mid] + "…") <= width:
-            lo = mid
-        else:
-            hi = mid - 1
-    return line[:lo].rstrip() + "…"
 
 
 def resolution_labels() -> dict[int, str]:
@@ -635,6 +619,7 @@ class ImageMode:
         row = round(THUMB * self.s) + round(12 * self.s)
         style = self.app.theme.style
         style.configure("Gallery.Sidebar.Treeview", rowheight=row)
+        style.configure("Gallery.Sidebar.Treeview.Item", padding=(round(6 * self.s), 0, 0, 0))  # im runden Feld
         self._redraw()
 
     # ================================================================ Galerie

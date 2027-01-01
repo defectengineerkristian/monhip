@@ -1,5 +1,6 @@
-"""Seitenleiste „Browser“ rechts im Chat: Tabs, Zeile mit Zurück/Vor/Neu laden/Adresse, darunter die Seite. Wartet das
-Modell auf den Nutzer (Anmeldung, Captcha), steht oben „Fertig – weiter“. BrowserTools: die Seite des Modells."""
+"""Seitenleiste „Browser“ rechts im Chat: Tabs, Zeile mit Zurück/Vor/Neu laden/Adresse, darunter die Seite. Ihre Breite
+zieht der Nutzer an der Kante zum Chat (Sash). Wartet das Modell auf ihn (Anmeldung, Captcha), steht oben „Fertig –
+weiter“. BrowserTools: die Seite des Modells."""
 
 import _tkinter
 import re
@@ -31,8 +32,9 @@ from speicher import size_text
 from themes import FAMILY
 from widgets import rounded
 
-WIDTH_SHARE = 0.5  # höchstens dieser Anteil am Fenster; der Chat behält seine Kopfzeile ganz (main_need)
-MIN_WIDTH, MAX_WIDTH = 420, 980  # Breite höchstens bzw. mindestens (Pixel bei 100 %)
+WIDTH_SHARE = 0.5  # von selbst höchstens dieser Anteil am Fenster; der Chat behält seine Kopfzeile ganz (main_need)
+MIN_WIDTH, MAX_WIDTH = 420, 980  # … und mindestens bzw. höchstens so breit (Pixel bei 100 %)
+NARROWEST, CHAT_WIDTH = 320, 400  # schmaler lässt sich die Leiste nicht ziehen, und so viel behält immer der Chat
 PRESS = 0.05  # Sekunden, die eine Taste unten bleibt
 REDRAW = 0.2  # … und die ein nach vorn geholter Tab hat, um sich zu zeichnen
 RECHECK = 3000  # so oft (ms) nachsehen, ob Firefox inzwischen installiert ist
@@ -179,6 +181,48 @@ class TabStrip(tk.Canvas):
         return next(((x, width) for number, x, width in self._cells if number == self.hover[0]), (0, self.winfo_width()))
 
 
+class Sash(tk.Canvas):
+    """Kante zwischen Chat und Leiste: Ziehen ändert die Breite der Leiste, ein Doppelklick stellt die übliche her."""
+
+    def __init__(self, panel):
+        self.app, self.panel = panel.app, panel
+        super().__init__(self.app.root, width=round(6 * self.app.ui_scale), height=1, highlightthickness=0,
+                         borderwidth=0, cursor="sb_h_double_arrow")
+        self._over = False
+        self._held: tuple | None = None  # (x der Maus, Breite der Leiste) beim Anfassen
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Enter>", lambda e: self.draw(over=True))
+        self.bind("<Leave>", lambda e: self.draw(over=False))
+        self.bind("<Button-1>", self._hold)
+        self.bind("<Double-Button-1>", lambda e: (panel.usual_width(), self._hold(e)))
+        self.bind("<B1-Motion>", self._drag)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def draw(self, over: bool | None = None):
+        """Eine dünne Linie; unter der Maus und beim Ziehen füllt sie die ganze Kante."""
+        self._over = self._over if over is None else over
+        p = self.app.theme.pal
+        width = self.winfo_width() if self._over or self._held else max(1, round(self.app.ui_scale))
+        self.delete("all")
+        self.configure(background=p["sidebar"])
+        self.create_rectangle(0, 0, width, self.winfo_height(), fill=p["border"], outline="")
+
+    def _hold(self, e):
+        self._held = e.x_root, self.panel.width
+        self.draw()
+
+    def _drag(self, e):
+        if self._held:
+            x, width = self._held
+            self.panel.set_width(width + x - e.x_root)
+
+    def _release(self, _e):
+        held, self._held = self._held, None
+        self.draw()
+        if held and self.panel.width != held[1]:
+            self.panel.keep_width()
+
+
 class FileRow(ttk.Frame):
     """Eine Datei, die der Nutzer im Browser herunterlädt: Name und Stand, danach „Öffnen“ und „Im Ordner zeigen“."""
 
@@ -239,9 +283,12 @@ class BrowserPanel:
         self._result = ""
         self._before = before
 
-        self.outer = ttk.Frame(app.root, style="Sidebar.TFrame", width=round(620 * s))
+        self.outer = ttk.Frame(app.root, style="Sidebar.TFrame")
         self.outer.pack_propagate(False)
-        self.sep = ttk.Separator(app.root, orient=tk.VERTICAL)
+        self.width = self._wanted = 0                 # Breite jetzt und die, die sie bei genug Platz hätte (set_width)
+        self.sash = Sash(self)
+        for each in (before, self.outer):  # auch die Leiste: Bleibt daneben nichts übrig, blendet Tk den Chat nur aus
+            each.bind("<Configure>", lambda e: self.visible and self.set_width(), add="+")
         self.strip = TabStrip(app, self.outer, self.show_tab, self.close_tab, self.new_tab)
         head = self.head = ttk.Frame(self.outer, style="Sidebar.TFrame", padding=(8, 8, 8, 6))
         head.pack(side=tk.TOP, fill=tk.X)
@@ -264,8 +311,8 @@ class BrowserPanel:
         # Hinweis, wenn das Modell auf den Nutzer wartet (Anmeldung, Captcha)
         self.banner = ttk.Frame(self.outer, style="Sidebar.TFrame", padding=(12, 4, 8, 8))
         self.banner_var = tk.StringVar()
-        ttk.Label(self.banner, textvariable=self.banner_var, style="SidebarText.TLabel", wraplength=round(560 * s),
-                  justify=tk.LEFT).pack(side=tk.TOP, anchor="w")
+        self.banner_text = ttk.Label(self.banner, textvariable=self.banner_var, style="SidebarText.TLabel")
+        self.banner_text.pack(side=tk.TOP, anchor="w")
         bb = ttk.Frame(self.banner, style="Sidebar.TFrame")
         bb.pack(side=tk.TOP, anchor="w", pady=(6, 0))
         ttk.Button(bb, text=tr('Fertig – weiter'), style="Accent.TButton", command=lambda: self._finish(True),
@@ -283,8 +330,8 @@ class BrowserPanel:
         self.stage = app.theme.register_frame(tk.Frame(self.view, borderwidth=0, highlightthickness=0))  # für Firefox
         self.note = ttk.Frame(self.view, padding=20)
         self.note_var = tk.StringVar()
-        ttk.Label(self.note, textvariable=self.note_var, style="Muted.TLabel", wraplength=round(420 * s),
-                  justify=tk.CENTER).pack()
+        self.note_text = ttk.Label(self.note, textvariable=self.note_var, style="Muted.TLabel", justify=tk.CENTER)
+        self.note_text.pack()
         self.install_btn = ttk.Button(self.note, text=tr('Firefox herunterladen'), style="Accent.TButton",
                                       command=lambda: webbrowser.open(browser.FIREFOX_PAGE),
                                       **icons.opts("download", "accent_fg"))
@@ -294,14 +341,10 @@ class BrowserPanel:
 
     def show(self):
         if not self.visible:
+            self.set_width(round(self.app.cfg["browser_width"] * self.s) or self._usual())
             self.visible = True
-            root = self.app.root
-            left = self._before.winfo_rootx() - root.winfo_rootx()  # Seitenleiste links
-            room = root.winfo_width() - left - self._main_need()
-            width = min(room, round(root.winfo_width() * WIDTH_SHARE), round(MAX_WIDTH * self.s))
-            self.outer.configure(width=max(round(MIN_WIDTH * self.s), width))
             self.outer.pack(side=tk.RIGHT, fill=tk.Y, before=self._before)
-            self.sep.pack(side=tk.RIGHT, fill=tk.Y, before=self._before)
+            self.sash.pack(side=tk.RIGHT, fill=tk.Y, before=self._before)
             if browser.EMBED and self.shown:
                 self.host.tell("show", tab=self.shown)
         self._start()
@@ -311,7 +354,7 @@ class BrowserPanel:
         if self.visible:
             self.visible = False
             self.outer.pack_forget()
-            self.sep.pack_forget()
+            self.sash.pack_forget()
             if browser.EMBED:
                 self.host.tell("hide")
         if self._answer is not None:
@@ -319,6 +362,43 @@ class BrowserPanel:
 
     def toggle(self):
         self.hide() if self.visible else self.show()
+
+    # ------------------------------------------------------------ Breite
+
+    def _room(self) -> int:
+        """Platz für Chat und Leiste zusammen: was alles andere im Fenster übrig lässt."""
+        root = self.app.root
+        others = {*root.pack_slaves(), self.sash} - {self._before, self.outer}
+        return root.winfo_width() - sum(part.winfo_reqwidth() for part in others)
+
+    def _usual(self) -> int:
+        """So breit ist die Leiste, solange der Nutzer nichts anderes gezogen hat."""
+        root = self.app.root
+        left = self._before.winfo_rootx() - root.winfo_rootx()  # Seitenleiste links
+        room = root.winfo_width() - left - self.sash.winfo_reqwidth() - self._main_need()
+        width = min(room, round(root.winfo_width() * WIDTH_SHARE), round(MAX_WIDTH * self.s))
+        return max(round(MIN_WIDTH * self.s), width)
+
+    def set_width(self, wanted: int | None = None):
+        """Leiste auf diese Breite bringen (sonst auf die zuletzt gewünschte), soweit neben dem Chat Platz ist. Nur der
+        Chat wird dabei schmaler oder breiter."""
+        if wanted is not None:
+            self._wanted = wanted
+        width = max(round(NARROWEST * self.s), min(self._wanted, self._room() - round(CHAT_WIDTH * self.s)))
+        if width != self.width:
+            self.width = width
+            self.outer.configure(width=width)
+
+    def keep_width(self):
+        """Losgelassen: Diese Breite gilt auch beim nächsten Öffnen."""
+        self._wanted = self.width
+        self.app.cfg["browser_width"] = round(self.width / self.s)
+        self.app.save_config()
+
+    def usual_width(self):
+        self.app.cfg["browser_width"] = 0
+        self.set_width(self._usual())
+        self.app.save_config()
 
     def shutdown(self):
         self._closing = True
@@ -390,7 +470,8 @@ class BrowserPanel:
 
     def _start(self):
         if self.host.running() or not browser.available():
-            self._show_note()
+            if not (browser.EMBED and self.shown):  # sonst läge der Hinweis über der Seite
+                self._show_note()
             return
         root = self.app.root
         size = (round(MAX_WIDTH * self.s * 0.8), root.winfo_height())
@@ -521,7 +602,11 @@ class BrowserPanel:
             self.host.tell("close", tab=number)
 
     def _fit(self):
-        browser.fit(self.window, self.view.winfo_width(), self.view.winfo_height())
+        """Die Seite füllt ihre Fläche, und die Hinweise brechen mit der Breite um."""
+        width = self.view.winfo_width()
+        browser.fit(self.window, width, self.view.winfo_height())
+        self.banner_text.configure(wraplength=max(1, width - 20))  # ohne die Ränder darum
+        self.note_text.configure(wraplength=max(1, min(round(420 * self.s), width - 40)))
 
     def _show_address(self, switched: bool = False):
         """Adresse des sichtbaren Tabs – außer der Nutzer tippt dort gerade und ist noch im selben Tab."""
@@ -536,6 +621,7 @@ class BrowserPanel:
 
     def refresh_theme(self):
         self.strip.draw()
+        self.sash.draw()
         self.host.write_start_page(self.app.theme.pal)
 
     # ------------------------------------------------------------ Bedienen (Nutzer)

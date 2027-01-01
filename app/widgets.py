@@ -65,6 +65,22 @@ def bind_wheel(widget: tk.Misc, handler, cls: str | None = None):
             widget.bind(seq, handler)
 
 
+def short(text: str, font, width: int) -> str:
+    """Erste Zeile von text, mit „…“ auf width Pixel gekürzt (halbierend gesucht, sonst tausende Messungen)."""
+    line = " ".join((text or "").split())
+    # jedes Zeichen ist mindestens ein Pixel breit
+    if len(line) <= width and font.measure(line) <= width:
+        return line
+    lo, hi = 0, min(len(line), width)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.measure(line[:mid] + "…") <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return line[:lo].rstrip() + "…"
+
+
 def scrolled(parent, widget=tk.Text, **kw):
     """Text- oder Listenfeld mit einfärbbarem Scrollbalken → (Rahmen, Feld)."""
     frame = ttk.Frame(parent)

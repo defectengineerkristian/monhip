@@ -25,6 +25,33 @@ def contrast(a, b):
     return (higher + .05) / (lower + .05)
 
 
+def colors(widget, points):
+    """So sind diese Punkte des Widgets gezeichnet (nur Windows), auch wenn ein anderes Fenster darüber liegt. None:
+    Windows gibt hier kein Bild her, alles bleibt schwarz."""
+    import ctypes
+    from ctypes import c_int, c_uint, c_void_p
+    user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    for fn, result, *args in (
+            (user32.GetDC, c_void_p, c_void_p), (user32.ReleaseDC, c_int, c_void_p, c_void_p),
+            (user32.PrintWindow, c_int, c_void_p, c_void_p, c_uint), (gdi32.CreateCompatibleDC, c_void_p, c_void_p),
+            (gdi32.CreateCompatibleBitmap, c_void_p, c_void_p, c_int, c_int),
+            (gdi32.SelectObject, c_void_p, c_void_p, c_void_p), (gdi32.GetPixel, c_uint, c_void_p, c_int, c_int),
+            (gdi32.DeleteObject, c_int, c_void_p), (gdi32.DeleteDC, c_int, c_void_p)):
+        fn.restype, fn.argtypes = result, args
+    window, dc = widget.winfo_toplevel(), user32.GetDC(None)
+    memory, bitmap = gdi32.CreateCompatibleDC(dc), gdi32.CreateCompatibleBitmap(
+        dc, window.winfo_width(), window.winfo_height())
+    old = gdi32.SelectObject(memory, bitmap)
+    user32.PrintWindow(window.winfo_id(), memory, 3)  # nur der Inhalt, samt allem, was nicht GDI zeichnet
+    left, top = widget.winfo_rootx() - window.winfo_rootx(), widget.winfo_rooty() - window.winfo_rooty()
+    found = [gdi32.GetPixel(memory, left + x, top + y) for x, y in points]
+    gdi32.SelectObject(memory, old)
+    gdi32.DeleteObject(bitmap)
+    gdi32.DeleteDC(memory)
+    user32.ReleaseDC(None, dc)
+    return ["#%02x%02x%02x" % (c & 255, c >> 8 & 255, c >> 16 & 255) for c in found] if any(found) else None
+
+
 class Design(unittest.TestCase):
     def test_text_contrast(self):
         from themes import THEMES
@@ -178,6 +205,8 @@ class Design(unittest.TestCase):
             tag = next(t for t in v.t.tag_names() if t.startswith("tbl:"))
             stop = int(str(root.tk.splitlist(v.t.tag_cget(tag, "tabs"))[0]))
             self.assertGreater(stop, v.f_base.measure("Monhip"))
+            self.check_chat_list(app, root)
+            self.check_browser_width(app, root)
             self.check_margins(app, root)
             self.check_input(app, root)
             self.check_dictation(app, root)
@@ -187,6 +216,125 @@ class Design(unittest.TestCase):
             self.assertEqual(errors, [])
         finally:
             app.on_close()
+
+    def check_chat_list(self, app, root):
+        """Runde Ecken haben der gewählte Chat und der unter der Maus – sonst keiner, auch nicht nachdem sie weg ist."""
+        import chats
+        ids, tree, pal = [], app.chat_tree, app.theme.pal
+        for title in ("Eins", "Zwei", "Drei"):
+            chat = chats.new_chat()
+            chat["title"] = title
+            chat["messages"].append({"role": "user", "content": "Hallo"})
+            chats.save(chat)
+            ids.append(chat["id"])
+        app.refresh_chat_list()
+        app.open_chat(ids[0])
+        root.update()
+        gap = max(1, round(app.ui_scale))
+
+        def point_at(chat):
+            x, y, _w, h = tree.bbox(chat)
+            tree.event_generate("<Motion>", x=x + 30, y=y + h // 2)
+            root.update()
+
+        def check(hovered=None):
+            self.assertEqual([i for i in ids if "hover" in tree.item(i, "tags")], [hovered] if hovered else [])
+            self.assertEqual([i for i in ids if tree.get_children(i)], [hovered] if hovered else [])
+            self.assertFalse(any(tree.item(i, "open") for i in ids))  # Der Untereintrag ist nie zu sehen
+            for chat in ids if sys.platform == "win32" else ():
+                x, y, w, h = tree.bbox(chat)
+                fill = pal["side_sel"] if chat == ids[0] else pal["side_hover"] if chat == hovered else pal["sidebar"]
+                corners = [(x, y + gap), (x + w - 1, y + gap), (x, y + h - 1 - gap), (x + w - 1, y + h - 1 - gap)]
+                sides = [(x + w // 3, y + gap), (x + w // 3, y + h - 1 - gap), (x, y + h // 2), (x + w - 1, y + h // 2)]
+                self.assertIn(colors(tree, corners + sides), ([pal["sidebar"]] * 4 + [fill] * 4, None), chat)
+
+        check()
+        for chat in ids[1:]:
+            point_at(chat)
+            check(chat)
+        point_at(ids[0])  # schon gewählt
+        check()
+        point_at(ids[2])
+        tree.event_generate("<Leave>")
+        root.update()
+        check()
+        self.assertEqual(app.chat_data["id"], ids[0])
+        app.new_chat()
+
+    def check_browser_width(self, app, root):
+        """Die Kante am Browser verschiebt nur die Grenze zum Chat, und die Breite steht in den Einstellungen."""
+        import browser
+        import browserpanel
+        import konfig
+        panel, side = app.browser, app.mode_switch.master.master
+        root.geometry(f"{round(1200 * app.ui_scale)}x{round(700 * app.ui_scale)}")  # oder so breit wie der Bildschirm
+        with mock.patch.object(browser, "available", return_value=False):  # ohne Firefox
+            panel.show()
+            for _ in range(20):
+                root.update()
+                time.sleep(0.01)
+            sizes = [w.winfo_width() for w in (root, side, app.main_frame, panel.outer)]
+            x = panel.sash.winfo_rootx() + 2
+            for event, at in (("<Button-1>", x), ("<B1-Motion>", x + 20), ("<ButtonRelease-1>", x + 20)):
+                panel.sash.event_generate(event, rootx=at, rooty=300)
+                root.update()
+            self.assertEqual([w.winfo_width() for w in (root, side, app.main_frame, panel.outer)],
+                             [sizes[0], sizes[1], sizes[2] + 20, sizes[3] - 20])
+            self.assertEqual(konfig.load_config()["browser_width"], round((sizes[3] - 20) / app.ui_scale))
+            panel.set_width(5000)
+            root.update()
+            self.assertEqual(app.main_frame.winfo_width(), round(browserpanel.CHAT_WIDTH * app.ui_scale))
+            self.check_narrow_header(app, root)
+            panel.hide()
+
+    def check_narrow_header(self, app, root):
+        """Im schmalsten Chat bleiben Modellauswahl und Knöpfe beisammen; Titel und Status enden mit „…“."""
+        from i18n import tr
+        title, status, s, font = app.chat_title, app._status_labels[0], app.ui_scale, app.layout.fonts[0]
+        before, buttons = app.title_var.get(), [app.load_btn, app.unload_btn, app.sources_btn, app.browser_btn]
+        name, loaded = "Entwickle mir ein Spiel mit Ebenen", tr('Geladen: {0}', "Ein-langer-Name-35B-A3B-Q4_K_XL")
+
+        def shown():
+            root.update()
+            end = title.winfo_rootx() + font.measure(title.cget("text"))
+            self.assertLessEqual(end, status.winfo_rootx())
+            self.assertLessEqual(status.winfo_rootx() + status.winfo_width(), app.browser.sash.winfo_rootx())
+            gaps = [b.winfo_rootx() - a.winfo_rootx() - a.winfo_width() for a, b in zip(buttons, buttons[1:])]
+            self.assertLessEqual(max(gaps), round(12 * s))
+            self.assertGreater(app.model_combo.winfo_width(), round(50 * s))
+            return title.cget("text"), status.cget("text")
+
+        app.title_var.set(name)
+        app._set_status(loaded, ok=True)
+        cut = shown()
+        for text, full in zip(cut, (name, loaded)):
+            self.assertTrue(len(text) > 8 and text.endswith("…") and full.startswith(text[:-1]), text)
+        status.event_generate("<Enter>")  # ungekürzt steht er im Hinweis
+        end, tip = time.monotonic() + 5, None
+        while not tip and time.monotonic() < end:
+            root.update()
+            tip = next((w for w in status.winfo_children() if w.winfo_class() == "Toplevel"), None)
+        self.assertEqual(tip.winfo_children()[0].cget("text"), loaded)
+        status.event_generate("<Leave>")
+        app.browser.set_width(app.browser.width - round(60 * s))
+        self.assertGreater(len("".join(shown())), len("".join(cut)))  # mehr Platz, mehr Text
+        hint = "Eine Meldung bekommt auch den Platz des Titels"
+        app.status_var.set(hint)
+        self.assertEqual(shown()[1], hint)
+        app.title_var.set("Kurz")
+        app._set_status(tr('Kein Modell geladen'))
+        self.assertEqual(shown(), ("Kurz", tr('Kein Modell geladen')))
+        app.title_var.set(before)
+        bar = app.expert_bar  # Experten-Modus: „Stoppen“ bleibt zu sehen, eher endet der Text davor
+        app.expert_status.set("Ein langer Stand der Auswertung " * 3)
+        app._expert_link("Stop", lambda: None)
+        bar.pack(side="left")
+        root.update()
+        link = app.expert_links.winfo_children()[0]
+        self.assertTrue(link.winfo_viewable())
+        self.assertLessEqual(link.winfo_rootx() + link.winfo_width(), bar.winfo_rootx() + bar.winfo_width())
+        link.destroy()
+        bar.pack_forget()
 
     def check_margins(self, app, root):
         """Um das Nachrichtenfeld herum bleibt Platz, und es ist so breit wie der Chat – nach jeder Größenänderung."""

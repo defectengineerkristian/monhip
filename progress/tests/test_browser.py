@@ -1020,9 +1020,10 @@ class Panel(unittest.TestCase):
                    mock.patch.object(icons, "_root", None), mock.patch.object(icons, "_scale", 1.0))
         theme = themes.ThemeManager(self.root)
         theme.apply("dark")
-        app = SimpleNamespace(root=self.root, theme=theme, ui_scale=theme.scale, ui=lambda fn, *a: fn(*a),
-                              cfg={"web_decline_cookies": True}, notify_done=mock.Mock(), background=mock.Mock())
-        before = ttk.Frame(self.root)
+        app = self.app = SimpleNamespace(
+            root=self.root, theme=theme, ui_scale=theme.scale, ui=lambda fn, *a: fn(*a), notify_done=mock.Mock(),
+            cfg={"web_decline_cookies": True, "browser_width": 0}, background=mock.Mock(), save_config=mock.Mock())
+        before = self.chat = ttk.Frame(self.root)
         before.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
         self.fit, = self.patch(mock.patch.object(browser, "fit"))
         self.patch(mock.patch.object(browser, "available", lambda: True), mock.patch.object(browser, "EMBED", True))
@@ -1107,7 +1108,7 @@ class Panel(unittest.TestCase):
         self.told()
         self.event(event="selected", tab=2)  # etwa mit Strg+Tab
         self.assertEqual((panel.shown, panel.url_var.get(), self.told()), (2, "https://zwei.de/", []))
-        panel.outer.configure(width=size[0] - 50)
+        panel.set_width(size[0] - 50)
         self.root.update()
         self.fit.assert_called_with(100, size[0] - 50, size[1])
         panel.strip.focus_force()
@@ -1117,6 +1118,141 @@ class Panel(unittest.TestCase):
         self.assertTrue(panel.url_entry.selection_present())
         self.event(event="exit")
         self.assertFalse(panel.stage.winfo_ismapped())
+
+    def test_note_never_covers_the_page(self):
+        """Der Hinweis steht nur da, solange keine Seite zu sehen ist – auch nach dem Zu- und wieder Aufklappen."""
+        panel = self.panel
+        self.assertTrue(panel.note.winfo_ismapped())
+        self.tab(1, "Eins")
+        for act in (panel.toggle, panel.toggle, panel.new_tab, lambda: panel.navigate("https://zwei.de/")):
+            act()
+            self.root.update()
+            self.assertFalse(panel.note.winfo_ismapped())
+        self.assertTrue(panel.stage.winfo_ismapped())
+        self.event(event="exit")
+        self.assertTrue(panel.note.winfo_ismapped())
+
+    def pull(self, *steps, clicks=1, drop=True):
+        """Die Kante zum Chat anfassen (clicks-mal), um so viele Pixel nach rechts ziehen und loslassen."""
+        sash, self.clock = self.panel.sash, getattr(self, "clock", 0) + 5000  # lange nach dem letzten Klick
+        x = sash.winfo_rootx() + 2
+        for i in range(clicks):
+            sash.event_generate("<Button-1>", rootx=x, rooty=300, time=self.clock + 100 * i)
+            if i < clicks - 1:
+                sash.event_generate("<ButtonRelease-1>", rootx=x, rooty=300)
+        for dx in steps:
+            sash.event_generate("<B1-Motion>", rootx=x + dx, rooty=300)
+            self.root.update()
+        if drop:
+            sash.event_generate("<ButtonRelease-1>")
+        self.root.update()
+
+    def resize(self, width):
+        self.root.geometry(f"{width}x700")
+        end = time.monotonic() + 5
+        while self.root.winfo_width() != width and time.monotonic() < end:
+            self.root.update()
+            time.sleep(0.01)
+        self.root.update()
+
+    def test_width_is_up_to_the_user(self):
+        """Die Kante ziehen ändert nur Leiste und Chat, und die Breite bleibt. Doppelklick: wieder die übliche."""
+        panel, chat, cfg, saved, s = self.panel, self.chat, self.app.cfg, self.app.save_config, self.app.ui_scale
+        side = ttk.Frame(self.root, width=40)
+        side.pack(side=tk.LEFT, fill=tk.Y, before=chat)
+        panel.hide()
+        self.root.update()
+        panel.show()
+        self.root.update()
+
+        def widths():
+            return panel.outer.winfo_width(), chat.winfo_width()
+
+        (usual, rest), window, edge = widths(), self.root.winfo_width(), panel.sash.winfo_width()
+        self.assertEqual(usual + rest + edge + 40, window)
+        self.pull(-10, -30, drop=False)
+        self.assertEqual(widths(), (usual + 30, rest - 30))
+        saved.assert_not_called()  # erst beim Loslassen
+        self.pull(-10)  # die Breite, von der sie diesmal ausgeht
+        self.assertEqual((widths(), cfg["browser_width"]), ((usual + 40, rest - 40), round((usual + 40) / s)))
+        saved.assert_called_once()
+        panel.hide()
+        self.root.update()
+        self.assertFalse(panel.sash.winfo_ismapped())
+        panel.show()
+        self.root.update()
+        self.assertEqual(widths(), (usual + 40, rest - 40))
+        self.pull(-3000)  # für den Chat bleibt immer genug
+        self.assertEqual(widths()[1], round(browserpanel.CHAT_WIDTH * s))
+        self.pull(3000)
+        self.assertEqual(widths()[0], round(browserpanel.NARROWEST * s))
+        self.assertEqual((side.winfo_width(), self.root.winfo_width()), (40, window))
+        self.pull(clicks=2)
+        self.assertEqual((widths(), cfg["browser_width"]), ((usual, rest), 0))
+        self.pull(-30, clicks=2)  # gleich nach dem Doppelklick weitergezogen
+        self.assertEqual(widths(), (usual + 30, rest - 30))
+        saved.reset_mock()
+        self.pull()  # nur geklickt
+        saved.assert_not_called()
+
+    def test_small_windows_keep_the_chat(self):
+        panel, chat, s = self.panel, self.chat, self.app.ui_scale
+        window = self.root.winfo_width()
+        self.pull(-3000)
+        wide = panel.outer.winfo_width()
+        self.resize(window - 200)
+        self.assertEqual(chat.winfo_width(), round(browserpanel.CHAT_WIDTH * s))
+        self.assertEqual(panel.outer.winfo_width(), wide - 200)
+        self.resize(window)
+        self.assertEqual(panel.outer.winfo_width(), wide)  # wieder Platz: so breit wie gewünscht
+        small = wide - 50  # auf einen Schlag so klein, dass die Leiste allein nicht mehr hineinpasst
+        self.resize(small)
+        room = small - panel.sash.winfo_width()
+        narrow = max(round(browserpanel.NARROWEST * s), room - round(browserpanel.CHAT_WIDTH * s))
+        self.assertTrue(chat.winfo_ismapped())
+        self.assertEqual((panel.outer.winfo_width(), chat.winfo_width()), (narrow, room - narrow))
+        self.resize(window)
+        self.assertEqual(panel.outer.winfo_width(), wide)
+        self.assertEqual(self.app.cfg["browser_width"], round(wide / s))
+
+    def test_next_to_another_panel(self):
+        """Öffnet sich daneben noch eine Leiste, macht der Browser Platz, und ist sie zu, nimmt er ihn wieder ein."""
+        panel, chat, s = self.panel, self.chat, self.app.ui_scale
+        usual = panel.outer.winfo_width()
+        other = ttk.Frame(self.root, width=round(250 * s))
+        for again in (False, True):  # auch, wenn der Browser als Zweiter aufgeht
+            if again:
+                panel.hide()
+            other.pack(side=tk.RIGHT, fill=tk.Y, before=chat)
+            if again:
+                panel.show()
+            self.root.update()
+            self.assertEqual(chat.winfo_width(), round(browserpanel.CHAT_WIDTH * s))
+            self.assertLess(panel.outer.winfo_width(), usual)
+            other.pack_forget()
+            self.root.update()
+            self.assertEqual(panel.outer.winfo_width(), usual)
+
+    def test_edge_and_notes(self):
+        """Die Kante wird unter der Maus dicker, und die Hinweise brechen auch in der schmalsten Leiste um."""
+        panel, sash = self.panel, self.panel.sash
+
+        def line():
+            return round(sash.coords(sash.find_all()[0])[2])
+
+        self.assertEqual(line(), max(1, round(self.app.ui_scale)))
+        sash.event_generate("<Enter>")
+        self.assertEqual(line(), sash.winfo_width())
+        sash.event_generate("<Leave>")
+        self.assertEqual(line(), max(1, round(self.app.ui_scale)))
+        panel.set_width(1)
+        panel.ask("Bitte melde dich auf der Seite an und löse das Captcha. Danach geht es mit dem Formular weiter.",
+                  threading.Event())
+        panel.note_var.set("Der Browser lässt sich hier nicht über Tor leiten und bleibt deshalb zu. " * 2)
+        self.root.update()
+        for part in (panel.banner, panel.note):
+            self.assertTrue(part.winfo_ismapped())
+            self.assertLessEqual(part.winfo_reqwidth(), panel.view.winfo_width(), part)
 
     def test_firefox_is_missing_or_does_not_start(self):
         panel, after = self.panel, []

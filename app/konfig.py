@@ -46,6 +46,7 @@ DEFAULTS = {
     "web_enabled": True,
     "web_via_browser": True,
     "web_decline_cookies": True,   # cookiehinweise.py
+    "browser_width": 0,            # vom Nutzer gezogen (Pixel bei 100 %); 0: wie üblich (browserpanel)
     "web_route": "direct",         # direct | tor
     "memory_enabled": True,
     "reminders_enabled": True,

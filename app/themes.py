@@ -222,6 +222,14 @@ def _rounded_png(r: int, mid: int, fill: str, border: str, under: str, bw: float
     return png(2 * k + wide, 2 * k + mid, rows)
 
 
+@functools.lru_cache(maxsize=32)
+def _corner_png(r: int, cx: int, cy: int, under: str) -> str:
+    """Was außerhalb einer runden Ecke liegt (Mittelpunkt cx, cy), in der Farbe under, sonst durchsichtig."""
+    color = rgb(under)
+    return png(r, r, pixels(r, r, lambda x, y: color + (
+        round(255 * max(0.0, min(1.0, math.hypot(x - cx, y - cy) - r + 0.5))),)), alpha=True)
+
+
 @functools.lru_cache(maxsize=64)
 def _chevron_png(w: int, h: int, x0: float, y0: float, aw: float, ah: float, color: str, under: str,
                  stroke: float) -> str:
@@ -307,6 +315,16 @@ def no_resize_redraw(win: tk.Misc):
         _resize_redraw_off = True
     except Exception:
         pass
+
+
+def hover_row(tree: ttk.Treeview, item: str, on: bool):
+    """Listenzeile unter der Maus hervorheben: die Farbe über das Tag „hover“, die runden Ecken über einen zugeklappten
+    Untereintrag – einen Zustand „unter der Maus“ kennt ttk für Zeilen nicht, aber „hat Untereinträge“."""
+    tags = [t for t in tree.item(item, "tags") if t != "hover"]
+    tree.item(item, tags=tags + ["hover"] if on else tags, open=False)
+    tree.delete(*tree.get_children(item))
+    if on:
+        tree.insert(item, tk.END)
 
 
 def fade(win: tk.Misc, start: float, end: float, ms: int = 140, done=None):
@@ -521,6 +539,26 @@ class ThemeManager:
             ("Button.padding", {"sticky": "nswe", "children": [
                 ("Button.label", {"sticky": "nswe"})]})]})])
 
+    def _round_rows(self, style: str, r: float, under: str):
+        """Listenzeilen mit runden Ecken: Tk malt jede Zeile eckig in ihrer Farbe, darüber liegen vier Ecken in der
+        Farbe dahinter – nur bei gewählten Zeilen und der unter der Maus (hover_row; „user2“: ohne Untereinträge)."""
+        r = max(2, round(r * self.scale))
+        corners = {"nw": (r, r), "ne": (0, r), "sw": (r, 0), "se": (0, 0)}
+        for side, center in corners.items():
+            element = f"MS.Row.{side}"
+            img = self._image(element, _corner_png(r, *center, under))
+            if element not in self._elements:
+                # Gelöscht behält das Grundbild seine Größe, und Tk zeichnet an seiner Stelle nichts: Bilder in jeder
+                # Zeile machten die Liste beim Darüberfahren dreimal so langsam.
+                blank = tk.PhotoImage(master=self.root, width=r, height=r)
+                self.style.element_create(element, "image", blank, ("selected", img), ("!user2", img), sticky=side,
+                                          width=r, height=r)
+                self.root.tk.call("image", "delete", blank.name)
+                self._elements.add(element)
+        self.style.configure(f"{style}.Row", padding=(0, max(1, round(self.scale))))  # Luft zwischen den Zeilen
+        self.style.layout(f"{style}.Row", [("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.row", {"sticky": "nswe"}), *((f"MS.Row.{side}", {"sticky": side}) for side in corners)]})])
+
     def _style_look(self, look: dict):
         """Stile für Kopfzeile, Eingabe und die Knöpfe unter den Antworten."""
         s, p = self.style, self.pal
@@ -708,6 +746,7 @@ class ThemeManager:
         s.layout("Sidebar.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
             ("Treeitem.image", {"side": "left", "sticky": ""}),  # Icons der Teilnehmerliste (Teamwork)
             ("Treeitem.text", {"side": "left", "sticky": ""})]})])
+        self._round_rows("Sidebar.Treeview", 8, sb)
         s.configure("Sidebar.Vertical.TScrollbar", background=sb, troughcolor=sb, bordercolor=sb,
                     lightcolor=sb, darkcolor=sb)
         s.configure("SidebarText.TLabel", background=sb, foreground=p["fg"], font=(FONT[0], 9))

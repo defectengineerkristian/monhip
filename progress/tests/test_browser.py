@@ -1013,6 +1013,7 @@ class Panel(unittest.TestCase):
         gc.collect()  # Tk-Reste hier: In einem anderen Thread wartet jede Schrift eine Sekunde auf Tk
 
     def setUp(self):
+        gc.collect()  # ebenso die Bilder des vorigen Tests
         self.root = tk.Tk()
         self.addCleanup(self.root.destroy)
         self.root.geometry("1200x700+5000+40")  # neben dem Bildschirm

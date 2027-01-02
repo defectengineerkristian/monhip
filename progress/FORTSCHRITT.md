@@ -15,7 +15,7 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
-## Seit v0.1.9
+## v0.2.0
 - 02.01.2027: Beim Diktieren steht der Text jetzt schon im Nachrichtenfeld, während du sprichst. Graue Wörter können
   sich noch ändern, „Senden“ wartet auf die letzten.
 

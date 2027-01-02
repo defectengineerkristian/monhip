@@ -1,6 +1,7 @@
 """Sprachmodelle (Teil von monhip.App): Auswahl, Modellordner, llama.cpp und Modelle herunterladen, Laden und Entladen
 (auch von einer Rechenstation), Rechenstand langer Chats."""
 
+import contextlib
 import threading
 import time
 import tkinter as tk
@@ -502,6 +503,39 @@ class ModelleMixin:
         self.room.model_changed()
         self.images.model_changed()
         self._estimate_context()
+
+    @contextlib.contextmanager
+    def model_away(self, status: str, phase=lambda _p: None, keep: str = ""):
+        """Das Sprachmodell überlässt einem anderen Modell den Grafikspeicher und kommt danach wieder, auch nach Abbruch
+        oder Fehler (blockiert, im Hintergrund). keep: Kennung des Chats, der gerade antwortet – sein Rechenstand wird
+        gesichert, damit das Modell ihn nicht neu einlesen muss. → {"error": warum es nicht wieder lud}"""
+        llm, last, cancel, state = self.server, self.server.last, self.load_cancel, {"error": None}
+        if keep:
+            phase("save")
+            with self._kv_lock:
+                rechenstand.save(llm, keep, self._ctx[0] or 0)
+        phase("unload")
+        self.ui(self._set_status, status)
+        llm.stop()
+        try:
+            yield state
+        finally:
+            if not cancel.is_set():  # sonst hat der Nutzer es inzwischen selbst entladen oder Monhip beendet
+                phase("reload")
+                self.ui(self._set_status, tr('Lade {0} wieder …', model_name(last["model"])))
+                try:
+                    llm.restart(cancel, last)
+                    self.ui_wait(self._model_back, last["model"])
+                    self._wait_restored()
+                except Exception as e:  # die Antwort meldet es beim nächsten Schritt
+                    state["error"] = str(e)
+                    if not cancel.is_set():
+                        self.ui(self._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → '
+                                                     'Erweitert (Server-Log)'))
+
+    def _model_back(self, model):
+        self._kv_chat = None  # auf dem neuen Server liegt noch kein Chat
+        self._loaded(model, threading.Event(), None)
 
     # ---------------------------------------------------------------- Rechenstand langer Chats
 

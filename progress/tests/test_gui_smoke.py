@@ -84,7 +84,8 @@ def gui_worker():
     with tempfile.TemporaryDirectory() as directory:
         data = Path(directory)
         config_file = data / "config.json"
-        config_file.write_text(json.dumps({"ui_language": "de", "room_name": "Tester", "room_ai": "Helfer"}),
+        config_file.write_text(json.dumps({"ui_language": "de", "room_name": "Tester", "room_ai": "Helfer",
+                                           "agent_workspace": str(data / "arbeit")}),  # nichts auf dem Desktop
                                encoding="utf-8")
         initialize = i18n.initialize
         with mock.patch.object(i18n, "initialize", side_effect=lambda _path: initialize(config_file)):

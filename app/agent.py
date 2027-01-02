@@ -28,6 +28,7 @@ import eigenwerkzeuge
 import filedrop
 import geraete
 import gitwork
+import grafiken as graphics
 import images
 import lokalweb
 import memory
@@ -109,7 +110,7 @@ class Agent:
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
                  browser_tor: bool = False, audiobook: bool = False, network: bool = False, send_file=None,
                  videos: str = "", devices: bool = False, system_info: bool = False, attached=None, ask_user=None,
-                 own=None, approve=None):
+                 own=None, approve=None, paint: bool = False):
         self.confirm = confirm              # confirm(titel, text) → "yes" | "no" | "all", blockiert bis zur Antwort
         self.groups = {g: bool((groups or {}).get(g, True)) for g in texte.TOOL_GROUPS}
         # Teamwork: always_ask=False („Alles erlauben“) fragt auch in _ask_always nicht, ask_every („Strikt“) vor jeder
@@ -131,6 +132,9 @@ class Agent:
         self.video_fn = None
         # audiobook_fn(pdf, kapitel, seiten, ziel, vorschau, ok)
         self.audiobook_fn = None
+        # graphics_fn(aufträge, stil, ok, sichern) → (Text, Übersichtsbild, Kärtchen für den Chat)
+        self.graphics_fn = None
+        self._made: list[dict] = []         # Kärtchen unter der nächsten Werkzeug-Antwort (pop_made)
         self.ask_user = ask_user            # ask_user(frage, antworten, stop) → Text oder None nach „Stopp“
         # own: eigene Werkzeuge dieses Chats; approve(titel, text) → "no" | "yes" | "free" (künftig ohne Rückfrage)
         self.own = {o.tool: o for o in own or []} if commands and self.groups["own"] else {}
@@ -184,6 +188,7 @@ class Agent:
             (files and g["organize"], texte.ORGANIZE_TOOLS),
             (files and g["media"], texte.MEDIA_TOOLS),
             (audiobook and files and g["media"], texte.AUDIOBOOK_TOOLS),
+            (paint and files and g["media"], texte.GRAPHIC_TOOLS),
             (network and g["network"], texte.NETWORK_TOOLS),
             (devices and g["devices"], texte.DEVICE_TOOLS),
             (devices and g["devices"] and commands, texte.SERIAL_TOOLS),
@@ -244,6 +249,7 @@ class Agent:
         add("dateien_ordnen", texte.ORGANIZE_PROMPT)
         add("pdf_bearbeiten", texte.MEDIA_PROMPT)
         add("hoerbuch_erstellen", texte.AUDIOBOOK_PROMPT)
+        add("grafiken_erstellen", texte.GRAPHIC_PROMPT)
         if self.commands:
             add(True, texte.CMD_PROMPT.format(shell=texte.SHELL, tools=texte.installed_toolchains(),
                                               hints=texte.shell_hints()))
@@ -1151,6 +1157,10 @@ class Agent:
         found, self._images = self._images, []
         return found
 
+    def pop_made(self) -> list[dict]:
+        found, self._made = self._made, []
+        return found
+
     # ------------------------------------------------------------ Rechnen
 
     def tool_rechnen(self, ausdruck):
@@ -1531,6 +1541,15 @@ class Agent:
             raise ToolError(f"{target} ist eine Datei – ziel muss ein Ordner sein.")
         return self.audiobook_fn(src, str(kapitel or ""), str(seiten or ""), target, _flag(vorschau), self._ok)
 
+    def tool_grafiken_erstellen(self, stil="", grafiken=None):
+        orders = graphics.read_orders(grafiken, self._path)
+        if not self.graphics_fn:
+            raise ToolError("Grafiken gibt es nur im Chat.")
+        text, overview, made = self.graphics_fn(orders, str(stil or ""), self._ok, self._sichern)
+        self._images += [overview] if overview else []
+        self._made += made
+        return text
+
     # ------------------------------------------------------------ Arbeitsplan
 
     def tool_plan_setzen(self, schritte):
@@ -1879,6 +1898,10 @@ def run_conversation(base_url, messages, params, agent: Agent | None, stop, on_e
             shown = None if stop.is_set() else agent.pop_images()
             if shown:
                 msg["_image_files"] = [str(p) for p in shown]
+            made = None if stop.is_set() else agent.pop_made()
+            if made:
+                msg["_made"] = made
+                on_event("made", made)
             messages.append(msg)
         if stop.is_set():
             return

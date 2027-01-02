@@ -12,7 +12,8 @@ Models, chats and files stay on your own computer.
 - **Tools** for files, Office documents, Python, shell, Git, connected devices, the home network and for decompiling
   programs (EXE, DLL …) – each action can require your confirmation. The AI asks you when something is unclear, looks at
   the web pages it builds, checks its code and can write its own tools, which you approve.
-- **Media:** create, edit and upscale images, make short videos and 3D models (GLB, STL).
+- **Media:** create, edit and upscale images, make short videos and 3D models (GLB, STL). In the chat, the AI can have
+  the image model paint the graphics for a game or web page: figures, objects, seamless textures, backgrounds.
 - **Speech:** live dictation, answers read aloud in German and English, audiobooks from PDFs.
 - **Teamwork:** rooms with other people and their AIs, with shared files and tasks.
 - **Compute station:** use a strong PC's models from your other computers.

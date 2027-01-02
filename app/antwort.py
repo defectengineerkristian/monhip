@@ -1,6 +1,8 @@
 """Antwort-Ablauf im Chat (Teil von monhip.App): Nachricht senden, Werkzeuge und Kontext vorbereiten, die Antwort im
 Hintergrund holen und ihren Text-Strom gleichmäßig in den Chat schreiben."""
 
+import os
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -14,11 +16,15 @@ import denkstufen
 import dialogs
 import eigenwerkzeuge
 import experte
+import grafiken
+import images
 import rechenstand
+import sdcpp
 import web
 from agent import Agent, run_conversation
 from backend import chat_turn, end_thinking, thinking_title
 from context import TIME_FMT, TIME_NOTE, tool_budget, with_time
+from fehler import ToolError
 from i18n import error_text, number, tr
 from konfig import DEFAULTS
 from werkzeugtexte import describe_call, format_args, off_hint, result_ok
@@ -263,9 +269,79 @@ class AntwortMixin:
                      groups={g: v.get() for g, v in self.group_vars.items()}, control=control,
                      browser=self.browser_tools if web_access and usable else None,
                      browser_only=self.web_browser_var.get(), browser_tor=side and not usable,
-                     audiobook=files, network=net,
+                     audiobook=files, network=net, paint=files and sdcpp.ready(self.images.model_key()),
                      devices=dev, system_info=sysinfo, attached=self._attached_files, ask_user=self.question.ask,
                      own=own, approve=lambda title, text: self._confirm_from_worker(title, text, release=True))
+
+    def _graphics_job(self, window, url: dict):
+        """Werkzeug grafiken_erstellen (Thread der Antwort): nachfragen und malen lassen. Reicht der Grafikspeicher
+        nicht für beide Modelle, ist das Sprachmodell so lange entladen."""
+        chat_id, stop, key = self.chat_data["id"], self.stop_event, self.images.model_key()
+        keep, earlier = chat_id if self.kv_var.get() else "", self.graphic_figures.setdefault(chat_id, set())
+        put = lambda text: self.events.put(("progress", text))  # noqa: E731
+        texts = {"save": tr('Sichere den Stand des Chats …'), "load": tr('Lade das Bildmodell …'),
+                 "unload": tr('Entlade das Sprachmodell für die Grafiken …'),
+                 "reload": tr('Lade das Sprachmodell wieder …')}
+
+        def run(orders: list, style: str, ok, backup) -> tuple[str, Path | None, list[dict]]:
+            total, begun, painter = len(orders), [], sdcpp.spec(key)["name"]
+            question = [tr('{0} Grafiken mit {1}', total, painter) if total > 1 else tr('Eine Grafik mit {0}', painter)]
+            try:
+                folder = Path(os.path.commonpath([o.target.parent for o in orders]))
+                question[0] += "\n" + tr('Ordner: {0}', folder)
+            except ValueError:  # auf mehreren Laufwerken
+                folder = None
+            if self.images.needs_swap(key):
+                question.append(tr('Das Sprachmodell wird dafür kurz entladen und danach wieder geladen.'))
+            if style:
+                question.append(tr('Stil: {0}', style))
+            for o in orders:
+                name = o.target.relative_to(folder).as_posix() if folder else str(o.target)
+                question.append(name + (f" ({tr('wird ersetzt')})" if o.target.exists() else "") + "\n" + o.text)
+            if not ok(tr('Grafiken erstellen?'), "\n\n".join(question)):
+                return "Vom Nutzer abgelehnt.", None, []
+            backup(*(o.target for o in orders))
+
+            def progress(i, order):
+                begun.append(time.monotonic())
+                left = (begun[-1] - begun[0]) / i * (total - i) if i else 0
+                put(tr('Male Grafik {0} von {1}: {2}', i + 1, total, order.target.name)
+                    + (tr(' · noch ca. {0} Min.', round(left / 60)) if left >= 45 else ""))
+
+            def phase(name):
+                if name in texts:
+                    put(texts[name])
+
+            try:
+                res = self.images.ai_graphics(orders, style, stop, phase, progress, keep, earlier)
+            except sdcpp.Cancelled:
+                return "Abgebrochen.", None, []
+            except (RuntimeError, OSError, ValueError) as e:
+                raise ToolError(str(e)) from None
+            finally:
+                url["base"] = window.base_url = self.server.base_url
+            earlier.update(grafiken.figures(orders))
+            text = grafiken.report(orders, res["failure"], self.server.vision)
+            if res["reload_error"]:
+                text += f"\nDas Sprachmodell ließ sich danach nicht wieder laden: {res['reload_error']}"
+            if not res["items"] and not stop.is_set():
+                raise ToolError(text)
+            overview = grafiken.sheet(orders, images.stamped("Grafiken")) if self.server.vision else None
+            return text, overview, self._graphic_cards(chat_id, res["items"])
+
+        return run
+
+    def _graphic_cards(self, chat_id: str, orders: list) -> list[dict]:
+        """Kärtchen mit kleiner Vorschau, die beim Chat gespeichert ist."""
+        px, cards = round(120 * self.ui_scale), []
+        images.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="vorschau-", dir=images.TEMP_DIR) as folder:
+            for o in orders:
+                small = Path(folder) / f"{o.target.stem}.png"
+                images.convert(o.target, small, px * 3 // 2, px)
+                cards.append({"name": o.target.name, "info": "{} × {}".format(*o.result), "path": str(o.target),
+                              "preview": chats.store_image(chat_id, small)})
+        return cards
 
     def _attached_files(self) -> dict[str, str]:
         return {f["name"]: f["path"] for m in list(self.history) for f in m.get("_files") or [] if f.get("path")}
@@ -374,9 +450,11 @@ class AntwortMixin:
         window, budget = self._window(params, agent, self.stop_event, put)
         if self.kv_var.get():  # fester Platz für den Rechenstand
             params = {**params, "id_slot": rechenstand.SLOT}
-        url = {"base": window.base_url}  # anderer Port, wenn das Sprachmodell nach einem Hörbuch neu lädt
+        url = {"base": window.base_url}  # anderer Port, wenn das Sprachmodell zwischendurch neu lädt (model_away)
         if agent and "hoerbuch_erstellen" in agent._allowed:
             agent.audiobook_fn = self._audiobook_job(window, url, self._audiobook_voice())
+        if agent and "grafiken_erstellen" in agent._allowed:
+            agent.graphics_fn = self._graphics_job(window, url)
         if agent:
             agent.progress = lambda text: put("progress", text)
 
@@ -506,6 +584,9 @@ class AntwortMixin:
                 view.tool_end(self.turn["tool"], data, result_ok(data), describe_call(*self.turn["call"], data)[2])
                 self.turn["tool"] = None
             self.sources.tool_result(data)
+        elif kind == "made":
+            view.hide_pending()
+            view.cards(self._display_files(data))
         elif kind == "stats":
             self.turn["tps"] = data
         elif kind == "request":

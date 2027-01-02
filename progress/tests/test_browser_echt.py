@@ -212,10 +212,12 @@ class Watch:
 
 
 class Pages(http.server.BaseHTTPRequestHandler):
+    slow = threading.Event()  # bis dahin lädt „langsam“
+
     def do_GET(self):  # noqa: N802
         name = self.path.strip("/")
         if name == "langsam":
-            time.sleep(2)
+            self.slow.wait(20)
         if name.endswith(".zip"):
             return self.file(name)
         body = (f"<!doctype html><meta charset=utf-8><title>{name.capitalize()}</title><body>"
@@ -416,7 +418,7 @@ class RealBrowser(WithPages):
         self.assertIn("nutzer=kim", self.open("zeigen", self.host.request("new")["tab"])["text"])
 
     def test_a_loading_tab_does_not_block_the_others(self):
-        other = self.host.request("new")["tab"]
+        other = self.slow_tab()
         done = []
         waiting = threading.Thread(target=lambda: done.append(self.host.request("open", tab=other,
                                                                                 url=self.base + "langsam")))
@@ -424,12 +426,18 @@ class RealBrowser(WithPages):
         time.sleep(0.3)
         self.assertIn("Seite eins", self.open("eins")["text"])
         self.assertEqual(done, [])
+        Pages.slow.set()
         waiting.join(15)
         self.assertTrue(done[0]["loaded"])
         self.assertIn("endlich", self.read(other)["text"])
 
+    def slow_tab(self) -> int:
+        Pages.slow.clear()
+        self.addCleanup(Pages.slow.set)
+        return self.host.request("new")["tab"]
+
     def test_closing_answers_who_waits(self):
-        other = self.host.request("new")["tab"]
+        other = self.slow_tab()
         errors = []
 
         def wait():

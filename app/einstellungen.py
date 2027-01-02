@@ -260,7 +260,7 @@ class EinstellungenMixin:
         for i, (g, label) in enumerate((
                 ("calc", tr('Rechnen')), ("checkpoints", tr('Rückgängig (Checkpoints)')), ("plan", tr('Arbeitsplan')),
                 ("office", tr('Word, Excel, PowerPoint, PDF')), ("organize", tr('Dateien ordnen & Speicher')),
-                ("media", tr('PDFs & Bilder bearbeiten')), ("processes", tr('Hintergrund-Prozesse')),
+                ("media", tr('PDFs, Bilder & Grafiken')), ("processes", tr('Hintergrund-Prozesse')),
                 ("download", tr('Dateien herunterladen')), ("clipboard", tr('Zwischenablage')),
                 ("network", tr('Netzwerk ansehen')), ("devices", tr('Geräte (USB, Bluetooth, seriell)')),
                 ("dev", tr('Programmier-Helfer (Tests, Bauen, Python-Umgebung, lokale Webserver)')),

@@ -197,8 +197,9 @@ def _with_magick(path, target, max_w, max_h, turn, quality) -> tuple[int, int]:
     suffix = target.suffix.lower()
     options = (["-background", "white", "-flatten"] if suffix in _OPAQUE else []) + (
         ["-quality", str(quality)] if _CODERS[suffix] == "jpeg" else [])
+    coder = "png32" if suffix == ".png" else _CODERS[suffix]  # sonst je nach Bild Palette, Graustufen oder 16 Bit
     return _program([magick, _magick_input(path), "-auto-orient", "-rotate", str(turn), "-thumbnail",
-                     f"{max_w}x{max_h}>", *options, f"{_CODERS[suffix]}:{target}"], target)
+                     f"{max_w}x{max_h}>", *options, f"{coder}:{target}"], target)
 
 
 # ---------------------------------------------------------------- Für Chat und Modell

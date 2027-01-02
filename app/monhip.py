@@ -140,6 +140,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._loading: threading.Event | None = None  # Abbruch-Signal des laufenden Ladens
         self.history: list[dict] = []
         self.chat_data: dict | None = None  # None = noch nicht gespeichert
+        self.graphic_figures: dict[str, set[str]] = {}  # je Chat: Figuren, die das Bildmodell schon gemalt hat
         self.stop_event = threading.Event()
         self.load_cancel = threading.Event()
         self.busy = False
@@ -796,6 +797,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             self._show_placeholder()
             return
         results = {m.get("tool_call_id"): m.get("content") or "" for m in self.history if m.get("role") == "tool"}
+        made = {m.get("tool_call_id"): m["_made"] for m in self.history if m.get("_made")}
         with self.view.batch():
             for i, m in enumerate(self.history):
                 role, content = m.get("role"), m.get("content") or ""
@@ -818,6 +820,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
                         icon, label, detail = describe_call(fn.get("name", ""), fn.get("arguments", ""), res)
                         self.view.tool_static(label, detail, format_args(fn.get("arguments", "")), res,
                                               result_ok(res), icon)
+                        self.view.cards(self._display_files(made.get(c.get("id"))))
                     if content and not m.get("tool_calls"):
                         self.view.footer(content, undo=self._undo_fn(m), speak=self.read_aloud)
                     elif self._undo_fn(m):
@@ -1169,6 +1172,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             if f.get("image"):
                 p = chats.image_path(f["image"])
                 f = {**f, "path": str(p), "thumb": str(chats.thumb_path(p))}
+            elif f.get("preview"):  # vom Werkzeug grafiken_erstellen; path ist die Datei im Projekt
+                f = {**f, "thumb": str(chats.image_path(f["preview"]))}
             out.append(f)
         return out
 
@@ -1466,7 +1471,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
 
     STREAM_EVENTS = {"assistant_start", "request", "reasoning", "content", "tool_call", "tool_result", "stats", "info",
                      "error", "confirm", "question", "done", "usage", "compress", "compressed", "steps", "context_full",
-                     "progress"}
+                     "progress", "made"}
 
     def _poll_events(self):
         """Ereignisse aus den Threads abholen; die nächste Runde wird zuerst geplant (auch bei offenem Dialog)."""
@@ -1523,6 +1528,7 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.save_config()
         self.root.withdraw()  # sofort weg; Server und Raum brauchen evtl. ein paar Sekunden
         self.stop_event.set()
+        self.load_cancel.set()  # auch kein Wiederladen nach einem Bild
         if self._tor_job:
             self._tor_job.set()
         self.tor_proc.stop()

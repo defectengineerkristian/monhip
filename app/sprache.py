@@ -16,7 +16,6 @@ import plattform
 import sdcpp
 import sprachausgabe
 import spracherkennung as speech
-from backend import model_name
 from fehler import ToolError
 from i18n import tr
 
@@ -287,42 +286,38 @@ class SpracheMixin:
                                          'es wieder geladen und macht weiter.')
             if not ok(tr('Hörbuch erstellen?'), question):
                 return "Vom Nutzer abgelehnt."
-            started, last, compressed, reload_error = time.monotonic(), llm.last if swap else None, False, None
+            started, compressed, reload_error = time.monotonic(), False, None
             self.images.stop_server()  # ein geladenes Bildmodell gibt seinen Grafikspeicher frei
-            if swap:
-                put("progress", tr('Fasse den bisherigen Chat zusammen …'))
-                compressed = bool(window.compress_now())
-                if self.stop_event.is_set():
-                    return "Abgebrochen."
-                put("progress", tr('Entlade das Sprachmodell für das Hörbuch …'))
-                self.ui(self._set_status, tr('Sprachmodell entladen – nach dem Hörbuch wird es wieder geladen …'))
-                llm.stop()
-            names = {"total": len(chosen)}
 
             def progress(done, total, nr, title):
                 pct = int(done * 100 / max(1, total))
                 put("progress", tr('Hörbuch: {0} % · Kapitel {1} – {2}', pct, nr, title))
 
-            result, failure = None, None
-            try:
-                result = hoerbuch.render(book, chosen, target, voice, language, self.stop_event, progress,
-                                         lambda t: self.events.put(("log", t)))
-            except hoerbuch.Cancelled:
-                failure = "cancel"
-            except (RuntimeError, OSError) as e:
-                failure = str(e)
-            finally:
-                if swap:
-                    put("progress", tr('Lade das Sprachmodell wieder …'))
-                    self.ui(self._set_status, tr('Lade {0} wieder …', model_name(last["model"])))
-                    try:
-                        llm.restart(threading.Event(), last)
-                        url["base"] = window.base_url = llm.base_url
-                        self.ui(self._loaded, last["model"], threading.Event(), None)
-                    except Exception as e:  # die Antwort scheitert dann beim nächsten Schritt mit dieser Meldung
-                        reload_error = str(e)
-                        self.ui(self._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → '
-                                                    'Erweitert (Server-Log)'))
+            def render() -> tuple[dict | None, str | None]:
+                try:
+                    return hoerbuch.render(book, chosen, target, voice, language, self.stop_event, progress,
+                                           lambda t: self.events.put(("log", t))), None
+                except hoerbuch.Cancelled:
+                    return None, "cancel"
+                except (RuntimeError, OSError) as e:
+                    return None, str(e)
+
+            if swap:
+                put("progress", tr('Fasse den bisherigen Chat zusammen …'))
+                compressed = bool(window.compress_now())
+                if self.stop_event.is_set():
+                    return "Abgebrochen."
+                texts = {"unload": tr('Entlade das Sprachmodell für das Hörbuch …'),
+                         "reload": tr('Lade das Sprachmodell wieder …')}
+                try:
+                    with self.model_away(tr('Sprachmodell entladen – nach dem Hörbuch wird es wieder geladen …'),
+                                         lambda p: put("progress", texts[p])) as state:
+                        result, failure = render()
+                    reload_error = state["error"]
+                finally:
+                    url["base"] = window.base_url = llm.base_url
+            else:
+                result, failure = render()
             note = ""
             if swap:
                 note = (" Dein Sprachmodell war dafür entladen"
@@ -340,7 +335,7 @@ class SpracheMixin:
             files = ", ".join(f.name for f in result["files"][:8]) + (" …" if len(result["files"]) > 8 else "")
             skipped = (f" {result['skipped']} Kapitel waren schon fertig und wurden übersprungen."
                        if result["skipped"] else "")
-            return (f"Hörbuch „{book['title']}“ fertig: {len(result['files'])} von {names['total']} Kapiteln als MP3 "
+            return (f"Hörbuch „{book['title']}“ fertig: {len(result['files'])} von {len(chosen)} Kapiteln als MP3 "
                     f"in {target} ({minutes // 60} h {minutes % 60} min Hördauer). Dateien: {files}.{skipped}{note}")
 
         return run

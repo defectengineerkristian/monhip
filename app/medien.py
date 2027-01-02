@@ -22,6 +22,7 @@ import downloads
 import ffmpeg
 import filedrop
 import galerie
+import grafiken
 import hochskalieren
 import icons
 import images
@@ -2068,12 +2069,12 @@ class ImageMode:
             self.show_image(None)
         self.refresh_list()
 
-    # ================================================================ Für die KI (Teamwork: bild_erzeugen / bearbeiten)
+    # ================================================================ Für die KI (Teamwork und Werkzeug im Chat)
 
     def needs_swap(self, key: str) -> bool:
         """Muss das Sprachmodell fürs Bildmodell weichen (freier Speicher unbekannt: ja)?"""
         chat = self.app.server
-        if not (chat.is_running() and chat.model) or self.server.ready_for(key):
+        if not (chat.uses_gpu() and chat.model) or self.server.ready_for(key):
             return False
         free = sdcpp.free_vram_mib()
         return free is None or free < sdcpp.need_vram_mib(key)
@@ -2119,6 +2120,33 @@ class ImageMode:
 
         return self._ai_run(key, stop, compress, phase, work)
 
+    def ai_graphics(self, orders: list, style: str, stop: threading.Event, phase, progress, keep: str = "",
+                    earlier: set[str] = frozenset()) -> dict:
+        """Grafiken für ein Projekt im Chat, wie ai_image, aber gespeichert von grafiken.paint statt in der Galerie.
+        "failure": was den Rest verhindert hat. progress(nummer, auftrag), keep wie bei model_away."""
+        key, seed, total, failure, at = self.model_key(), new_seed(), len(orders), None, 0
+
+        def started(i, order):
+            nonlocal at
+            at = i
+            progress(i, order)
+
+        def generate(text, width, height, refs):
+            # jede mit anderem Zufallswert: Mit dem der Vorlage malte das Modell sie nur noch einmal ab
+            return self.server.generate(text, width, height, 1, seed + at, stop, lambda d, n, img: self.app.ui(
+                self._on_progress, at * n + d, total * n, img, total), refs=refs or None)[0]
+
+        def work(phase):
+            nonlocal failure
+            self._ai_load(key, stop, phase)
+            failure = grafiken.paint(orders, style, generate, bool(sdcpp.spec(key).get("alpha")), started, earlier)
+            return [o for o in orders if o.result]
+
+        res = self._ai_run(key, stop, None, phase, work, keep, (
+            tr('Das Modell im Chat lässt Grafiken malen …'),
+            tr('Sprachmodell entladen – nach den Grafiken wird es wieder geladen …'), tr('Grafiken fertig.')))
+        return {**res, "failure": failure}
+
     def _ai_load(self, key: str, stop: threading.Event, phase):
         if not self.server.ready_for(key):
             phase("load")
@@ -2126,9 +2154,10 @@ class ImageMode:
         phase("run")
         self.app.ui(self._set_phase, "run")
 
-    def _ai_run(self, key: str, stop: threading.Event, compress, phase, work) -> dict:
-        """Ablauf eines KI-Auftrags, blockiert. Reicht der Grafikspeicher nicht: Verlauf zusammenfassen, Sprachmodell
-        entladen, rechnen, Sprachmodell wieder laden (auch nach Abbruch oder Fehler)."""
+    def _ai_run(self, key: str, stop: threading.Event, compress, phase, work, keep: str = "", texts=None) -> dict:
+        """Ablauf eines KI-Auftrags, blockiert. Reicht der Grafikspeicher nicht: Verlauf zusammenfassen (compress) oder
+        Rechenstand des Chats sichern (keep), Sprachmodell entladen, rechnen, Sprachmodell wieder laden. texts: was in
+        der Statuszeile steht – währenddessen, beim Entladen und am Ende."""
         phase = phase or (lambda _p: None)
         video, name = sdcpp.is_video(key), sdcpp.spec(key)["name"]
         if not sdcpp.ready(key):
@@ -2138,53 +2167,45 @@ class ImageMode:
             raise RuntimeError("Im Bereich „Medien“ entsteht gerade schon ein Bild oder Video – bitte gleich noch einmal.")
         self.busy = True  # sofort: kein zweiter Auftrag und kein Laden eines Sprachmodells dazwischen
         self.stop_event = stop  # „Stopp“ im Bereich Medien gilt auch hier
-        llm, ui = self.app.server, self.app.ui
+        running, away, done = texts or ((
+            tr('Die KI im Teamwork erzeugt ein Video …'),
+            tr('Sprachmodell entladen – nach dem Video wird es wieder geladen …'),
+            tr('Video für Teamwork fertig – gespeichert in der Galerie.')) if video else (
+            tr('Die KI im Teamwork erzeugt ein Bild …'),
+            tr('Sprachmodell entladen – nach dem Bild wird es wieder geladen …'),
+            tr('Bild für Teamwork fertig – gespeichert in der Galerie.')))
         swap = self.needs_swap(key)
-        last = llm.last if swap else None
         result = {"items": [], "swapped": swap, "compressed": False, "reload_error": None}
-        ui(self._ai_begin, video)
+        self.app.ui(self._ai_begin, running, video)
         try:
-            if swap:
+            if not swap:
+                result["items"] = work(phase)
+            else:
                 if compress:
                     result["compressed"] = bool(compress())
                 if stop.is_set():
                     raise sdcpp.Cancelled(tr('Abgebrochen.'))
-                phase("unload")
-                ui(self.app._set_status, tr('Sprachmodell entladen – nach dem Video wird es wieder geladen …') if video
-                   else tr('Sprachmodell entladen – nach dem Bild wird es wieder geladen …'))
-                llm.stop()
-            result["items"] = work(phase)
+                with self.app.model_away(away, phase, keep) as state:
+                    try:
+                        result["items"] = work(phase)
+                    finally:
+                        self.server.stop()
+                result["reload_error"] = state["error"]
         finally:
-            if swap:
-                self.server.stop()
-                phase("reload")
-                ui(self.app._set_status, tr('Lade {0} wieder …', model_name(last["model"])))
-                try:
-                    llm.restart(threading.Event(), last)
-                    ui(self.app._loaded, last["model"], threading.Event(), None)
-                except Exception as e:  # die Antwort meldet es beim nächsten Schritt
-                    result["reload_error"] = str(e)
-                    ui(self.app._set_status, tr('Laden fehlgeschlagen – Details unter Einstellungen → '
-                                                'Erweitert (Server-Log)'))
-            ui(self._ai_end, result["items"], video)
+            self.app.ui(self._ai_end, done if result["items"] else "")
         return result
 
-    def _ai_begin(self, video: bool = False):
+    def _ai_begin(self, text: str, video: bool):
         self._set_busy(True)
         self._vjob = video
-        self._set_status(tr('Die KI im Teamwork erzeugt ein Video …') if video else
-                         tr('Die KI im Teamwork erzeugt ein Bild …'))
+        self._set_status(text)
 
-    def _ai_end(self, items: list[dict], video: bool = False):
+    def _ai_end(self, text: str):
         self._set_busy(False)
         self.update_engine()
-        if items:
-            if self._listed:
-                self.refresh_list()
-            self._set_status(tr('Video für Teamwork fertig – gespeichert in der Galerie.') if video else
-                             tr('Bild für Teamwork fertig – gespeichert in der Galerie.'))
-        else:
-            self._set_status("")
+        if text and self._listed:
+            self.refresh_list()
+        self._set_status(text)
         self._redraw()
 
     # ================================================================ Einstellungen

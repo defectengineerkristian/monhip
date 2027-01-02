@@ -740,6 +740,7 @@ class ChatView:
         self.md_finish()
         with self._edit():
             c = self._canvas("arrow")
+            c.left = True
             self._bind_cards(c)
             self.bubbles.append((c, "files", files))
             self._draw_files(c, files)
@@ -868,16 +869,20 @@ class ChatView:
             row_h = max(row_h, h)
         total_w = max(bx + bw for bx, _, bw, *_ in boxes)
         c.configure(width=total_w, height=y + row_h, background=self.bg)
-        row_end = {}
-        for bx, by, bw, *_ in boxes:
-            row_end[by] = max(row_end.get(by, 0), bx + bw)
+        row_end, heights = {}, {}
+        for bx, by, bw, h, *_ in boxes:
+            row_end[by], heights[by] = max(row_end.get(by, 0), bx + bw), max(heights.get(by, 0), h)
         for i, (bx, by, bw, h, name, info, f, img) in enumerate(boxes):
-            bx += total_w - row_end[by]  # jede Zeile rechtsbündig
+            drop = 0
+            if getattr(c, "left", False):  # links gleich hoch, die Namen auf einer Linie
+                drop, h = heights[by] - h, heights[by]
+            else:  # jede Zeile rechtsbündig
+                bx += total_w - row_end[by]
             tag = f"card{i}"
             self._rounded(c, bx, by, bw, h, r, self.col["code_hdr"], tags=(tag,))
             if img:
-                c.create_image(bx + pad, by + pad, image=img, anchor="nw", tags=(tag,))
-                tx, ty = bx + pad, by + pad + img.height() + s(6)
+                c.create_image(bx + pad, by + pad + drop // 2, image=img, anchor="nw", tags=(tag,))
+                tx, ty = bx + pad, by + pad + img.height() + s(6) + drop
             else:
                 ext = (f.get("name", "").rsplit(".", 1)[-1].upper() if "." in f.get("name", "") else tr("DATEI"))[:4]
                 known = BADGE_COLORS.get(ext)

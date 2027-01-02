@@ -52,6 +52,11 @@ class ToolSmoke(unittest.TestCase):
                         mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.tmp / "share")})]
         if (plattform.WINDOWS or plattform.MAC) and not os.environ.get("CI"):  # der echte Papierkorb nur bei GitHub
             self.patches.append(mock.patch.object(plattform, "recycle", lambda p: p.unlink()))
+        if not os.environ.get("CI"):  # die Zwischenablage gehört dem Nutzer
+            kept = [""]
+            self.patches += [mock.patch("filedrop.clipboard_files", lambda *_: []),
+                             mock.patch("filedrop.clipboard_text", lambda: kept[0]),
+                             mock.patch("filedrop.set_clipboard_text", lambda text: kept.__setitem__(0, text))]
         for p in self.patches:
             p.start()
 

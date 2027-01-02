@@ -419,6 +419,10 @@ class GalleryFiles(unittest.TestCase):
     def test_imagemagick_gets_a_fixed_format(self):
         bild = Path("/x/Bild.PNG")  # Pfad in der Schreibweise des Systems (unter Windows mit \)
         self.assertEqual(images._magick_input(bild), f"png:{bild}[0]")
+        with mock.patch("plattform.which", return_value="magick"), mock.patch.object(images, "_program") as program:
+            images._with_magick(bild, Path("/y/klein.png"), 9, 9, 0, 92)
+            images._with_magick(bild, Path("/y/klein.jpg"), 9, 9, 0, 92)
+        self.assertEqual([c.args[0][-1].split(":")[0] for c in program.call_args_list], ["png32", "jpeg"])
         with self.assertRaises(ValueError):
             images._magick_input(Path("/x/bild.svg"))
 

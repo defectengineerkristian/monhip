@@ -162,22 +162,21 @@ class Convert(unittest.TestCase):
         stop.set()
         self.assertEqual(bildwerk.run(jobs, opts, stop), ([], ["Vom Nutzer gestoppt."]))
 
+    @unittest.skipUnless(sys.platform == "win32" and os.environ.get("CI"), "die echte Zwischenablage nur bei GitHub")
+    def test_clipboard(self):
+        images.copy_image(self.src)
+        self.assertTrue(filedrop.clipboard_has_image())
+        pasted = images.save_clipboard()
+        self.assertEqual(images.size(pasted), (400, 200))
+        self.near(self.pixel(pasted, 10, 10), RED)
+        self.near(self.pixel(pasted, 390, 190), BLUE)
+        filedrop.set_clipboard_text("Grüße\n🙂")
+        self.assertEqual(filedrop.clipboard_text(), "Grüße\n🙂")
+        self.assertFalse(filedrop.clipboard_has_image())
+        self.assertIsNone(images.save_clipboard())
+
     @unittest.skipUnless(sys.platform == "win32", "nur Windows")
-    def test_clipboard_and_screen(self):
-        before = filedrop.clipboard_text()
-        try:
-            images.copy_image(self.src)
-            self.assertTrue(filedrop.clipboard_has_image())
-            pasted = images.save_clipboard()
-            self.assertEqual(images.size(pasted), (400, 200))
-            self.near(self.pixel(pasted, 10, 10), RED)
-            self.near(self.pixel(pasted, 390, 190), BLUE)
-            filedrop.set_clipboard_text("Grüße\n🙂")
-            self.assertEqual(filedrop.clipboard_text(), "Grüße\n🙂")
-            self.assertFalse(filedrop.clipboard_has_image())
-            self.assertIsNone(images.save_clipboard())
-        finally:
-            filedrop.set_clipboard_text(before or "")
+    def test_screen(self):
         shot, w, h = images.screenshot()
         self.assertEqual(images.size(shot), (w, h))
         self.assertGreater(w * h, 300_000)

@@ -22,6 +22,8 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   Formeln spricht Monhip jetzt richtig aus, auch mit den bisherigen deutschen Stimmen.
 - 02.01.2027: Hörbücher: Auf PCs ohne NVIDIA-Grafikkarte lädt Monhip jetzt das Programm, das auf jedem Prozessor
   läuft. Das bisherige stürzte ohne AVX-512 ab.
+- 02.01.2027: Im Chat bestellt das Modell Grafiken für Spiele und Webseiten beim Bildmodell: freigestellte Figuren in
+  mehreren Haltungen, nahtlose Texturen, endlose Hintergründe. Das Umladen der Modelle übernimmt Monhip.
 
 ## v0.2.0
 - 02.01.2027: Beim Diktieren steht der Text jetzt schon im Nachrichtenfeld, während du sprichst. Graue Wörter können

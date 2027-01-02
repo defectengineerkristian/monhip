@@ -21,6 +21,8 @@ import backend
 import medien
 import context
 import galerie
+import modelle
+import rechenstand
 import teamwork as roomui
 import sdcpp
 import werkzeugtexte
@@ -182,11 +184,14 @@ class Restart(unittest.TestCase):
 
 class FakeLlm:
     def __init__(self, log):
-        self.log, self.model, self.running = log, Path("Qwen.gguf"), True
+        self.log, self.model, self.running, self.remote = log, Path("Qwen.gguf"), True, False
         self.last = {"model": self.model}
 
     def is_running(self):
         return self.running
+
+    def uses_gpu(self):
+        return self.running and not self.remote
 
     def stop(self):
         self.log.append("llm.stop")
@@ -195,6 +200,31 @@ class FakeLlm:
     def restart(self, cancel, last):
         self.log.append(("llm.restart", last["model"].name))
         self.running = True
+
+
+class FakeApp(modelle.ModelleMixin):
+    """Was ImageMode und model_away von der App brauchen; die Oberfläche fehlt."""
+
+    def __init__(self, log):
+        self.log, self.server, self.cfg = log, FakeLlm(log), {"image_model": "flux2-klein-4b-q8"}
+        self.load_cancel, self._kv_lock, self._kv_chat = threading.Event(), threading.Lock(), "c1"
+        self._ctx, self.texts = (9000, True), []
+
+    def ui(self, fn, *args):
+        if fn == self._set_status:
+            self.texts.append(args[0])
+
+    def ui_wait(self, fn, *args):
+        return fn(*args)
+
+    def _set_status(self, text, ok=False):
+        pass
+
+    def _loaded(self, model, _cancel, err):
+        self.log.append(("geladen", model.name, err, self._kv_chat))
+
+    def _wait_restored(self):
+        pass
 
 
 class FakeImageServer:
@@ -229,13 +259,14 @@ class FakeImageServer:
 
 
 class AiImage(unittest.TestCase):
+    BACK = [("llm.restart", "Qwen.gguf"), ("geladen", "Qwen.gguf", None, None)]  # None: kein Chat liegt auf dem Server
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.log = []
         mode = object.__new__(medien.ImageMode)  # ohne Oberfläche: nur der Ablauf
-        mode.app = SimpleNamespace(server=FakeLlm(self.log), ui=lambda *a: None, _set_status=None, _loaded=None,
-                                   cfg={"image_model": "flux2-klein-4b-q8"})
+        mode.app = FakeApp(self.log)
         mode.server = FakeImageServer(self.log)
         mode.gallery = galerie.Gallery(self.dir / "bilder")
         mode.busy = mode._checking = False
@@ -258,8 +289,7 @@ class AiImage(unittest.TestCase):
     def test_swap_order(self):
         res = self.run_image(4000)  # zu wenig frei: tauschen
         self.assertEqual(self.log, ["compress", "phase unload", "llm.stop", "phase load", "bild.start", "phase run",
-                                    ("bild.generate", 832, 1216, 2), "bild.stop", "phase reload",
-                                    ("llm.restart", "Qwen.gguf")])
+                                    ("bild.generate", 832, 1216, 2), "bild.stop", "phase reload", *self.BACK])
         self.assertEqual((res["swapped"], res["compressed"], res["reload_error"]), (True, True, None))
         self.assertEqual(len(res["items"]), 2)
         self.assertEqual(self.mode.gallery.path(res["items"][0]).read_bytes(), b"\x89PNG bild0")
@@ -275,7 +305,34 @@ class AiImage(unittest.TestCase):
         self.mode.server.fail = sdcpp.Cancelled("Abgebrochen.")
         with self.assertRaises(sdcpp.Cancelled):
             self.run_image(4000)
-        self.assertEqual(self.log[-3:], ["bild.stop", "phase reload", ("llm.restart", "Qwen.gguf")])
+        self.assertEqual(self.log[-4:], ["bild.stop", "phase reload", *self.BACK])
+
+    def test_model_of_another_computer_stays(self):
+        """Ein Modell auf einer Rechenstation belegt hier keinen Grafikspeicher."""
+        self.mode.app.server.remote = True
+        self.assertFalse(self.run_image(4000)["swapped"])
+        self.assertNotIn("llm.stop", self.log)
+
+    def test_no_reload_after_unloading_by_hand(self):
+        self.mode.server.fail = sdcpp.Cancelled("Abgebrochen.")
+        self.mode.app.load_cancel.set()  # „Modell entladen“ oder Monhip beendet, während das Bild entsteht
+        with self.assertRaises(sdcpp.Cancelled):
+            self.run_image(4000)
+        self.assertEqual(self.log[-1], "bild.stop")
+
+    def test_failed_reload_is_reported(self):
+        self.mode.app.server.restart = mock.Mock(side_effect=RuntimeError("kein Speicher"))
+        self.assertEqual(self.run_image(4000)["reload_error"], "kein Speicher")
+        self.assertIn("Laden fehlgeschlagen", self.mode.app.texts[-1])
+
+    def test_running_chat_is_kept(self):
+        """Antwortet gerade ein Chat, kommt sein Rechenstand vorher auf die Platte."""
+        with mock.patch.object(rechenstand, "save", side_effect=lambda *a: self.log.append(("save", *a[1:]))), \
+                self.mode.app.model_away("weg", lambda p: self.log.append("phase " + p), keep="c1") as state:
+            self.log.append("arbeit")
+        self.assertEqual(self.log, ["phase save", ("save", "c1", 9000), "phase unload", "llm.stop", "arbeit",
+                                    "phase reload", *self.BACK])
+        self.assertIsNone(state["error"])
 
     def test_edit_uses_the_reference_and_its_aspect(self):
         def fit(src, target, w, h):
@@ -319,8 +376,7 @@ class AiVideo(AiImage):
         res = self.run_video(4000)
         frames = sdcpp.video_frames(3, "wan2.2-ti2v-5b")
         self.assertEqual(self.log, ["compress", "phase unload", "llm.stop", "phase load", "bild.start", "phase run",
-                                    ("video.generate", 1280, 704, frames), "bild.stop", "phase reload",
-                                    ("llm.restart", "Qwen.gguf")])
+                                    ("video.generate", 1280, 704, frames), "bild.stop", "phase reload", *self.BACK])
         item = res["items"][0]
         self.assertEqual(self.mode.gallery.video_path(item).read_bytes(), b"webm-daten")
         self.assertEqual(self.mode.gallery.path(item).read_bytes(), b"\x89PNG erstes")
@@ -343,7 +399,7 @@ class AiVideo(AiImage):
         self.mode.server.fail = RuntimeError("kaputt")
         with self.assertRaisesRegex(RuntimeError, "kaputt"):
             self.run_video(4000, fmt="portrait")
-        self.assertEqual(self.log[-3:], ["bild.stop", "phase reload", ("llm.restart", "Qwen.gguf")])
+        self.assertEqual(self.log[-4:], ["bild.stop", "phase reload", *self.BACK])
 
     # die geerbten Bild-Tests laufen in AiImage – hier nicht doppelt
     test_swap_order = test_no_swap_when_both_fit = test_language_model_comes_back_after_a_cancel = None

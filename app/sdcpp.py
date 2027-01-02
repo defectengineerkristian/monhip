@@ -46,6 +46,7 @@ MODELS = {  # das erste ist der Standard (DEFAULT_MODEL)
                   ("llm_vision", _QWEN3VL, "mmproj-Qwen3VL-8B-Instruct-F16.gguf"),
                   ("vae", _QWEN21, "vae/qwen_image_2.1_vae_bf16.safetensors")],
         "steps": 8, "cfg": 1.0, "sampler": "euler", "gb": 14.1, "align": 32,
+        "alpha": True,  # malt auf Wunsch einen durchsichtigen Hintergrund
         # Zeitplan des Turbo-Modells (sd.cpp: --sigmas qwen-image-2.1-turbo) – bestimmt die 8 Schritte
         "sigmas": [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0],
         # im Rechenmodus „Kompatibel“ zusätzlich zu COMPAT_ARGS

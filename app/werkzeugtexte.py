@@ -450,6 +450,40 @@ MEDIA_TOOLS = [  # mit Dateizugriff
           drehen={"type": "integer", "description": "90, 180 oder 270 (im Uhrzeigersinn)"}),
 ]
 
+GRAPHIC_TOOLS = [  # Chat mit Dateizugriff, sobald ein Bildmodell eingerichtet ist
+    _tool("grafiken_erstellen", "Das Bildmodell dieses Rechners malt Grafiken für ein Projekt und speichert sie als "
+          "Dateien: Figuren (auch alle Phasen einer Laufanimation), Gegenstände und Symbole mit durchsichtigem "
+          "Hintergrund, nahtlose Texturen, Hintergrundbilder. Bestelle alles, was du brauchst, in einem Aufruf "
+          "(höchstens 24): Dein Sprachmodell wird dafür evtl. kurz entladen, danach machst du normal weiter. Du "
+          "erfährst die Maße und siehst eine Übersicht.",
+          stil={"type": "string", "description": "gemeinsame Malweise aller Grafiken, auf Englisch: nur Technik, "
+                "Farben und Licht, z. B. 'hand-painted dark sci-fi game art, cyan #55e6ff and red accents'. Wie eine "
+                "Figur aussieht (Fell, Kleidung …), gehört in ihre beschreibung, sonst bekommt es auch jeder Stein"},
+          grafiken={"type": "array", "items": {"type": "object", "properties": {
+              "datei": {"type": "string", "description": "z. B. 'grafik/gegner.png' (textur und bild auch .jpg)"},
+              "art": {"type": "string", "enum": ["freigestellt", "textur", "bild"],
+                      "description": "freigestellt: Figur oder Gegenstand ohne Hintergrund; textur: kachelbare flache "
+                                     "Oberfläche; bild: ganzes Bild"},
+              "beschreibung": {"type": "string", "description": "auf Englisch und genau: Motiv, Aussehen, "
+                               "Blickwinkel (front view, side view, top-down, first-person …), Haltung, Farben; bei "
+                               "textur nur das Material, nicht den Raum; mit vorlage nur, was sich ändert"},
+              "haltungen": {"type": "array", "items": {"type": "string"}, "description": "für alles, was sich "
+                            "bewegt, sonst []: jede Phase der Laufanimation, Sprung, Angriff, Treffer … – nur, was "
+                            "sich ändert, auf Englisch ('running, front legs stretched far forward, hind legs pushing "
+                            "off'). So bleibt die Figur überall dieselbe und gleich groß. beschreibung zeigt sie ruhig "
+                            "stehend; die Dateien heißen wie datei mit -1, -2 … am Ende"},
+              "format": {"type": "string", "enum": ["quadrat", "hochformat", "querformat"],
+                         "description": "Standard quadrat; für stehende Figuren hochformat"},
+              "kante": {"type": "integer", "description": "längste Seite in Pixeln, etwa doppelt so groß wie später zu "
+                        "sehen (Standard 512, bild 1216)"},
+              "endlos": {"type": "string", "enum": ["waagerecht", "senkrecht"], "description": "nur bei bild: "
+                         "wiederholt sich in dieser Richtung ohne Naht, für mitlaufende Hintergründe (Ebenen davor mit "
+                         "'transparent sky')"},
+              "vorlage": {"type": "string", "description": "Grafik, die abgewandelt wird: eine vorhandene Datei oder "
+                          "eine weiter vorn in dieser Liste"}},
+              "required": ["datei", "art", "beschreibung", "haltungen"]}}),
+]
+
 AUDIOBOOK_TOOLS = [  # Chat mit Dateizugriff
     _tool("hoerbuch_erstellen", "Macht aus einer PDF ein Hörbuch – eine MP3 je Kapitel, mit einer natürlichen Stimme "
           "auf diesem Rechner. Seitenzahlen, Kopf- und Fußzeilen, Inhaltsverzeichnis, Fußnoten, Bildunterschriften "
@@ -592,7 +626,7 @@ CONFIRMS_ITSELF = frozenset({
     "projekt_edit", "projekt_delete", "projekt_upload", "datei_teilen", "dateien_ordnen", "bilder_bearbeiten",
     "checkpoint_zurueck", "prozess_starten", "download_file", "clipboard_read", "clipboard_write",
     "fenster_bedienen", "bild_erzeugen", "bild_bearbeiten", "video_erzeugen", "hoerbuch_erstellen", "datei_senden",
-    "seriell", "tests_ausfuehren", "python_umgebung"})
+    "seriell", "tests_ausfuehren", "python_umgebung", "grafiken_erstellen"})
 
 # Abschaltbare Werkzeuggruppen (jede kostet Kontext); Agent(groups={name: False})
 TOOL_GROUPS = ("calc", "checkpoints", "plan", "office", "organize", "media", "processes", "download", "clipboard",
@@ -633,7 +667,7 @@ LABELS = {
     "clipboard_write": tr('In die Zwischenablage'), "fenster_liste": tr('Fenster auflisten'),
     "fenster_bedienen": tr('Fenster bedienen'), "bild_erzeugen": tr('Bild erzeugen'),
     "bild_bearbeiten": tr('Bild bearbeiten'), "video_erzeugen": tr('Video erzeugen'),
-    "hoerbuch_erstellen": tr('Hörbuch erstellen'),
+    "hoerbuch_erstellen": tr('Hörbuch erstellen'), "grafiken_erstellen": tr('Grafiken erstellen'),
     "netzwerk_ansehen": tr('Netzwerk ansehen'), "code_gliederung": tr('Code-Gliederung'),
     "geraete_ansehen": tr('Geräte ansehen'), "seriell": tr('Serielles Gerät'),
     "tests_ausfuehren": tr('Tests ausführen'), "python_umgebung": tr('Python-Umgebung'),
@@ -657,6 +691,7 @@ ICONS = {"web_search": "🌐", "fetch_url": "🌐", "browser_oeffnen": "🌐", "
          "pdf_bearbeiten": "✎", "bilder_bearbeiten": "▣", "rechnen": "=", "download_file": "⬇",
          "clipboard_read": "📋", "clipboard_write": "📋", "fenster_liste": "▣", "fenster_bedienen": "⌨",
          "bild_erzeugen": "▣", "bild_bearbeiten": "▣", "video_erzeugen": "▶", "hoerbuch_erstellen": "🎧", "netzwerk_ansehen": "🌐",
+         "grafiken_erstellen": "▣",
          "code_gliederung": "☰", "geraete_ansehen": "🔌", "seriell": "🔌", "tests_ausfuehren": "❯",
          "python_umgebung": "❯", "webserver_pruefen": "🌐", "system_ansehen": "⌕", "systemprotokoll": "⌕",
          "programm_ansehen": "⌕", "programm_dekompilieren": "☰", "nutzer_fragen": "?", "webseite_ansehen": "▣",
@@ -711,6 +746,11 @@ ORGANIZE_PROMPT = (
     "freigibt.")
 
 MEDIA_PROMPT = "PDFs bearbeitest du mit pdf_bearbeiten, viele Bilder mit bilder_bearbeiten (beide legen neue Dateien an)."
+GRAPHIC_PROMPT = ("Spiele, Programme und Webseiten, die von Bildern leben, bekommen echte Grafiken mit "
+                  "grafiken_erstellen, nicht aus Rechtecken, Emojis oder SVG-Formen zusammengesetzte. Überlege zuerst, "
+                  "was alles vorkommt (Figuren – bewegte mit haltungen –, Gegenstände, Oberflächen, Hintergrund – "
+                  "einer, der mitläuft, mit endlos), bestelle es zusammen und baue die Dateien dann ein – im "
+                  "Seitenverhältnis, das du zurückbekommst.")
 NETWORK_PROMPT = ("Fragen zum Netzwerk (Verbindungen dieses PCs, Geräte im Heimnetz, Internet-Geschwindigkeit): "
                   "netzwerk_ansehen – statt eigener Befehle.")
 OUTLINE_PROMPT = ("Suchst du in Code eine Funktion, Klasse oder Methode oder willst du seinen Aufbau verstehen: zuerst "
@@ -998,6 +1038,10 @@ def describe_call(name: str, raw_args: str, result: str | None = None) -> tuple[
         if name in ("bild_erzeugen", "bild_bearbeiten", "video_erzeugen"):
             text = str(a.get("beschreibung") or a.get("anweisung") or "")
             detail = (f"{a['bild']}: " if a.get("bild") else "") + (text[:80] + "…" if len(text) > 80 else text)
+        if name == "grafiken_erstellen" and isinstance(a.get("grafiken"), list):
+            items = [g if isinstance(g, dict) else {} for g in a["grafiken"]]
+            total = len(items) + sum(len(g["haltungen"]) for g in items if isinstance(g.get("haltungen"), (list, dict)))
+            detail = str(items[0].get("datei") or "") if total == 1 and items[0] else tr('{0} Grafiken', total)
         if name in ("datei_teilen", "projekt_upload"):  # nur der Name – der Pfad verriete z. B. den Benutzernamen
             detail = Path(str(a.get("local_path") or a.get("path") or "")).name if name == "datei_teilen" else (
                 str(a.get("path") or "") or Path(str(a.get("local_path") or "")).name)

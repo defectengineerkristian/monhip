@@ -65,9 +65,10 @@ def gui_worker():
     import tkinter as tk
     import dialogs
     import eigenwerkzeuge
-    import eigenwerkzeuge_fenster
+    import konfig
     import monhip
     import plattform
+    from werkzeuge_fenster import OwnTools, StandardTools
 
     root = tk.Tk()
     errors, report = [], {}
@@ -150,27 +151,61 @@ def gui_worker():
 
         code = "def werkzeug(ort: str) -> str:\n    return ort\n"
         for name in ("eins", "zwei"):
-            eigenwerkzeuge.save(eigenwerkzeuge.draft(name, f"Das Werkzeug {name}.", code))
+            own = eigenwerkzeuge.draft(name, f"Das Werkzeug {name}.", code)
+            eigenwerkzeuge.save(eigenwerkzeuge.signed(own, f"Modell {name}"))
         app.open_settings("tools")
         yield
-        w = eigenwerkzeuge_fenster.OwnToolsWindow(app)
-        yield
-        shown = list(w.list.get(0, "end"))
-        w.active.set(False)
-        w.free.set(True)
-        w._changed()
+
+        def walk(widget):
+            return [widget] + [w for child in widget.winfo_children() for w in walk(child)]
+
+        def texts(widget):
+            return [str(w.cget("text")) for w in walk(widget) if w.winfo_class() in ("TLabel", "TCheckbutton")]
+
+        def press(text):
+            buttons(app.settings_tabs["tools"], text)[0].invoke()
+            root.update()
+
+        press("Verwaltung Eigene-Werkzeuge")
+        w = app.tool_windows[OwnTools]
+        shown = texts(w.win)
+        w.rows["eins"]["active"].invoke()
+        w.rows["eins"]["free"].invoke()
         first = eigenwerkzeuge.get("eins")
+        press("Verwaltung Eigene-Werkzeuge")  # kein zweites Fenster
+        w.rows["zwei"]["code"].invoke()
+        root.update()
+        seen = next(c for c in w.win.winfo_children() if c.winfo_class() == "Toplevel")
+        seen_code = next(c for c in walk(seen) if c.winfo_class() == "Text").get("1.0", "end")
+        seen.destroy()
         removed = []
         plattform.recycle = lambda path, *a: (removed.append(path.name), path.unlink())
         dialogs.askyesno = lambda *a, **k: True
-        w.list.selection_clear(0, "end")
-        w.list.selection_set(1)
-        w.delete()
-        report["manage"] = [shown, first.active, first.ask, list(removed), [o.name for o in eigenwerkzeuge.items()],
-                            w.code.get("1.0", "end").strip() == code.strip()]
-        w.delete()
-        report["empty"] = [list(w.list.get(0, "end")), w.selected() is None, w.code.get("1.0", "end").strip()]
-        w.win.destroy()
+        w.rows["zwei"]["delete"].invoke()
+        report["manage"] = [[t for t in shown if t in ("eins", "zwei")], first.active, first.ask, first.made[1],
+                            removed[:], list(w.rows), seen_code.strip() == code.strip(),
+                            app.tool_windows[OwnTools] is w]
+        report["by"] = [t for t in shown if "Modell" in t]
+        w.rows["eins"]["delete"].invoke()
+        report["empty"] = [list(w.rows), any("Noch keine" in t for t in texts(w.win))]
+        yield
+
+        press("Verwaltung Standard-Werkzeuge")
+        s = app.tool_windows[StandardTools]
+        box = {str(b.cget("text")): b for b, _needs in s.boxes}
+        locked = lambda: [t for t, b in box.items() if b.instate(["disabled"])]  # noqa: E731
+        on = locked()
+        box["Dateien & Ordner"].invoke()  # damit ist auch gesperrt, was ohne Dateien nichts kann
+        box["Rechnen"].invoke()
+        saved = konfig.load_config()
+        report["standard"] = [on, len(locked()), "Git & GitHub" in locked(), saved["agent_enabled"],
+                              saved["tool_groups"]["calc"], app.agent_var.get()]
+        next(b for t, b in box.items() if t.startswith("Befehle & Programme")).invoke()
+        press("Verwaltung Eigene-Werkzeuge")
+        w.win.update()
+        report["needs"] = [len(locked()), w.allow.instate(["disabled"]), w.needs.winfo_ismapped()]
+        app.close_settings()
+        report["closed"] = [bool(x.win.winfo_exists()) for x in (s, w)]
         yield
 
     run = steps()
@@ -214,8 +249,14 @@ class Windows(unittest.TestCase):
         self.assertEqual(report["typed"], [True, False, ["Mittel"], "", False, True])
         self.assertEqual(report["stopped"], [[None], True, False])
         self.assertEqual([report[f"approve_{k}"] for k in ("no", "yes", "free")], ["no", "yes", "free"])
-        self.assertEqual(report["manage"], [["eins", "zwei"], False, False, ["zwei.py"], ["eins"], True])
-        self.assertEqual(report["empty"], [["(noch keine eigenen Werkzeuge)"], True, ""])
+        self.assertEqual(report["manage"], [["eins", "zwei"], False, False, "Modell eins",
+                                            ["zwei.py"], ["eins"], True, True])
+        for name, text in zip(("eins", "zwei"), report["by"], strict=True):  # wann und von welcher KI
+            self.assertRegex(text, rf"^Entwickelt am \d\d\.\d\d\.\d{{4}} um \d\d:\d\d Uhr von Modell {name}$")
+        self.assertEqual(report["empty"], [[], True])
+        self.assertEqual(report["standard"], [[], 7, True, False, False, False])
+        self.assertEqual(report["needs"], [11, True, 1])
+        self.assertEqual(report["closed"], [False, False])
 
 
 if __name__ == "__main__":

@@ -590,6 +590,11 @@ class ThemeManager:
             ("active", hover, hover_line), (None, paper, p["border"])], mid=32, wide=128)
         s.configure("Level.TButton", padding=(9, 3), foreground=p["muted"], font=FONT)
         s.map("Level.TButton", foreground=[("selected", ink), ("active", ink)])
+        self._round_button("Meter.TButton", "MS.Meter.border", 10, p["bg"], [  # Kontextanzeige: in Ruhe nur Text
+            ("pressed", look["pressed"], hover_line), ("selected", hover, hover_line), ("focus", hover, focus),
+            ("active", hover, hover_line), (None, p["bg"], p["bg"])], mid=32, wide=128)
+        s.configure("Meter.TButton", padding=(8, 1), foreground=p["muted"], font=(FAMILY, 8))
+        s.map("Meter.TButton", foreground=[("selected", ink), ("active", ink)])
         s.configure("Load.TButton", foreground=look["label"], font=(FAMILY, 9, "bold"))
         s.configure("Reply.TButton", foreground=p["muted"])
         s.configure("Answer.TButton", anchor="w", font=(FAMILY, 10))
@@ -679,6 +684,7 @@ class ThemeManager:
                     (f"{kind}.label", {"sticky": "nswe"})]})]})])
             s.configure(f"T{kind}", background=p["bg"], foreground=p["fg"], focuscolor=p["look"]["focus"], padding=2)
             s.map(f"T{kind}", background=[("active", p["bg"])], foreground=[("disabled", p["muted"])])
+        s.configure("Strong.TCheckbutton", font=(FONT[0], 9, "bold"))  # Name eines eigenen Werkzeugs
 
         # Reiter und Trenner
         s.configure("TNotebook", background=p["bg"], bordercolor=p["border"], lightcolor=p["bg"],

@@ -150,6 +150,8 @@ class ChatView:
         t.configure(cursor="", insertontime=0)  # Mauszeiger kommt vom Rahmen (_set_cursor)
         self._cursor = None
         self._set_cursor("xterm")
+        self._lit: int | None = None            # Kopfzeile unter der Maus
+        self._light_cmd = t.register(self._light)
         self._readonly()
         t.bind("<Configure>", self._on_configure, add="+")
         bind_wheel(t, self._on_wheel)
@@ -158,8 +160,8 @@ class ChatView:
         t.bind("<ButtonRelease-1>", self._on_release, add="+")
         t.bind("<<Selection>>", self._cross)
         t.bind("<<Copy>>", self._copy_selection)
-        t.tag_bind("clickable", "<Enter>", self._on_enter_click)
-        t.tag_bind("clickable", "<Leave>", self._on_leave_click)
+        t.tag_bind("clickable", "<Enter>", lambda e: self._set_cursor("hand2"))
+        t.tag_bind("clickable", "<Leave>", lambda e: self._set_cursor("xterm"))
         t.tag_bind("clickable", "<Button-1>", self._on_click)
 
         self.menu = PopupMenu(t, scale)
@@ -260,6 +262,9 @@ class ChatView:
         # zuletzt (höchste Priorität): Icons, etwas tiefer gesetzt
         for k, fnt in self.f_icons.items():
             T(f"ico{k}", font=fnt, offset=-max(1, s(1)) if icons.FAMILY else 0)
+        if icons.FAMILY:  # „‹ 2/3 ›“: Pfeile auf halber Höhe der Ziffern (0,7 em hoch)
+            m = self.f_icons[13].metrics()
+            T("ico13", offset=round(0.35 * self.t.winfo_fpixels("10p") - (m["ascent"] - m["descent"]) / 2))
 
     def _icon(self, name: str, size: int = 9, gap: str = " ") -> list[tuple[str, tuple]]:
         """(Text, Tags) für ein Icon samt Abstand."""
@@ -477,7 +482,7 @@ class ChatView:
         self.md = None
         self._stop_scroll()
         self._hide_quote_pop()
-        self._marked, self._crossed = None, set()
+        self._marked, self._crossed, self._lit = None, set(), None
         self._stick = True
         with self._edit(follow=False):
             self.t.delete("1.0", "end")
@@ -671,8 +676,6 @@ class ChatView:
 
         ttk.Button(bar, text=tr('Senden'), style="Accent.TButton", command=submit).pack(side=tk.RIGHT)
         ttk.Button(bar, text=tr('Abbrechen'), command=lambda: self._end_edit(n)).pack(side=tk.RIGHT, padx=(0, s(6)))
-        tk.Label(bar, text=tr('Die bisherige Fassung bleibt erhalten (‹ ›).'), background=self.bg,
-                 foreground=col["muted"], font=self.f_tiny).pack(side=tk.LEFT)
         box.bind("<Return>", on_enter)
         box.bind("<Escape>", lambda e: self._end_edit(n))
         return frame, box
@@ -1376,15 +1379,17 @@ class ChatView:
 
     def _write_header(self, n: int, at: str):
         b = self.blocks[n]
-        base = "think_hdr" if b["kind"] == "think" else "tool_hdr"
+        base, lit = "think_hdr" if b["kind"] == "think" else "tool_hdr", ("hover",) if n == self._lit else ()
         for text, extra in self._header_parts(n):
             live = ("live",) if b["live"] and "link" not in extra else ()
-            self.t.insert(at, text, (base, "clickable", f"hdr:{n}") + live + extra)
+            self.t.insert(at, text, (base, "clickable", f"hdr:{n}") + live + lit + extra)
         return base
 
     def _insert_header(self, n: int):
         self._gap_after_text()
         self.t.insert(self._at, "\n", self._write_header(n, self._at))
+        for event, arg in (("<Enter>", n), ("<Leave>", "")):
+            self.t.tag_bind(f"hdr:{n}", event, f"{self._light_cmd} {arg}")
 
     def _update_header(self, n: int):
         r = self.t.tag_ranges(f"hdr:{n}")
@@ -1724,17 +1729,13 @@ class ChatView:
             except (OSError, AttributeError, KeyError, tk.TclError):
                 pass
 
-    def _on_enter_click(self, _e=None):
-        self._set_cursor("hand2")
-        for tag in self.t.tag_names("current"):
-            if tag.startswith("hdr:"):
-                r = self.t.tag_ranges(tag)
-                if r:
-                    self.t.tag_add("hover", r[0], r[-1])
-
-    def _on_leave_click(self, _e=None):
-        self._set_cursor("xterm")
+    def _light(self, n: str = ""):
+        """Kopfzeile n unter der Maus aufhellen, sonst keine. Jede meldet sich selbst: Von einer direkt zur nächsten
+        bliebe „clickable“ unter der Maus, und Tk schwiege."""
+        self._lit = int(n) if n else None
         self.t.tag_remove("hover", "1.0", "end")
+        if r := self.t.tag_ranges(f"hdr:{n}"):
+            self.t.tag_add("hover", r[0], r[-1])
 
     def _on_click(self, _e=None):
         # ein Link in einer Kopfzeile geht vor

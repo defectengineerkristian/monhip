@@ -110,7 +110,7 @@ class Agent:
                  control: bool = False, images: str = "", browser=None, browser_only: bool = False,
                  browser_tor: bool = False, audiobook: bool = False, network: bool = False, send_file=None,
                  videos: str = "", devices: bool = False, system_info: bool = False, attached=None, ask_user=None,
-                 own=None, approve=None, paint: bool = False):
+                 own=None, approve=None, author: str = "", paint: bool = False):
         self.confirm = confirm              # confirm(titel, text) → "yes" | "no" | "all", blockiert bis zur Antwort
         self.groups = {g: bool((groups or {}).get(g, True)) for g in texte.TOOL_GROUPS}
         # Teamwork: always_ask=False („Alles erlauben“) fragt auch in _ask_always nicht, ask_every („Strikt“) vor jeder
@@ -139,6 +139,7 @@ class Agent:
         # own: eigene Werkzeuge dieses Chats; approve(titel, text) → "no" | "yes" | "free" (künftig ohne Rückfrage)
         self.own = {o.tool: o for o in own or []} if commands and self.groups["own"] else {}
         self.approve = approve
+        self.author = author                # Name des Modells, steht bei seinen eigenen Werkzeugen
         self.attached = attached            # attached() → {Name: Pfad} der im Chat angehängten Dateien
         self.progress = lambda text: None   # zeigt im Chat, was ein langes Werkzeug gerade macht
         # expert = experte.Library des Chats; expert_start(ordner, schwerpunkt) macht ihn zum Experten-Chat
@@ -1397,7 +1398,7 @@ class Agent:
             if r.returncode:
                 raise ToolError("Der Probelauf ist fehlgeschlagen, nichts gespeichert:\n" + _process_output(r))
             done += "\nProbelauf:\n" + _output(r)
-        eigenwerkzeuge.save(dataclasses.replace(own, ask=answer != "free"))
+        eigenwerkzeuge.save(dataclasses.replace(eigenwerkzeuge.signed(own, self.author), ask=answer != "free"))
         return done
 
     def _run_own(self, name: str, args: dict) -> str:

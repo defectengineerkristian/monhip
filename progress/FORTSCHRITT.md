@@ -16,6 +16,12 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   auf dem Entwicklungsrechner.
 
 ## Seit v0.2.0
+- 02.01.2027: Ein Klick auf die Kontextanzeige unter der Eingabe bietet „Jetzt komprimieren“ an: Das Modell arbeitet
+  danach mit einer Zusammenfassung weiter, zu lesen bleibt alles. Im Teamwork gilt es für deine eigene KI.
+- 02.01.2027: Einstellungen → „Werkzeuge“ ist schlichter: ein Knopf für die Standard-Werkzeuge, einer für die von der
+  KI geschriebenen. Dort steht, wann und von welcher KI jedes entwickelt wurde.
+- 02.01.2027: Im Chat leuchtet jede Werkzeug-Zeile unter der Maus für sich auf, und bei bearbeiteten Nachrichten steht
+  die Zahl zwischen den Pfeilen auf gleicher Höhe.
 - 02.01.2027: „Vorlesen“ hat zehn neue Stimmen, die Deutsch und Englisch sprechen (Supertonic 3, ohne Grafikspeicher).
   In den Einstellungen unter „Sprache“ suchst du dir mit „Anhören“ eine aus.
 - 02.01.2027: Deutsche Antworten liest keine englische Stimme mehr vor. Zahlen, Preise, Uhrzeiten, Abkürzungen und

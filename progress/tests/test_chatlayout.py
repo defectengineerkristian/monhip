@@ -139,11 +139,11 @@ class Design(unittest.TestCase):
             self.assertEqual(len(fields), 2)  # auch die Eingabefelder sehen angeklickt aus wie sonst
             self.assertEqual(app.new_chat_btn.cget("style"), "Sidebar.TButton")
             app.ctx_text.set("Kontext ≈ 10.239 / 262.144  ·  4 %")
+            app.ctx_btn.pack(side="right")
             root.update()
-            row = [w for w in app._meter.winfo_children() if w.winfo_ismapped()]
-            self.assertTrue(row)
-            for w in row:  # Kontextanzeige unter der Eingabe in voller Höhe
-                self.assertGreaterEqual(w.winfo_height(), w.winfo_reqheight(), str(w))
+            self.assertGreaterEqual(app.ctx_btn.winfo_height(), app.ctx_btn.winfo_reqheight())  # in voller Höhe
+            app._draw_meter()
+            self.assertFalse(app.ctx_btn.winfo_manager())  # kein Modell geladen
 
         try:
             app.save_config()  # ohne eigene Wahl merkt sich Monhip kein Design
@@ -214,6 +214,8 @@ class Design(unittest.TestCase):
             self.check_speech_setup(app)
             self.check_think_slider(app, root)
             self.check_loaded(app, root)
+            self.check_context_box(app, root)
+            self.check_scroll_pane(app, root)
             self.assertEqual(errors, [])
         finally:
             app.on_close()
@@ -709,6 +711,76 @@ class Design(unittest.TestCase):
                     mock.patch.object(app, "_downloads", running), mock.patch.object(app, "download_server") as search:
                 app._loaded(Path("Modell.gguf"), threading.Event(), "Fehlertext")
             self.assertEqual((ask.call_count, search.call_count, failed.call_count), (asked, searched, 1 - asked))
+
+    def check_scroll_pane(self, app, root):
+        """Teamwork-Leiste, „Eigene Werkzeuge“: Scrollbalken und Mausrad nur, wenn nicht alles zu sehen ist."""
+        import tkinter as tk
+        from tkinter import ttk
+        from widgets import ScrollPane
+        win = tk.Toplevel(root)
+        win.geometry("300x200+5000+40")
+        pane = ScrollPane(win)
+        for count, scrolls in ((3, False), (40, True), (3, False)):
+            for row in pane.inner.winfo_children():
+                row.destroy()
+            rows = [ttk.Label(pane.inner, text=f"Zeile {i}") for i in range(count)]
+            for row in rows:
+                row.pack()
+            pane.catch_wheel()
+            self.wait(app, lambda: bool(pane.bar.winfo_ismapped()) == scrolls)
+            rows[1].event_generate("<Button-5>" if sys.platform == "linux" else "<MouseWheel>",
+                                   **({} if sys.platform == "linux" else {"delta": -120}))
+            root.update()
+            self.assertEqual(pane.canvas.canvasy(0) > 0, scrolls)
+        win.destroy()
+
+    def check_context_box(self, app, root):
+        """Ein Klick auf die Kontextanzeige klappt darüber die Fläche zum Komprimieren auf (test_komprimieren)."""
+        btn, box = app.ctx_btn, app.ctx_box
+        app._ctx = (99614, True)
+        app._draw_meter()
+        root.update()
+        self.assertIn("38 %", app.ctx_text.get())
+        self.assertTrue(btn.cget("image"))
+        ran, right = [], lambda w: w.winfo_rootx() + w.winfo_width()
+        self.assertEqual(right(btn), right(app._inp_frame))
+        with mock.patch.object(box, "command", lambda: ran.append(1)):
+            for ready in (False, True):
+                with mock.patch.object(box, "offer", lambda ready=ready: ("Jetzt komprimieren", ready)):
+                    btn.invoke()
+                root.update()
+                self.assertTrue(box.winfo_ismapped())
+                self.assertLessEqual(box.winfo_rooty() + box.winfo_height(), btn.winfo_rooty())
+                self.assertEqual(right(box), right(btn))
+                shown = [box.itemcget(i, "text") for i in box.find_all() if box.type(i) == "text"]
+                self.assertEqual(shown, ["Jetzt komprimieren"])
+                self.assertEqual(bool(app.compress_hint()), ready)
+                box.event_generate("<Motion>", x=20, y=10)
+                self.assertEqual(bool(box.hover), ready)
+                box.event_generate("<Button-1>", x=20, y=10)
+                root.update()
+                self.assertEqual((len(ran), box.open), (int(ready), not ready))
+                box.close()
+        btn.invoke()
+        with mock.patch.object(box, "_redraw") as drawn:  # an den Ecken scheint das Eingabefeld durch
+            app.input.insert("1.0", "eins\nzwei\ndrei")
+            root.update()
+            self.assertTrue(drawn.called)
+            app.input.delete("1.0", "end")
+            root.update()
+        box.close()
+        for close in (lambda: app.input.event_generate("<Button-1>"), btn.invoke, lambda: app.set_mode("images")):
+            btn.invoke()
+            self.assertTrue(box.open)
+            close()
+            root.update()
+            self.assertFalse(box.open)
+        self.assertFalse(btn.winfo_ismapped())  # nicht im Bereich „Medien“
+        app.set_mode("chat")
+        root.update()
+        self.assertTrue(btn.winfo_ismapped())
+        app.server.model = app.server.n_ctx = None
+        app._draw_meter()
 
     def check_think_slider(self, app, root):
         """Kästchen mit der Denkstufe neben „Senden“; ein Klick öffnet darüber den Regler."""

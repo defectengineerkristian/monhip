@@ -1,5 +1,6 @@
 """Eigene Werkzeuge des Modells: Beschreibung aus dem Code, Freigabe, Ausführen, Speichern und was ein Chat davon sieht."""
 import dataclasses
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -16,6 +17,7 @@ import eigenwerkzeuge as own  # noqa: E402
 import plattform  # noqa: E402
 import werkzeugtexte  # noqa: E402
 from fehler import ToolError  # noqa: E402
+from werkzeuge_fenster import written  # noqa: E402
 
 COUNT = '''from pathlib import Path
 
@@ -116,6 +118,25 @@ class Save(Case):
         self.save(code=COUNT + "# neu\n")
         self.assertEqual(self.approved[-1][0], "Eigenes Werkzeug ersetzen?")
         self.assertTrue(own.get("dateien_zaehlen").ask)
+
+    def test_who_wrote_it_and_when(self):
+        get = lambda: own.get("dateien_zaehlen")  # noqa: E731
+        self.save(self.agent(author="Modell A"))
+        made = get().made
+        self.assertEqual((made[1], get().edited), ("Modell A", ("", "")))
+        self.assertLess(abs((datetime.now() - datetime.fromisoformat(made[0])).total_seconds()), 120)
+        own.save(dataclasses.replace(get(), active=False))  # Schalter im Fenster
+        self.save(self.agent(author="Modell B"), code=COUNT + "# neu\n")
+        self.assertEqual((get().made, get().edited[1]), (made, "Modell B"))
+        text = written(dataclasses.replace(get(), made=("2026-12-31T14:05", "Modell A")))
+        self.assertEqual(len(text.splitlines()), 2)
+        for part in ("31.12.2026", "14:05", "Modell A", "Modell B"):
+            self.assertIn(part, text)
+        index = own.DIR / "werkzeuge.json"  # aus der Zeit, als das noch nicht dabeistand
+        entry = json.loads(index.read_text(encoding="utf-8"))["dateien_zaehlen"]
+        del entry["erstellt"], entry["geaendert"]
+        index.write_text(json.dumps({"dateien_zaehlen": entry}), encoding="utf-8")
+        self.assertEqual((get().made, get().edited, len(written(get()).splitlines())), (("", ""), ("", ""), 1))
 
     def test_changed_code_needs_a_new_approval(self):
         self.answer = "free"

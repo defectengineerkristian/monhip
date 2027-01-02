@@ -3,6 +3,7 @@ einer langen Antwort auch deren frühere Schritte. Die Zusammenfassung hängt an
 vollständig mitgeht (`_summary_before` bzw. `_steps_before`); gespeichert und angezeigt wird weiter alles."""
 
 import json
+from dataclasses import dataclass
 from datetime import datetime
 
 import arbeitsplan
@@ -16,6 +17,7 @@ SUMMARY_TOKENS = 1200  # übliche Länge der Zusammenfassung (bei kleinem Kontex
 SUMMARY_MAX = 3000     # … Listen mit Zahlen und Dateinamen brauchen mehr (höchstens 10 % des Kontexts)
 MSG_OVERHEAD = 6       # Tokens der Chat-Vorlage je Nachricht
 LINE_CHARS = 3000      # so viel Text je Nachricht geht in die Zusammenfassung ein
+BY_HAND = 4000         # von Hand zusammengefasst wird ab so vielen Zeichen oder zwei Bildern; weniger bringt kaum etwas
 
 # Im Kopf gerechnete Zwischensummen stimmten nicht, und das Modell verließ sich darauf
 NO_MATH = "Übernimm Zahlen einzeln und unverändert; rechne nichts selbst aus, auch keine Zwischensummen. "
@@ -40,6 +42,13 @@ STEPS_PROMPT = (  # frühere Schritte einer langen Antwort
     "ist, welche Dateien er angelegt oder geändert hat (mit Pfad), was er herausgefunden hat (Fakten, Zahlen, Namen, "
     f"Fehlermeldungen), was nicht geklappt hat und was noch offen ist. {NO_MATH}Lass Wiederholungen und "
     "Nebensächliches weg. Höchstens etwa 400 Wörter. Antworte nur mit der Zusammenfassung.")
+DONE_PROMPT = (  # Schritte einer fertigen Antwort; fragt nicht nach Offenem – sonst nennt das Modell die Antwort
+    "Du fasst die Arbeitsschritte zusammen, mit denen ein KI-Assistent eine Aufgabe erledigt hat, damit er später ohne "
+    "die alten Nachrichten darauf zurückgreifen kann. Seine fertige Antwort bleibt ihm daneben erhalten. Schreibe auf "
+    "Deutsch, sachlich und knapp in Stichpunkten: was er getan hat, welche Dateien er angelegt oder geändert hat (mit "
+    "Pfad), was er herausgefunden hat (Fakten, Zahlen, Namen, Fehlermeldungen) und was nicht geklappt hat. "
+    f"{NO_MATH}Lass Wiederholungen und Nebensächliches weg. Höchstens etwa 400 Wörter. Antworte nur mit der "
+    "Zusammenfassung.")
 STEPS_NOTE = ("[Deine bisherigen Schritte zu dieser Aufgabe, aus Platzgründen zusammengefasst – arbeite danach weiter. "
               "Fehlen dir Einzelheiten daraus, lies sie neu nach.]\n\n{summary}")
 SYSTEM_NOTE = ("Zusammenfassung des früheren Teils dieser Unterhaltung – die älteren Nachrichten wurden aus "
@@ -271,6 +280,58 @@ def summarize(base_url: str, previous: str | None, old: list, n_ctx: int, stop,
             return None
         summary = _summarize_once(base_url, summary, part, max_out, stop, prompt)
     return None if stop.is_set() else summary
+
+
+@dataclass
+class Part:
+    """Was sich von Hand zusammenfassen lässt: old, mit der bisherigen Zusammenfassung previous. Der neue Text steht an
+    der Nachricht at unter mark."""
+    mark: str  # "_summary_before" | "_steps_before"
+    at: int
+    previous: str | None
+    old: list
+    plan: str = ""          # letzter Arbeitsplan darin, bleibt im Wortlaut
+    answered: bool = False  # die Antwort ist fertig, nur ihre Schritte fallen weg
+
+    @property
+    def steps(self) -> bool:
+        return self.mark == "_steps_before"
+
+    def summarize(self, base_url: str, n_ctx: int, stop, prompt: str = SUMMARY_PROMPT) -> str | None:
+        """None = abgebrochen. Geht es nicht, fliegt ein Fehler, und es bleibt alles, wie es war."""
+        if self.steps:
+            prompt = DONE_PROMPT if self.answered else STEPS_PROMPT
+        text = summarize(base_url, self.previous, self.old, n_ctx, stop, prompt)
+        return f"{text}\n\n{self.plan}".strip() if text else None
+
+    def put(self, history: list, text: str):
+        if self.steps:  # ersetzt die bisherige dieser Antwort
+            i = self.at - 1
+            while i >= 0 and history[i].get("role") != "user":
+                history[i].pop("_steps_before", None)
+                i -= 1
+        history[self.at][self.mark] = text
+
+
+def by_hand(history: list, api_msgs: list) -> list[Part]:
+    """Was sich zusammenfassen lässt, solange keine Antwort läuft: alles vor der letzten Frage und die Schritte der
+    Antwort darauf bis auf den letzten."""
+    at, msgs = without_done(history, api_msgs)
+    asked = next((k for k in range(len(at) - 1, -1, -1) if history[at[k]].get("role") == "user"), None)
+    if asked is None:
+        return []
+    size, parts = lambda part: sum(len(_text(m)) + len(m.get("_image_files") or []) * BY_HAND // 2 for m in part), []
+    start, summary = latest_summary([history[i] for i in at])
+    if size(msgs[start:asked]) >= BY_HAND:
+        parts.append(Part("_summary_before", at[asked], summary, msgs[start:asked]))
+    last = next((k for k in range(len(at) - 1, asked, -1) if msgs[k].get("role") == "assistant"), asked)
+    if size(msgs[asked + 1:last]) >= BY_HAND:
+        before = next((m["_steps_before"] for m in reversed(history[at[asked]:]) if m.get("_steps_before")), "")
+        before, title, plan = before.partition("\n\n" + arbeitsplan.TITLE)  # Window._done_text
+        plan = _plan(msgs[asked + 1:last]) or (title + plan).strip()
+        parts.append(Part("_steps_before", at[last], before or None, [api_msgs[at[asked]], *msgs[asked + 1:last]],
+                          "" if _plan(msgs[last:]) else plan, not msgs[last].get("tool_calls")))
+    return parts
 
 
 class Window:

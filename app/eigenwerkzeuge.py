@@ -8,7 +8,8 @@ import hashlib
 import json
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 import plattform
@@ -49,6 +50,8 @@ class Own:
     active: bool = True
     ask: bool = True         # vor jedem Ausführen fragen (wie run_python)
     changed: bool = False    # der Code ist nicht mehr der freigegebene
+    made: tuple[str, str] = ("", "")    # (Zeitpunkt, Modell); leer: aus der Zeit vor v0.2.1
+    edited: tuple[str, str] = ("", "")  # ebenso die letzte Änderung durch ein Modell
 
     @property
     def tool(self) -> str:
@@ -77,6 +80,10 @@ def _write_index(data: dict):
     plattform.write_file(DIR / "werkzeuge.json", json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _stamp(value) -> tuple[str, str]:
+    return (str(value[0]), str(value[1])) if isinstance(value, list) and len(value) == 2 else ("", "")
+
+
 def items() -> list[Own]:
     """Alle gespeicherten Werkzeuge, nach Namen sortiert."""
     found = []
@@ -88,7 +95,8 @@ def items() -> list[Own]:
         except (OSError, ValueError):
             continue
         found.append(Own(name, str(e.get("beschreibung") or ""), code, bool(e.get("aktiv", True)),
-                         bool(e.get("fragen", True)), e.get("freigabe") != _digest(code)))
+                         bool(e.get("fragen", True)), e.get("freigabe") != _digest(code),
+                         _stamp(e.get("erstellt")), _stamp(e.get("geaendert"))))
     return found
 
 
@@ -120,8 +128,16 @@ def save(own: Own):
         approved = data.get(own.name, {}).get("freigabe") if own.changed else _digest(own.code)
         if not own.changed:
             plattform.write_file(own.path, own.code)
-        data[own.name] = {"beschreibung": own.description, "aktiv": own.active, "fragen": own.ask, "freigabe": approved}
+        data[own.name] = {"beschreibung": own.description, "aktiv": own.active, "fragen": own.ask, "freigabe": approved,
+                          "erstellt": own.made, "geaendert": own.edited}
         _write_index(data)
+
+
+def signed(own: Own, author: str) -> Own:
+    """Mit Zeitpunkt und Modell (author): neu geschrieben oder geändert, wenn es das Werkzeug schon gibt."""
+    now = (datetime.now().isoformat(timespec="minutes"), author)
+    old = next((o for o in items() if o.name == own.name), None)
+    return replace(own, made=old.made, edited=now) if old else replace(own, made=now)
 
 
 def remove(name: str):

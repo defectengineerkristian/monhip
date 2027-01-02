@@ -6,7 +6,7 @@ Models, chats and files stay on your own computer.
 ## Features
 
 - **Chat** with GGUF models – including images, PDFs, Office files and code. A slider sets how much the model thinks,
-  with the levels it actually supports. Long chats reopen without being read in again.
+  with the levels it actually supports. Long chats reopen without being read in again and can be compressed with a click.
 - **Web:** search with sources and a browser with tabs in the side panel that you share with the AI – it can see pages
   and use them with mouse and keyboard – and that declines cookie notices for you; both optionally via Tor.
 - **Tools** for files, Office documents, Python, shell, Git, connected devices, the home network and for decompiling

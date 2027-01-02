@@ -131,6 +131,9 @@ class Layout:
         app.chat_title.bind("<Configure>", lambda e: self.fit_header(), add="+")
         name_button(app.think_bar, app.think_hint, lambda: self.pal["look"]["tip"])
         name_button(app.think_btn, lambda: "" if app.think_bar.open else app.think_hint(), lambda: self.pal["look"]["tip"])
+        name_button(app.ctx_box, app.compress_hint, lambda: self.pal["look"]["tip"])
+        name_button(app.ctx_btn, lambda: "" if app.ctx_box.open else tr("Unterhaltung komprimieren"),
+                    lambda: self.pal["look"]["tip"])
         app.main_content.bind("<Configure>", lambda e: self.align(e.width), add="+")
 
     def round_image(self, kind):
@@ -191,9 +194,9 @@ class Layout:
         a = self.app
         a.mode_switch.configure(highlightcolor=pal["look"]["focus"], highlightbackground=pal["sidebar"])
         look = pal["look"]
-        a.think_bar.set_colors(bg=pal["bg"], paper=pal["surface"], line=look["composer"], fill=look["send"][0],
-                               dot=look["glyph"], rim=mix_hex(pal["surface"], pal["fg"], 0.5), fg=pal["fg"],
-                               muted=pal["muted"])
+        for box in (a.think_bar, a.ctx_box):
+            box.set_colors(bg=pal["bg"], paper=pal["surface"], line=look["composer"], fg=pal["fg"], muted=pal["muted"])
+        a.think_bar.set_colors(fill=look["send"][0], dot=look["glyph"], rim=mix_hex(pal["surface"], pal["fg"], 0.5))
         if self.pal is not pal:
             self.pal = pal
             self.fonts = [tkfont.Font(font=ttk.Style(a.root).lookup(style, "font"))

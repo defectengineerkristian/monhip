@@ -41,7 +41,7 @@ from teamwork_projekt import RISKY_SUFFIXES
 from themes import FAMILY, mix_hex
 from web import mark_from_internet
 from werkzeugtexte import ROOM_SCREEN_PROMPT, describe_call, format_args, result_ok
-from widgets import bind_wheel, scrolled, wheel_delta
+from widgets import ScrollPane, scrolled
 
 TYPE_MS = 20  # Takt, in dem Antworten fremder KIs „getippt“ werden
 PREVIEW_MAX = 20 * 1024 * 1024  # geteilte Bilder bis zu dieser Größe werden für die Vorschau geholt
@@ -437,20 +437,11 @@ class RoomMode:
         self._pending: dict[str, dict] = {}
         self._render_count = RENDER_LAST
         # scrollbar für kleine Fenster und hohe Skalierung
-        self._side = tk.Canvas(side_parent, highlightthickness=0, borderwidth=0, yscrollincrement=20)
-        self._side_bar = ttk.Scrollbar(side_parent, orient=tk.VERTICAL, command=self._side.yview)
-        self._side.configure(yscrollcommand=self._side_bar.set)
         # Stopp-Knöpfe und „Raum schließen“ bleiben am unteren Rand
         self._bottom = ttk.Frame(side_parent, style="Sidebar.TFrame", padding=(10, 2, 10, 0))
         self._bottom.pack(side=tk.BOTTOM, fill=tk.X)
-        self._side.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        # Rand wie Chatliste und Galerie
-        self.panel = ttk.Frame(self._side, style="Sidebar.TFrame", padding=(8, 6, 8, 6))
-        self._side_item = self._side.create_window(0, 0, window=self.panel, anchor="nw")
-        self._side_size = None
-        self._side.bind("<Configure>", lambda e: self._side_layout())
-        self.panel.bind("<Configure>", lambda e: self._side_layout())
-        bind_wheel(app.root, self._side_wheel, cls="RoomSideWheel")
+        self._side = ScrollPane(side_parent, "Sidebar.TFrame", padding=(8, 6, 8, 6))  # Rand wie Chatliste und Galerie
+        self.panel = self._side.inner
         self.member_tree = None
         self.mentions = _Mentions(self)
         self.refresh_panel()
@@ -511,7 +502,7 @@ class RoomMode:
 
     def refresh_panel(self):
         """Neu aufgebaut nur, wenn sich der Aufbau ändert; sonst an Ort und Stelle."""
-        self._side.configure(background=ttk.Style().lookup("Sidebar.TFrame", "background") or "#f0f0f0")
+        self._side.canvas.configure(background=ttk.Style().lookup("Sidebar.TFrame", "background") or "#f0f0f0")
         hosted, last = self.app.cfg.get("room_hosted"), self.app.cfg.get("room_last")
         others = [] if self.connected or self.connecting else self._saved_rooms()
         station = getattr(self.app, "station", None)  # Abschnitt „RECHENSTATION“
@@ -522,7 +513,7 @@ class RoomMode:
             self._update_panel()
             return
         self._panel_key = key
-        self.app.root.after_idle(self._side_wheel_tags)  # Mausrad auch über den neuen Elementen
+        self.app.root.after_idle(self._side.catch_wheel)
         p = self.panel
         for w in p.winfo_children() + self._bottom.winfo_children():
             w.destroy()
@@ -643,36 +634,6 @@ class RoomMode:
 
     def _wrap(self) -> int:
         return round(225 * self.app.ui_scale)
-
-    def _side_layout(self):
-        """Inhalt an die Breite anpassen, Scrollbalken nur bei Bedarf. Die Höhe bleibt natürlich – nur so meldet der
-        Inhalt jede Größenänderung."""
-        c = self._side
-        need, have = self.panel.winfo_reqheight(), c.winfo_height()
-        scroll = need > have > 1
-        if scroll != bool(self._side_bar.winfo_ismapped()):
-            if scroll:
-                self._side_bar.pack(side=tk.RIGHT, fill=tk.Y, before=c)
-            else:
-                self._side_bar.pack_forget()
-                c.yview_moveto(0)
-        size = (c.winfo_width(), max(need, have))
-        if size != self._side_size:  # beim Zeigen meldet sich die Leiste mehrfach
-            self._side_size = size
-            c.itemconfigure(self._side_item, width=size[0])
-            c.configure(scrollregion=(0, 0, *size))
-
-    def _side_wheel(self, e):
-        if self._side_bar.winfo_ismapped() and wheel_delta(e):
-            self._side.yview_scroll(-1 if wheel_delta(e) > 0 else 1, "units")
-
-    def _side_wheel_tags(self):
-        stack = [self._side, self.panel]
-        while stack:
-            w = stack.pop()
-            stack.extend(w.winfo_children())
-            if "RoomSideWheel" not in w.bindtags():
-                w.bindtags(w.bindtags() + ("RoomSideWheel",))
 
     # ---------------------------------------------------------------- Hauptauftrag („@main“)
 
@@ -1829,6 +1790,7 @@ class RoomMode:
             return
         files = self._cards(m)
         if m["kind"] == "human":
+            self._show_summaries(m)
             if mine:
                 v.user(m["text"], files or None, actions={})  # nur „Kopieren“
             else:
@@ -1840,9 +1802,7 @@ class RoomMode:
         sub = (tr('deine KI') if mine else tr('KI von {0}', m.get('owner', '?'))) + (f"  ·  {m['model']}" if m.get("model") else "")
         with v.slot(sid):
             v.sender(m['name'], f"{sub}  ·  {self._time(m)}", self._color(m.get("owner") or m["name"]), ai=True)
-            for s in self.summaries:  # nur hier sichtbar
-                if s.get("at") == m["id"]:
-                    v.think_static(s["text"], self.app._summary_title(s["count"]), icon="≡")
+            self._show_summaries(m)
             for t in m.get("tools") or []:
                 v.tool_line(t.get("icon", "▤"), t.get("label", ""), t.get("detail", ""), t.get("ok"))
             self.tools_shown[m["id"]] = len(m.get("tools") or [])
@@ -1855,6 +1815,11 @@ class RoomMode:
                 self._footer(m["text"])
             else:
                 v.show_pending(tr('schreibt …'))
+
+    def _show_summaries(self, m: dict):
+        for s in self.summaries:  # nur auf diesem Rechner sichtbar
+            if s.get("at") == m["id"]:
+                self.view.think_static(s["text"], self.app._summary_title(s["count"]), icon="≡")
 
     def _footer(self, text: str):
         """„Kopieren“ unter einer fertigen KI-Antwort (im aktuellen Slot)."""
@@ -2138,8 +2103,9 @@ class RoomMode:
     def _context(self, trigger_id: str | None, auto: bool) -> list[dict]:
         """Gruppenchat → Nachrichten fürs eigene Modell (eigene KI = assistant, andere = user; „_ids“ = Nachricht im
         Raum), ab der neuesten Zusammenfassung bzw. die letzten bis ~55 % des Kontexts. trigger_id None = alles."""
-        summary = self.summaries[-1] if auto and self.summaries else None
-        if summary and summary["upto"] not in self.messages:  # Verlauf beim Gastgeber neu – passt nicht mehr
+        summary = self.summaries[-1] if self.summaries else None
+        if summary and (not (auto or summary.get("hand"))  # von Hand gilt auch ohne das automatische
+                        or summary["upto"] not in self.messages):  # Verlauf beim Gastgeber neu – passt nicht mehr
             summary = None
         hist = []
         for mid in self.order[self.order.index(summary["upto"]) if summary else 0:]:
@@ -2600,8 +2566,51 @@ class RoomMode:
         except OSError:
             pass  # dann gilt es nur bis zum Verlassen des Raums
 
+    def _compressible(self) -> tuple[list[dict], context.Part | None]:
+        """(Verlauf der eigenen KI, was sie davon zusammenfassen kann: alles vor der neuesten Nachricht der anderen)."""
+        history = self._context(None, True) if self.client else []
+        return history, next((p for p in context.by_hand(history, history) if not p.steps), None)
+
+    def compressible(self) -> bool:
+        return self._compressible()[1] is not None
+
+    def compress(self):
+        """„Jetzt komprimieren“ an der Kontextanzeige; neue Fragen an die eigene KI warten so lange."""
+        app, client, (history, part) = self.app, self.client, self._compressible()
+        if self.ai_busy or app.busy or not part or not app.server.is_running():
+            return
+        start = context.latest_summary(history)[0]
+        upto, count = history[part.at]["_ids"][0], history[start].get("_summary_count", 0) + sum(
+            len(m["_ids"]) for m in history[start:part.at])
+        base_url, n_ctx, prompt = app.server.base_url, app._ctx_value(), context.ROOM_SUMMARY_PROMPT.format(
+            ai=self.me.get("ai", "KI"))
+        self.ai_busy = True
+        self.ai_stop.clear()
+        app._ahead_stop.set()
+        app._title_stop.set()
+        self._bg(lambda: client.update_member(busy=True))
+        self.refresh_panel()
+        self.view.show_pending(tr('Fasse ältere Unterhaltung zusammen …'))
+
+        def done(text, err):
+            self.ai_busy = False
+            self.refresh_panel()
+            if self.client is not client:  # Raum inzwischen verlassen
+                return
+            self._bg(lambda: client.update_member(busy=False))
+            self.view.hide_pending()
+            if text:
+                self._add_summary({"upto": upto, "text": text, "count": count, "hand": True}, upto)
+                self.render_all()
+            elif err:
+                self.view.note(tr('Komprimieren nicht möglich: {0}', err), "error")
+            self.estimate(50)
+            self._next_ai()
+
+        app.background(lambda: part.summarize(base_url, n_ctx, self.ai_stop, prompt), done)
+
     def _add_summary(self, entry: dict, at: str | None):
-        """at = Antwort, vor der die Zusammenfassung entstand."""
+        """at = Antwort, vor der die Zusammenfassung entstand; von Hand: die erste Nachricht danach."""
         if not self.info:
             return
         self.summaries = (self.summaries + [{**entry, "at": at or ""}])[-SUMMARIES_KEEP:]

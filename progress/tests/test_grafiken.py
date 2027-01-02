@@ -814,8 +814,8 @@ def gui_worker():
         report["seen"] = sent[1][1][-1]
         shown = cards()
         report["cards"] = [[f["name"] for f in files] for _, files in shown]
-        report["thumbs"] = all(Path(f["thumb"]).is_file() and f["path"] == str(folder / f["name"])
-                               for _, files in shown for f in files)
+        report["thumbs"] = all(Path(f["thumb"]).is_file() and Path(f["path"]).samefile(folder / f["name"])
+                               for _, files in shown for f in files)  # GitHubs Temp-Ordner: RUNNER~1 und runneradmin
         report["left"] = min(shown[0][0].coords(i)[0] for i in shown[0][0].find_all()) < 20
         report["status"] = [app.status_var.get(), app.images.busy, bool(app.kv_var.get())]
         app._render_history()

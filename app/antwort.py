@@ -22,7 +22,7 @@ import rechenstand
 import sdcpp
 import web
 from agent import Agent, run_conversation
-from backend import chat_turn, end_thinking, thinking_title
+from backend import chat_turn, end_thinking, model_name, thinking_title
 from context import TIME_FMT, TIME_NOTE, tool_budget, with_time
 from fehler import ToolError
 from i18n import error_text, number, tr
@@ -271,7 +271,8 @@ class AntwortMixin:
                      browser_only=self.web_browser_var.get(), browser_tor=side and not usable,
                      audiobook=files, network=net, paint=files and sdcpp.ready(self.images.model_key()),
                      devices=dev, system_info=sysinfo, attached=self._attached_files, ask_user=self.question.ask,
-                     own=own, approve=lambda title, text: self._confirm_from_worker(title, text, release=True))
+                     own=own, approve=lambda title, text: self._confirm_from_worker(title, text, release=True),
+                     author=model_name(self.server.model) if self.server.model else "")
 
     def _graphics_job(self, window, url: dict):
         """Werkzeug grafiken_erstellen (Thread der Antwort): nachfragen und malen lassen. Reicht der Grafikspeicher
@@ -478,6 +479,76 @@ class AntwortMixin:
             put("done", messages[n_before:])
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------- Von Hand komprimieren
+
+    def compress_offer(self) -> tuple[str, bool]:
+        """Was ein Klick auf die Kontextanzeige anbietet: (Text, ausführbar?)."""
+        if self.busy or self.room.ai_busy:
+            return tr('Erst, wenn die Antwort fertig ist'), False
+        if self.room.compressible() if self.mode == "room" else self._compressible():
+            return tr('Jetzt komprimieren'), True
+        return tr('Noch nichts zu komprimieren'), False
+
+    def _compressible(self) -> list[context.Part]:
+        return context.by_hand(self.history, [self._api_message(m) for m in self.history])
+
+    def compress_hint(self) -> str:
+        return tr('Fasst zusammen, was vor der letzten Nachricht steht.\n'
+                  'Zu lesen bleibt alles.') if self.ctx_box.ready else ""
+
+    def compress_chat(self):
+        """„Jetzt komprimieren“: das Modell kennt danach statt der älteren Nachrichten ihre Zusammenfassung."""
+        if self.mode == "room":
+            self.room.compress()
+            return
+        parts = [] if self.busy or self.room.ai_busy or not self.server.is_running() else self._compressible()
+        if not parts:
+            return
+        self._ahead_stop.set()
+        self._title_stop.set()
+        if self.expert_job:  # beide teilen sich das Modell
+            self.expert_job.pause_chat.set()
+        began, history = time.monotonic(), self.history
+        base_url, n_ctx, stop = self.server.base_url, self._ctx_value(), self.stop_event
+        self.turn = {"new": lambda: [], "saved": began}  # nicht mehr die vorige Antwort (save_running)
+        stop.clear()
+        self._set_busy(True)
+
+        def show(part):
+            self.view.hide_pending()
+            self.view.show_pending(tr('Fasse frühere Schritte zusammen …') if part.steps else
+                                   tr('Fasse ältere Unterhaltung zusammen …'))
+
+        def put(part, text):
+            part.put(history, text)
+            if not part.steps:
+                history[part.at]["_summary_count"] = part.at
+            self._save_chat(touch=False)
+
+        def work():
+            self._wait_restored()
+            for part in parts:
+                self.ui(show, part)
+                text = part.summarize(base_url, n_ctx, stop)
+                if text is None:
+                    return
+                self.ui(put, part, text)
+
+        def done(_result, err):
+            if self.expert_job:
+                self.expert_job.pause_chat.clear()
+            self.view.hide_pending()
+            self._set_busy(False)
+            self._render_history()
+            if err:
+                self.view.note(tr('Komprimieren nicht möglich: {0}', err), "error")
+            elif not stop.is_set():
+                self.notify_done(tr('Unterhaltung komprimiert'), self._chat_title, began)
+            self._ahead = None
+            self.read_ahead()
+
+        self.background(work, done)
 
     # ---------------------------------------------------------------- Text-Strom der Antwort
 

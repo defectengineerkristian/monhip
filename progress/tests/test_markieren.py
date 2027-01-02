@@ -102,6 +102,53 @@ class Marking(unittest.TestCase):
             self.click(self.t, x + w // 2, y + h // 2)
             opened.assert_called_with(url)
 
+    def test_only_the_header_under_the_mouse_lights_up(self):
+        v = self.view
+        v.markdown("Davor.")
+        for name in ("a.txt", "b.txt", "c.txt"):
+            v.tool_static("Datei lesen", name, "{}", "Inhalt", True)
+        v.think_static("Gedanke", "Titel")
+        self.root.update()
+        heads = [n for n, b in v.blocks.items() if b["kind"] in ("tool", "think")]
+
+        def lit():
+            return [n for n in heads if "hover" in self.t.tag_names(f"hdr:{n}.first")]
+
+        def point(n):
+            x, y, _w, h = self.t.bbox(f"hdr:{n}.first")
+            self.mouse(self.t, "<Motion>", x + 3, y + h // 2)
+            self.root.update()
+            return x + 3, y + h // 2
+
+        for n in (*heads, *reversed(heads)):  # von einer direkt zur nächsten
+            point(n)
+            self.assertEqual(lit(), [n])
+        self.click(self.t, *point(heads[1]))
+        self.assertTrue(v.blocks[heads[1]]["open"])
+        self.assertEqual((lit(), v._cursor), ([heads[1]], "hand2"))
+        self.mouse(self.t, "<Motion>", 5, 5)
+        self.root.update()
+        self.assertEqual((lit(), v._cursor), ([], "xterm"))
+
+    @unittest.skipUnless(sys.platform == "win32", "liest die Pixel über Windows")
+    def test_arrows_at_half_height_of_the_digits(self):
+        """„‹ 2/2 ›“ unter einer bearbeiteten Nachricht."""
+        from test_chatlayout import colors
+        self.bubble("Frage", actions={"versions": (1, 2), "on_version": lambda k: None})
+        first = self.t.tag_nextrange("uver", "1.0")[0]
+        _x, top, _w, height, _base = self.t.dlineinfo(first)
+
+        def middle(i):
+            x, _y, width, _h = self.t.bbox(f"{first} + {i} chars")
+            points = [(x + dx, top + dy) for dy in range(height) for dx in range(width)]
+            found = colors(self.t, points) or self.skipTest("Windows gibt hier kein Bild her")
+            rows = [y for (_x, y), c in zip(points, found) if c != self.view.bg]
+            return (min(rows) + max(rows)) / 2
+
+        digit = middle(2)
+        for arrow in (0, 6):
+            self.assertAlmostEqual(middle(arrow), digit, delta=1)
+
     def test_gap_between_text_and_tools(self):
         def gaps():
             return len(self.t.tag_ranges("gap_out")) // 2

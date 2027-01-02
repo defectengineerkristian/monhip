@@ -1,7 +1,8 @@
-"""Eigene Bedienelemente: Felder mit Scrollbalken, GrowingText, abgerundete Rechtecke, ModeSwitch, LevelSlider,
-PopupMenu, EditMenu."""
+"""Eigene Bedienelemente: Felder mit Scrollbalken, GrowingText, abgerundete Rechtecke, ModeSwitch, ActionBox,
+LevelSlider, PopupMenu, EditMenu."""
 
 import ctypes
+import functools
 import math
 import os
 import sys
@@ -92,6 +93,58 @@ def scrolled(parent, widget=tk.Text, **kw):
     return frame, w
 
 
+class ScrollPane:
+    """Rahmen inner für beliebig viele Zeilen, Scrollbalken nur bei Bedarf. Nach neuem Inhalt catch_wheel()."""
+
+    def __init__(self, parent, style: str = "TFrame", padding=0):
+        self.canvas = tk.Canvas(parent, highlightthickness=0, borderwidth=0, yscrollincrement=20)
+        self.canvas.pane = self
+        self.bar = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.inner = ttk.Frame(self.canvas, style=style, padding=padding)
+        self._item = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self._size = None
+        for w in (self.canvas, self.inner):
+            w.bind("<Configure>", lambda e: self._layout())
+        if not parent.bind_class("ScrollPane"):  # einmal für alle
+            bind_wheel(parent, self._on_wheel, cls="ScrollPane")
+
+    def _layout(self):
+        """Inhalt an die Breite anpassen. Die Höhe bleibt natürlich – nur so meldet der Inhalt jede Größenänderung."""
+        c = self.canvas
+        need, have = self.inner.winfo_reqheight(), c.winfo_height()
+        scroll = need > have > 1
+        if scroll != bool(self.bar.winfo_ismapped()):
+            if scroll:
+                self.bar.pack(side=tk.RIGHT, fill=tk.Y, before=c)
+            else:
+                self.bar.pack_forget()
+                c.yview_moveto(0)
+        size = (c.winfo_width(), max(need, have))
+        if size != self._size:  # beim Zeigen meldet sich der Rahmen mehrfach
+            self._size = size
+            c.itemconfigure(self._item, width=size[0])
+            c.configure(scrollregion=(0, 0, *size))
+
+    @staticmethod
+    def _on_wheel(e):
+        w = e.widget
+        while w is not None and not hasattr(w, "pane"):
+            w = w.master
+        if w is not None and w.pane.bar.winfo_ismapped() and wheel_delta(e):
+            w.yview_scroll(-1 if wheel_delta(e) > 0 else 1, "units")
+
+    def catch_wheel(self):
+        """Mausrad auch über allem, was im Rahmen liegt."""
+        stack = [self.canvas]
+        while stack:
+            w = stack.pop()
+            stack.extend(w.winfo_children())
+            if "ScrollPane" not in w.bindtags():
+                w.bindtags(w.bindtags() + ("ScrollPane",))
+
+
 class GrowingText(tk.Text):
     """Eingabefeld, das mit dem Text wächst: anfangs eine Zeile hoch, höchstens most Zeilen und ein Drittel des Fensters.
     Ist der Text länger, steht rechts daneben ein Scrollbalken (dafür Platz lassen)."""
@@ -141,8 +194,12 @@ class GrowingText(tk.Text):
             self.yview_moveto(0)
 
 
-def _pixel(under: str, fill: str, outline: str | None, width: int, r: int, d: float) -> str:
-    """Farbe eines Eck-Pixels im Abstand d vom Mittelpunkt, ggf. mit Rand."""
+def _pixel(under: str | None, fill: str, outline: str | None, width: int, r: int, d: float) -> str | bytes:
+    """Farbe eines Eck-Pixels im Abstand d vom Mittelpunkt, ggf. mit Rand; ohne under als RGBA."""
+    if under is None:
+        cover = max(0.0, min(1.0, r - d + 0.5))
+        color = _pixel(outline, fill, None, 0, r - width, d) if outline else fill
+        return bytes((*rgb(color), round(255 * cover)))
     if not outline:
         return mix_hex(under, fill, r - d + 0.5)
     outer = max(0.0, min(1.0, r - d + 0.5))
@@ -150,27 +207,30 @@ def _pixel(under: str, fill: str, outline: str | None, width: int, r: int, d: fl
     return mix_hex(under, mix_hex(outline, fill, inner / outer), outer) if outer else under
 
 
-def _corners(master, cache: dict, r: int, fill: str, under: str, outline: str | None = None, width: int = 0) -> list:
+def _corners(master, cache: dict, r: int, fill: str, under: str | None, outline: str | None = None,
+             width: int = 0) -> list:
     """Kantengeglättete Viertelkreise: oben links, oben rechts, unten links, unten rechts."""
     key = (r, fill, under, outline, width)
     if key not in cache:
         imgs = []
         for cx, cy in ((r, r), (0, r), (r, 0), (0, 0)):
-            img = tk.PhotoImage(master=master, width=r, height=r)
-            rows = []
-            for y in range(r):
-                row = [_pixel(under, fill, outline, width, r, math.hypot(x + 0.5 - cx, y + 0.5 - cy)) for x in range(r)]
-                rows.append("{" + " ".join(row) + "}")
-            img.put(" ".join(rows))
+            rows = [[_pixel(under, fill, outline, width, r, math.hypot(x + 0.5 - cx, y + 0.5 - cy)) for x in range(r)]
+                    for y in range(r)]
+            if under is None:
+                data = png(r, r, [b"".join(row) for row in rows], alpha=True)
+                img = tk.PhotoImage(master=master, format="png", data=data)
+            else:
+                img = tk.PhotoImage(master=master, width=r, height=r)
+                img.put(" ".join("{" + " ".join(row) + "}" for row in rows))
             imgs.append(img)
         cache[key] = imgs
     return cache[key]
 
 
 def rounded(canvas: tk.Canvas, cache: dict, x: float, y: float, w: float, h: float, r: int, fill: str,
-            under: str | tuple[str, str], tags=(), outline: str | None = None, width: int = 1):
+            under: str | tuple[str, str] | None, tags=(), outline: str | None = None, width: int = 1):
     """Abgerundetes Rechteck mit glatten Ecken; der Rand in einem Stück – sonst übermalen die inneren Ecken die Glättung
-    der äußeren. under: Farbe dahinter, auch (oben, unten)."""
+    der äußeren. under: Farbe dahinter, auch (oben, unten); None: durchsichtig."""
     x, y, w, h = round(x), round(y), round(w), round(h)
     r = max(1, min(r, w // 2, h // 2))
     if outline:
@@ -182,13 +242,28 @@ def rounded(canvas: tk.Canvas, cache: dict, x: float, y: float, w: float, h: flo
     else:
         canvas.create_rectangle(x + r, y, x + w - r, y + h, fill=fill, outline="", tags=tags)
         canvas.create_rectangle(x, y + r, x + w, y + h - r, fill=fill, outline="", tags=tags)
-    top, bottom = (under, under) if isinstance(under, str) else under
+    top, bottom = under if isinstance(under, tuple) else (under, under)
     nw, ne, *_ = _corners(canvas, cache, r, fill, top, outline, width if outline else 0)
     *_, sw, se = _corners(canvas, cache, r, fill, bottom, outline, width if outline else 0)
     canvas.create_image(x, y, image=nw, anchor="nw", tags=tags)
     canvas.create_image(x + w - r, y, image=ne, anchor="nw", tags=tags)
     canvas.create_image(x, y + h - r, image=sw, anchor="nw", tags=tags)
     canvas.create_image(x + w - r, y + h - r, image=se, anchor="nw", tags=tags)
+
+
+@functools.lru_cache(maxsize=64)
+def bar_png(w: int, h: int, full: int, fill: str, track: str, gap: int = 0) -> str:
+    """Runder Füllstandsbalken, full Pixel davon gefüllt; außen und im Abstand gap davor durchsichtig."""
+    r, rows = h / 2, []
+
+    def cover(x, y, right):  # so viel des Bildpunkts liegt in einem runden Balken von 0 bis right
+        return max(0.0, min(1.0, r + 0.5 - math.hypot(x - min(max(x, r), right - r), y - r))) if right else 0.0
+
+    for y in range(h):
+        at = [(x + 0.5, y + 0.5) for x in range(w)]
+        rows.append(bytes(4 * gap) + b"".join(bytes((*mix(rgb(track), rgb(fill), cover(*p, full)),
+                                                     round(255 * cover(*p, w)))) for p in at))
+    return png(gap + w, h, rows, alpha=True)
 
 
 class Glide:
@@ -380,45 +455,28 @@ class ModeSwitch(tk.Canvas):
             self._redraw()
 
 
-class LevelSlider(tk.Canvas):
-    """Regler mit festen Stufen. Zu sehen ist nur der Knopf button mit der gewählten Stufe; ein Klick darauf öffnet
-    darüber die Bahn mit einem Punkt und dem Namen je Stufe. command(Stufe) meldet eine andere Wahl; back ist die
-    Eingabe, in der es danach weitergeht."""
+class Flyout(tk.Canvas):
+    """Kleine Fläche, die ein Klick auf den Knopf button darüber aufklappt. Ein Klick daneben, Esc oder ein anderes
+    Fenster schließt sie; back ist die Eingabe, in der es danach weitergeht, field ihr Rahmen, auf dem die Fläche liegt.
+    Unterklassen zeichnen: _size, _redraw."""
 
-    def __init__(self, master, button: ttk.Button, command, back: tk.Text, scale: float = 1.0):
+    def __init__(self, master, button: ttk.Button, back: tk.Text, field: tk.Misc, scale: float = 1.0):
         super().__init__(master, highlightthickness=0, borderwidth=0, takefocus=True)
-        self.button, self.command, self.back, self.s = button, command, back, scale
-        self.items: list[tuple[str, str]] = []  # (Stufe, Name)
-        self.value: str | None = None
+        self.button, self.back, self.field, self.s = button, back, field, scale
+        self._spot = (0, 0)  # Lage in master
         self.hover: str | None = None
-        self.col = {"bg": "#262624", "paper": "#30302e", "line": "#57544d", "rim": "#8e8c87", "fill": "#d0704a",
-                    "dot": "#fff8f3", "fg": "#ece9e1", "muted": "#9d998e"}
+        self.col = {"bg": "#262624", "paper": "#30302e", "line": "#57544d", "fg": "#ece9e1", "muted": "#9d998e"}
         self.font = tkfont.Font(root=self, family=FAMILY, size=9)
-        self.bold = tkfont.Font(root=self, family=FAMILY, size=9, weight="bold")
-        self._pos = 0.0            # Griff, gemessen in Stufen
-        self._anim, self._animate = None, True
-        self._grip: tuple[int, int] | None = None  # (x beim Drücken, Abstand zur Mitte des Griffs)
-        self._drag = False         # der Griff folgt der Maus
         self._cache: dict = {}
         button.configure(command=self.toggle)
         button.bind("<Return>", lambda e: self.toggle() or "break")
-        self.bind("<Button-1>", self._press)
-        self.bind("<B1-Motion>", self._move)
-        self.bind("<ButtonRelease-1>", self._release)
-        self.bind("<Motion>", lambda e: self._set_hover(self._at(e.x, e.y)))
-        self.bind("<Leave>", lambda e: self._set_hover(None))
-        for keys, step in ((("<Left>", "<Down>"), -1), (("<Right>", "<Up>"), 1), (("<Home>",), -99), (("<End>",), 99)):
-            for key in keys:
-                self.bind(key, lambda e, step=step: self._choose(self._index() + step))
-        for key in ("<Escape>", "<Return>", "<KP_Enter>"):
-            self.bind(key, lambda e: self.close(True) or "break")
+        self.bind("<Escape>", lambda e: self.close(True) or "break")
         self.bind("<Key>", self._typed)
         self.bind("<FocusOut>", lambda e: self.after(10, self._check_focus))
         self.winfo_toplevel().bind("<Button>", self._elsewhere, add="+")
         master.bind("<Configure>", lambda e: self.close(), add="+")
+        field.bind("<Configure>", lambda e: self._redraw(), add="+")  # eben noch mehrere Zeilen hoch
         button.bind("<Unmap>", lambda e: self.close(), add="+")
-
-    # ------------------------------------------------------------ Außen
 
     @property
     def open(self) -> bool:
@@ -428,6 +486,121 @@ class LevelSlider(tk.Canvas):
         self.col.update(colors)
         self._cache.clear()
         self._redraw()
+
+    def toggle(self):
+        if self.open:
+            self.close(True)
+            return
+        width, height = self._size()
+        self.configure(width=width, height=height)
+        btn, box, (left, top) = self.button, self.button.master, (self.master.winfo_rootx(), self.master.winfo_rooty())
+        x = max(box.winfo_rootx(), btn.winfo_rootx() + btn.winfo_width() - width) - left
+        y = max(0, btn.winfo_rooty() - round(6 * self.s) - height - top)
+        self._spot = x, y
+        self.place(x=x, y=y, width=width, height=height)
+        tk.Misc.tkraise(self)
+        self.button.state(["selected"])
+        self.focus_set()
+        self._redraw()
+
+    def close(self, back: bool = False):
+        """back: weiter in der Eingabe."""
+        if self.open:
+            self.hover = None
+            self.place_forget()
+            self.button.state(["!selected"])
+        if back:
+            self.back.focus_set()
+
+    def _paper(self, fill: str):
+        """Die runde Fläche; an ihren Ecken ist das Eingabefeld zu sehen, soweit sie darauf liegt."""
+        c, field, main, line = self.col, self.field, self.master, max(1, round(self.s))
+        self.configure(background=c["bg"])
+        rounded(self, self._cache, field.winfo_rootx() - main.winfo_rootx() - self._spot[0],
+                field.winfo_rooty() - main.winfo_rooty() - self._spot[1], field.winfo_width(), field.winfo_height(),
+                round(20 * self.s), c["paper"], c["bg"], outline=c["line"], width=line)
+        rounded(self, self._cache, 0, 0, int(self.cget("width")), int(self.cget("height")), round(14 * self.s), fill,
+                None, outline=c["line"], width=line)
+
+    def _typed(self, e):
+        """Wer danach weiterschreibt, landet in der Eingabe."""
+        if e.char and e.char.isprintable():
+            self.close(True)
+            self.back.insert(tk.INSERT, e.char)
+            self.back.see(tk.INSERT)
+
+    def _elsewhere(self, e):
+        if self.open and str(e.widget) not in (str(self), str(self.button)):
+            self.close()
+
+    def _check_focus(self):
+        if self.open and str(self.tk.call("focus")) not in (str(self), str(self.button)):
+            self.close()
+
+
+class ActionBox(Flyout):
+    """Ein einzelner Befehl, der hinter einem Knopf wartet. offer() → (Text, ausführbar?) beim Aufklappen."""
+
+    def __init__(self, master, button: ttk.Button, offer, command, back: tk.Text, field: tk.Misc, scale: float = 1.0):
+        super().__init__(master, button, back, field, scale)
+        self.offer, self.command, self.label, self.ready = offer, command, "", False
+        self.bind("<Motion>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+        for key in ("<Button-1>", "<Return>", "<KP_Enter>", "<space>"):
+            self.bind(key, self._run)
+
+    def _size(self) -> tuple[int, int]:
+        self.label, self.ready = self.offer()
+        return self.font.measure(self.label) + round(32 * self.s), self.font.metrics("linespace") + round(18 * self.s)
+
+    def _set_hover(self, on: bool):
+        if self.ready and on != bool(self.hover):
+            self.hover = self.label if on else None
+            self.configure(cursor="hand2" if on else "")
+            self._redraw()
+
+    def _run(self, _event):
+        if self.ready:
+            self.close(True)
+            self.command()
+        return "break"
+
+    def _redraw(self):
+        self.delete("all")
+        if self.open:
+            c = self.col
+            self._paper(mix_hex(c["paper"], c["fg"], 0.06) if self.hover else c["paper"])
+            self.create_text(int(self.cget("width")) // 2, int(self.cget("height")) // 2, text=self.label,
+                             font=self.font, fill=c["fg"] if self.hover else c["muted"])
+
+
+class LevelSlider(Flyout):
+    """Regler mit festen Stufen. Zu sehen ist nur der Knopf button mit der gewählten Stufe; ein Klick darauf öffnet
+    darüber die Bahn mit einem Punkt und dem Namen je Stufe. command(Stufe) meldet eine andere Wahl."""
+
+    def __init__(self, master, button: ttk.Button, command, back: tk.Text, field: tk.Misc, scale: float = 1.0):
+        super().__init__(master, button, back, field, scale)
+        self.command = command
+        self.items: list[tuple[str, str]] = []  # (Stufe, Name)
+        self.value: str | None = None
+        self.col |= {"rim": "#8e8c87", "fill": "#d0704a", "dot": "#fff8f3"}
+        self.bold = tkfont.Font(root=self, family=FAMILY, size=9, weight="bold")
+        self._pos = 0.0            # Griff, gemessen in Stufen
+        self._anim, self._animate = None, True
+        self._grip: tuple[int, int] | None = None  # (x beim Drücken, Abstand zur Mitte des Griffs)
+        self._drag = False         # der Griff folgt der Maus
+        self.bind("<Button-1>", self._press)
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Motion>", lambda e: self._set_hover(self._at(e.x, e.y)))
+        self.bind("<Leave>", lambda e: self._set_hover(None))
+        for keys, step in ((("<Left>", "<Down>"), -1), (("<Right>", "<Up>"), 1), (("<Home>",), -99), (("<End>",), 99)):
+            for key in keys:
+                self.bind(key, lambda e, step=step: self._choose(self._index() + step))
+        for key in ("<Return>", "<KP_Enter>"):
+            self.bind(key, lambda e: self.close(True) or "break")
+
+    # ------------------------------------------------------------ Außen
 
     def set_levels(self, items: list[tuple[str, str]], value: str | None, animate: bool = True):
         """Stufen und die gewählte."""
@@ -442,31 +615,15 @@ class LevelSlider(tk.Canvas):
         if not self._drag:
             self._settle()
 
-    def toggle(self):
-        if self.open:
-            self.close(True)
-            return
-        self._pos = self._index()
-        width, height = self._layout()[2], round(57 * self.s) + self.font.metrics("linespace")
-        self.configure(width=width, height=height)
-        btn, box, (left, top) = self.button, self.button.master, (self.master.winfo_rootx(), self.master.winfo_rooty())
-        self.place(x=max(box.winfo_rootx(), btn.winfo_rootx() + btn.winfo_width() - width) - left,
-                   y=max(0, btn.winfo_rooty() - round(6 * self.s) - height - top), width=width, height=height)
-        tk.Misc.tkraise(self)
-        self.button.state(["selected"])
-        self.focus_set()
-        self._redraw()
-
     def close(self, back: bool = False):
-        """back: weiter in der Eingabe."""
-        if self.open:
-            self._grip, self._drag, self.hover = None, False, None
-            self.place_forget()
-            self.button.state(["!selected"])
-        if back:
-            self.back.focus_set()
+        self._grip, self._drag = None, False
+        super().close(back)
 
     # ------------------------------------------------------------ Aufteilung & Zeichnen
+
+    def _size(self) -> tuple[int, int]:
+        self._pos = self._index()
+        return self._layout()[2], round(57 * self.s) + self.font.metrics("linespace")
 
     def _index(self) -> int:
         return next((i for i, (key, _) in enumerate(self.items) if key == self.value), 0)
@@ -500,9 +657,8 @@ class LevelSlider(tk.Canvas):
             return
         s, c = self.s, self.col
         first, step, width, named = self._layout()
-        height, y, r, rim, knob = int(self.cget("height")), round(26 * s), round(7 * s), max(1, round(1.5 * s)), round(11 * s)
-        rounded(self, self._cache, 0, 0, width, height, round(14 * s), c["paper"], (c["bg"], c["paper"]),
-                outline=c["line"], width=max(1, round(s)))
+        y, r, rim, knob = round(26 * s), round(7 * s), max(1, round(1.5 * s)), round(11 * s)
+        self._paper(c["paper"])
         x, last = round(first + self._pos * step), round(first + step * (len(self.items) - 1))
         for end, fill in ((last + r, c["bg"]), (x, c["fill"])):  # leere Bahn, darauf der gefüllte Teil bis unter den Griff
             rounded(self, self._cache, first - r, y - r, end - first + r, 2 * r, r, fill, c["paper"], outline=c["rim"],
@@ -577,21 +733,6 @@ class LevelSlider(tk.Canvas):
             self.configure(cursor="hand2" if key else "")
             self._redraw()
             self.event_generate("<<Hover>>")
-
-    def _typed(self, e):
-        """Wer nach dem Einstellen weiterschreibt, landet in der Eingabe."""
-        if e.char and e.char.isprintable():
-            self.close(True)
-            self.back.insert(tk.INSERT, e.char)
-            self.back.see(tk.INSERT)
-
-    def _elsewhere(self, e):
-        if self.open and str(e.widget) not in (str(self), str(self.button)):
-            self.close()
-
-    def _check_focus(self):
-        if self.open and str(self.tk.call("focus")) not in (str(self), str(self.button)):
-            self.close()
 
 
 def _work_area(x: int, y: int, widget: tk.Misc) -> tuple[int, int, int, int]:

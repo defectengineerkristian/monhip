@@ -67,7 +67,8 @@ from sprache import SpracheMixin
 from teamwork import RoomMode
 from themes import FAMILY, ThemeManager, hover_row, mix_hex, start_key
 from werkzeugtexte import describe_call, format_args, result_ok
-from widgets import EditMenu, GrowingText, LevelSlider, ModeSwitch, PopupMenu, bind_right_click, rounded, scrolled
+from widgets import (ActionBox, EditMenu, GrowingText, LevelSlider, ModeSwitch, PopupMenu, bar_png, bind_right_click,
+                     scrolled)
 
 VERSION = "0.2.0"  # daran erkennt das Update ein neues Release
 ICON_FILE = Path(__file__).resolve().with_name("monhip.ico")
@@ -156,7 +157,6 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self._expert_paused = False                   # „Pausieren“ ist angekommen
         self._ctx: tuple[int | None, bool] = (None, False)  # belegte Tokens, genau gemessen?
         self._meter_gen = 0              # ältere Schätzungen überschreiben keine neueren Messungen
-        self._meter_cache: dict = {}
         self._hover = None
         self._pointer = None             # Chat unter dem Mauszeiger
         self._menu_item = None           # Chat mit offenem Menü
@@ -372,11 +372,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         meter = ttk.Frame(main, padding=(0, METER_PAD))  # Kontextanzeige
         meter.pack(side=tk.BOTTOM, fill=tk.X)
         self._meter = meter
-        self.ctx_bar = tk.Canvas(meter, width=round(64 * self.ui_scale), height=max(4, round(5 * self.ui_scale)),
-                                 highlightthickness=0, borderwidth=0)
-        self.ctx_bar.pack(side=tk.RIGHT, padx=(8, 0))
         self.ctx_text = tk.StringVar()
-        ttk.Label(meter, textvariable=self.ctx_text, style="Muted.TLabel", font=(FAMILY, 8)).pack(side=tk.RIGHT)
+        self.ctx_btn = ttk.Button(meter, textvariable=self.ctx_text, style="Meter.TButton", compound="right")
+        self._ctx_image = None
         # laufende Hintergrund-Prozesse
         self.proc_link = ttk.Label(meter, style="Muted.TLabel", font=(FAMILY, 8, "underline"), cursor="hand2")
         self.proc_link.bind("<Button-1>", lambda e: self.open_processes())
@@ -407,7 +405,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.attach_btn.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
         # gewählte Denkstufe, links neben dem Mikrofon (_show_think); ein Klick öffnet den Regler
         self.think_btn = ttk.Button(inp, style="Level.TButton", **icons.opts("think", "muted", 14))
-        self.think_bar = LevelSlider(main, self.think_btn, self.set_think_level, self.input, self.ui_scale)
+        self.think_bar = LevelSlider(main, self.think_btn, self.set_think_level, self.input, inp, self.ui_scale)
+        self.ctx_box = ActionBox(main, self.ctx_btn, self.compress_offer, self.compress_chat, self.input, inp,
+                                 self.ui_scale)
         inp.bind("<Configure>", lambda e: self._fit_think(), add="+")
         # Anhänge und Zitat
         self.attach_bar = ttk.Frame(main, padding=(0, 6, 0, 6))
@@ -1263,30 +1263,30 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     def _draw_meter(self):
         """„Kontext 9.800 / 16.384 · 60 %“ mit Balken; im Teamwork der eigenen KI."""
         self._show_think()
-        c = self.ctx_bar
-        c.delete("all")
-        bg = self.theme.pal["bg"]
-        c.configure(background=bg)
+        btn = self.ctx_btn
         total = self.server.n_ctx if self.server.model else None
         room = self.mode == "room"
         used, exact = self.room.ctx if room else self._ctx
         if self.mode not in ("chat", "room") or not total or (room and not self.room.connected):
-            self.ctx_text.set("")
+            btn.pack_forget()
             return
+        if not btn.winfo_manager():
+            btn.pack(side=tk.RIGHT)
         fmt = lambda n: f"{n:,}".replace(",", ".")
         label = tr('Kontext deiner KI') if room else tr('Kontext')
         if used is None:
             self.ctx_text.set(f"{label} … / {fmt(total)}")
+            btn.configure(image="")
             return
         frac = min(1.0, used / total)
         self.ctx_text.set(f"{label} {'' if exact else '≈ '}{fmt(used)} / {fmt(total)}  ·  {round(frac * 100)} %")
         col = self.theme_chat()
         color = col["ok"] if frac < 0.75 else col["warn"] if frac < 0.9 else col["error"]
-        w, h = int(c.cget("width")), int(c.cget("height"))
-        track = mix_hex(bg, col["muted"], 0.35)
-        rounded(c, self._meter_cache, 0, 0, w, h, h // 2, track, bg)
-        if frac > 0:
-            rounded(c, self._meter_cache, 0, 0, max(h, w * frac), h, h // 2, color, track)
+        w, h = round(64 * self.ui_scale), max(4, round(5 * self.ui_scale))
+        track = mix_hex(self.theme.pal["bg"], col["muted"], 0.35)
+        before, self._ctx_image = self._ctx_image, tk.PhotoImage(master=btn, format="png", data=bar_png(
+            w, h, max(h, round(w * frac)) if frac else 0, color, track, round(8 * self.ui_scale)))
+        btn.configure(image=self._ctx_image)  # erst danach darf das alte Bild weg
 
     # ================================================================ Rückgängig, Fassungen, Bearbeiten, Zitat
 

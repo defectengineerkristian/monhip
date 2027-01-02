@@ -29,7 +29,7 @@ from konfig import same_path
 from modelle import custom_server_label
 from speicher import size_text
 from themes import FAMILY, label_to_key, THEMES
-from eigenwerkzeuge_fenster import OwnToolsWindow
+from werkzeuge_fenster import OwnTools, StandardTools
 from werkzeugtexte import TOOL_GROUPS
 from widgets import scrolled
 
@@ -185,28 +185,43 @@ class EinstellungenMixin:
         self.theme.register_text(self.sys_text)
 
     def _tools_tab(self, t: ttk.Frame):
+        """Oben die Fenster zum Ein- und Ausschalten (werkzeuge_fenster), darunter, was für die Werkzeuge gilt."""
         self.web_var = tk.BooleanVar(value=self.cfg["web_enabled"])
         self.agent_var = tk.BooleanVar(value=self.cfg["agent_enabled"])
         self.cmd_var = tk.BooleanVar(value=self.cfg["agent_commands"])
         self.git_var = tk.BooleanVar(value=self.cfg["git_enabled"])
+        self.screen_var = tk.BooleanVar(value=self.cfg["screenshots_enabled"])
+        self.control_var = tk.BooleanVar(value=self.cfg["control_enabled"] and plattform.CAN_CONTROL)
+        saved = self.cfg["tool_groups"] if isinstance(self.cfg.get("tool_groups"), dict) else {}
+        self.group_vars = {g: tk.BooleanVar(value=bool(saved.get(g, True))) for g in TOOL_GROUPS}
         self.confirm_var = tk.BooleanVar(value=self.cfg["agent_confirm"])
         self.ws_var = tk.StringVar(value=self.cfg["agent_workspace"])
         self.extra_folders: list[str] = list(self.cfg["agent_folders"])
+        self.tool_windows: dict = {}
+        row = ttk.Frame(t)
+        row.grid(row=0, column=0, sticky="w")
+        for text, window, icon in ((tr('Verwaltung Standard-Werkzeuge'), StandardTools, "settings"),
+                                   (tr('Verwaltung Eigene-Werkzeuge'), OwnTools, "robot")):
+            ttk.Button(row, text=text, command=lambda w=window: w.show(self), padding=(14, 6), **icons.opts(icon)).pack(
+                side=tk.LEFT, padx=(0, 8))
+        ttk.Checkbutton(t, text=tr('Jede Aktion bestätigen (empfohlen)'), variable=self.confirm_var).grid(
+            row=1, column=0, sticky="w", pady=(12, 0))
+        ttk.Separator(t).grid(row=2, column=0, sticky="ew", pady=12)
+
         web = ttk.Frame(t)
-        web.grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Checkbutton(web, text=tr('Internetzugriff (Websuche & Seiten lesen)'), variable=self.web_var).pack(
-            anchor="w")
+        web.grid(row=3, column=0, sticky="w")
+        ttk.Label(web, text=tr('Internet'), style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         self.web_browser_var = tk.BooleanVar(value=self.cfg["web_via_browser"])
         self.web_browser_check = ttk.Checkbutton(
             web, text=tr('Über den Browser in der Seitenleiste – du siehst mit und erledigst Anmeldungen und Captchas '
                          '(sonst im Hintergrund)'), variable=self.web_browser_var)
-        self.web_browser_check.pack(anchor="w", padx=(24, 0), pady=(4, 0))
+        self.web_browser_check.pack(anchor="w")
         self.decline_var = tk.BooleanVar(value=self.cfg["web_decline_cookies"])
         ttk.Checkbutton(web, text=tr('Cookie-Meldungen automatisch ablehnen (gilt für neue Tabs)'),
                         variable=self.decline_var, command=lambda: self.browser.host.tell(
-                            "decline", on=self.decline_var.get())).pack(anchor="w", padx=(24, 0), pady=(4, 0))
+                            "decline", on=self.decline_var.get())).pack(anchor="w", pady=(4, 0))
         route = self._route_frame = ttk.Frame(web)
-        route.pack(anchor="w", padx=(24, 0), pady=(8, 0))
+        route.pack(anchor="w", pady=(8, 0))
         ttk.Label(route, text=tr('Suchen über')).pack(side=tk.LEFT)
         labels = route_labels()
         self.route_var = tk.StringVar(value=labels.get(self.cfg.get("web_route"), labels["direct"]))
@@ -227,70 +242,23 @@ class EinstellungenMixin:
         self._route_note_label = ttk.Label(web, textvariable=self._route_note, style="Muted.TLabel",
                                            wraplength=round(560 * self.ui_scale))
         self._show_route(ask=False)  # ein eingerichtetes Tor gleich starten, aber nichts fragen
-        ttk.Separator(t).grid(row=3, column=0, columnspan=2, sticky="ew", pady=12)
-        self.screen_var = tk.BooleanVar(value=self.cfg["screenshots_enabled"])
-        ttk.Checkbutton(t, text=tr(
-            'Dateien & Ordner – lesen, schreiben, Bilder ansehen, Word/Excel/PowerPoint, Programmierprojekte'), variable=self.agent_var).grid(row=4, column=0, columnspan=2,
-                                                                                     sticky="w")
-        ttk.Checkbutton(t, text=tr('Befehle & Programme ausführen (PowerShell, Python)') if plattform.WINDOWS else
-                        tr('Befehle & Programme ausführen (Bash, Python)'), variable=self.cmd_var).grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(t, text=tr(
-            'Git & GitHub – Commits, Branches, Push und Pull Requests (nur mit Dateien & Ordner; Push fragt jedes Mal)'),
-            variable=self.git_var).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(t, text=tr(
-            'Bildschirmfotos – das Modell darf deinen Bildschirm ansehen (fragt jedes Mal, nur mit Bildverständnis)'), variable=self.screen_var).grid(
-            row=7, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.control_var = tk.BooleanVar(value=self.cfg["control_enabled"] and plattform.CAN_CONTROL)
-        if plattform.CAN_CONTROL:
-            ttk.Checkbutton(t, text=tr(
-                'Programme bedienen – das Modell darf ein Fenster mit Tastatur und Maus steuern (fragt je Fenster, nur '
-                'mit Bildverständnis)'), variable=self.control_var).grid(row=8, column=0, columnspan=2, sticky="w",
-                                                                         pady=(4, 0))
-        ttk.Checkbutton(t, text=tr('Jede Aktion bestätigen (empfohlen)'), variable=self.confirm_var).grid(
-            row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        # jede Gruppe kostet Kontext; gesperrt, solange ihre Voraussetzung aus ist
-        ttk.Label(t, text=tr('Werkzeuggruppen'), style="Muted.TLabel").grid(row=10, column=0, columnspan=2, sticky="w",
-                                                                            pady=(10, 2))
-        gf = ttk.Frame(t)
-        gf.grid(row=11, column=0, columnspan=2, sticky="ew")
-        saved = self.cfg["tool_groups"] if isinstance(self.cfg.get("tool_groups"), dict) else {}
-        self.group_vars = {g: tk.BooleanVar(value=bool(saved.get(g, True))) for g in TOOL_GROUPS}
-        self._group_boxes = {}
-        for i, (g, label) in enumerate((
-                ("calc", tr('Rechnen')), ("checkpoints", tr('Rückgängig (Checkpoints)')), ("plan", tr('Arbeitsplan')),
-                ("office", tr('Word, Excel, PowerPoint, PDF')), ("organize", tr('Dateien ordnen & Speicher')),
-                ("media", tr('PDFs, Bilder & Grafiken')), ("processes", tr('Hintergrund-Prozesse')),
-                ("download", tr('Dateien herunterladen')), ("clipboard", tr('Zwischenablage')),
-                ("network", tr('Netzwerk ansehen')), ("devices", tr('Geräte (USB, Bluetooth, seriell)')),
-                ("dev", tr('Programmier-Helfer (Tests, Bauen, Python-Umgebung, lokale Webserver)')),
-                ("system", tr('System ansehen (Programme, Protokoll)')),
-                ("programs", tr('Programme untersuchen (EXE, DLL)')),
-                ("ask", tr('Rückfragen zum Anklicken')), ("preview", tr('Eigene Webseiten ansehen')),
-                ("own", tr('Eigene Werkzeuge')))):
-            box = ttk.Checkbutton(gf, text=label, variable=self.group_vars[g])
-            box.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 18), pady=(2, 0))
-            self._group_boxes[g] = box
-        ttk.Button(gf, text=tr('Eigene Werkzeuge verwalten …'), command=lambda: OwnToolsWindow(self)).grid(
-            row=i // 3, column=2, sticky="w", pady=(4, 0))
-        for var in (self.agent_var, self.cmd_var, self.web_var):
-            var.trace_add("write", lambda *a: self._update_group_boxes())
-        self._update_group_boxes()
+        ttk.Separator(t).grid(row=4, column=0, sticky="ew", pady=12)
+
         ttk.Label(t, text=tr(
             'Freigegebene Ordner – nur hier darf das Modell lesen und schreiben. ★ = Arbeitsordner (Standard für '
             'neue Dateien):'), style="Muted.TLabel",
-                  wraplength=round(600 * self.ui_scale)).grid(row=12, column=0, columnspan=2, sticky="w", pady=(10, 2))
+                  wraplength=round(600 * self.ui_scale)).grid(row=5, column=0, sticky="w", pady=(0, 4))
         lf, self.folder_list = self._listbox(t, height=4)
-        lf.grid(row=13, column=0, columnspan=2, sticky="nsew")
+        lf.grid(row=6, column=0, sticky="nsew")
         self.folder_list.bind("<Delete>", lambda e: self._remove_folder())
         bf = ttk.Frame(t)
-        bf.grid(row=14, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        bf.grid(row=7, column=0, sticky="w", pady=(6, 0))
         ttk.Button(bf, text=tr('Ordner hinzufügen…'), command=self._add_folder).pack(side=tk.LEFT)
         ttk.Button(bf, text=tr('Als Arbeitsordner'), command=self._main_folder, **icons.opts("star")).pack(
             side=tk.LEFT, padx=(4, 0))
         ttk.Button(bf, text=tr('Entfernen'), command=self._remove_folder).pack(side=tk.LEFT, padx=(4, 0))
         t.columnconfigure(0, weight=1)
-        t.rowconfigure(13, weight=1)
+        t.rowconfigure(6, weight=1)
         self._fill_folders()
 
     def _memory_tab(self, t: ttk.Frame):
@@ -713,6 +681,8 @@ class EinstellungenMixin:
         win.geometry(f"{min(self._settings_width(), win.winfo_screenwidth())}x{height}")
 
     def close_settings(self):
+        for window in self.tool_windows.values():
+            window.win.destroy()
         self.save_config()
         self.settings_win.withdraw()
         self._ahead = None  # andere Werkzeuge oder Anweisungen: beim nächsten Tippen neu einlesen
@@ -749,7 +719,6 @@ class EinstellungenMixin:
         for tree in self._chat_trees():
             tree.tag_configure("group", foreground=theme["muted"])
             tree.tag_configure("hover", background=theme["side_hover"])
-        self._meter_cache.clear()
         self._draw_meter()
         self._fix_meter_height()  # kann je Design anders hoch sein
         if save:  # selbst gewählt gilt fest, auch wenn das System umstellt
@@ -809,15 +778,6 @@ class EinstellungenMixin:
             pass
 
     # ---------------------------------------------------------------- Freigegebene Ordner
-
-    def _update_group_boxes(self):
-        """Werkzeuggruppen ohne ihre Voraussetzung sperren."""
-        files, cmd, web_access = self.agent_var.get(), self.cmd_var.get(), self.web_var.get()
-        needs = {"checkpoints": files, "office": files, "organize": files, "media": files, "processes": cmd, "dev": cmd,
-                 "plan": files or cmd, "download": files and web_access, "programs": files, "preview": files or cmd,
-                 "own": cmd}
-        for g, box in self._group_boxes.items():
-            box.state(["!disabled"] if needs.get(g, True) else ["disabled"])
 
     def _fill_folders(self):
         lst = self.folder_list
@@ -945,7 +905,7 @@ class EinstellungenMixin:
             self.tor_row.pack_forget()
             return
         if not self.tor_row.winfo_manager():
-            self.tor_row.pack(anchor="w", padx=(24, 0), pady=(4, 0), after=self._route_frame)
+            self.tor_row.pack(anchor="w", pady=(4, 0), after=self._route_frame)
         self._ensure_tor(ask)
 
     def _ensure_tor(self, ask: bool):

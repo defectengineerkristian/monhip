@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -443,7 +444,8 @@ class Design(unittest.TestCase):
         self.assertEqual(seen, [False, True, False, True, True, True])
 
     def check_dictation(self, app, root):
-        """Das Mikrofon steht rund und gleich groß links neben „Senden“ und zeigt Aufnahme und Abschreiben."""
+        """Das Mikrofon steht rund und gleich groß links neben „Senden“ und zeigt, was es gerade tut; Gesprochenes
+        erscheint nach und nach im Eingabefeld."""
         from types import SimpleNamespace
         from i18n import tr
         mic, send = app.mic_btn, app.send_btn
@@ -452,8 +454,8 @@ class Design(unittest.TestCase):
                          (send.winfo_width(), send.winfo_height(), send.winfo_rooty()))
         self.assertEqual((mic.cget("style"), str(mic.cget("compound"))), (send.cget("style"), "image"))
         idle = str(mic.cget("image"))
-        for active, writing, label, hint in ((True, False, "1:05", tr('Aufnahme beenden und abschreiben')),
-                                             (False, True, None, tr('Schreibe die Aufnahme ab …'))):
+        for active, writing, label, hint in ((True, False, "1:05", tr('Diktat beenden')),
+                                             (False, True, None, tr('Die letzten Wörter fehlen noch …'))):
             with mock.patch.object(app, "recorder", SimpleNamespace(active=active, seconds=lambda: 65.4)), \
                     mock.patch.object(app, "_transcribing", writing):
                 app.show_mic()
@@ -462,18 +464,172 @@ class Design(unittest.TestCase):
                 self.assertNotEqual(str(mic.cget("image")), idle)
                 if label:
                     self.assertEqual((mic.cget("text"), str(mic.cget("compound"))), (label, "right"))
-        before = app.input.get("1.0", "end-1c")
-        app.input.mark_set("insert", "end")
-        app._dictated(" Hallo \n Welt ", None)
-        self.assertEqual(app.input.get("1.0", "end-1c"), before + " Hallo Welt")
-        app._dictated("viele Wörter " * 400, None)
+        before, box = app.input.get("1.0", "end-1c"), app.input
+        text = lambda: box.get("1.0", "end-1c")  # noqa: E731
+        soft = lambda: "|".join(box.get(a, b) for a, b in zip(  # noqa: E731
+            box.tag_ranges("spoken")[::2], box.tag_ranges("spoken")[1::2]))  # was sich noch ändern kann
+        self.assertEqual(str(box.tag_cget("spoken", "foreground")), app.theme.pal["muted"])
+
+        def start(typed="", cursor="end"):
+            app._dictated(True, None)
+            box.delete("1.0", "end")
+            box.insert("1.0", typed)
+            box.mark_set("insert", cursor)
+
+        # Vorläufiges wird ersetzt, Fertiges bleibt, und die Schreibmarke läuft mit
+        start("Hallo")
+        for done, words, whole, open_ in (
+                ("", "das", "Hallo das", " das"), ("", "dass ich", "Hallo dass ich", " dass ich"),
+                ("Dass ich gehe.", "Und", "Hallo Dass ich gehe. Und", " Und"), ("", "", "Hallo Dass ich gehe.", ""),
+                ("", "Neu", "Hallo Dass ich gehe. Neu", " Neu"),
+                ("Neu ist es.", "", "Hallo Dass ich gehe. Neu ist es.", "")):
+            self.assertTrue(app._show_spoken(done, words))
+            self.assertEqual((text(), soft(), box.compare("insert", "==", "end-1c")), (whole, open_, True))
+        # mitten in einem Text, ohne doppelte Leerzeichen; was der Nutzer danach tippt, bleibt dahinter
+        start("Vorn  hinten", "1.5")
+        app._show_spoken("", "mitten")
+        box.insert("insert", "!")
+        app._show_spoken("Mitten drin.", "Und")
+        self.assertEqual(text(), "Vorn Mitten drin. Und! hinten")
+        # Angefasst heißt: geändert, hineingeklickt oder markiert. Dann bleibt der Text, und weiter geht es an der Marke
+        for touch in (lambda: box.delete("insert-1c"), lambda: box.mark_set("insert", "1.9"),
+                      lambda: box.mark_set("insert", "1.3"), lambda: box.tag_add("sel", "1.2", "1.7"),
+                      lambda: box.insert("1.8", "xx"), lambda: box.delete("1.0", "end")):
+            start("Alt")
+            app._show_spoken("", "eins zwei drei")
+            touch()
+            kept = text()
+            self.assertFalse(app._show_spoken("Eins zwei drei vier.", "fünf"))
+            self.assertEqual((text(), soft(), app._spoken), (kept, "", ""))
+            box.tag_remove("sel", "1.0", "end")
+            box.mark_set("insert", "end")
+            self.assertTrue(app._show_spoken("", "vier"))
+            self.assertEqual(text(), f"{kept} vier".strip())
+        for elsewhere in (lambda: box.mark_set("insert", "1.1"), lambda: box.tag_add("sel", "1.0", "1.3")):
+            start("Alt")  # daneben stört nicht
+            app._show_spoken("", "eins")
+            elsewhere()
+            self.assertTrue(app._show_spoken("", "eins zwei"))
+            self.assertEqual(text(), "Alt eins zwei")
+            box.tag_remove("sel", "1.0", "end")
+        start()
+        app._show_spoken("viele Wörter " * 400, "und mehr")
         root.update()
-        self.assertTrue(app.input.dlineinfo("insert"))  # auch bei langem Text ist zu sehen, wo es weitergeht
-        self.assertEqual(app.input.yview()[1], 1)
-        app.input.delete("1.0", "end")
-        app.input.insert("1.0", before)
+        self.assertTrue(box.dlineinfo("insert"))  # auch bei langem Text ist zu sehen, wo es weitergeht
+        self.assertEqual(box.yview()[1], 1)
+        box.yview_moveto(0)  # wer oben nachliest, bleibt dort
+        app._show_spoken("", "und noch viel mehr")
+        root.update()
+        self.assertEqual(box.yview()[0], 0)
+        app._dictated(True, None)
+        self.assertEqual((soft(), app._spoken), ("", ""))  # am Ende ist alles ganz normaler Text
+        box.delete("1.0", "end")
+        box.insert("1.0", before)
         self.assertEqual((str(mic.cget("image")), app.mic_hint()), (idle, tr("Diktieren")))
         self.assertFalse(app._transcribing)
+
+    def dictate(self, app, speech):
+        """Vom Klick aufs Mikrofon bis zum Text, mit einem nachgestellten Modell im echten Hintergrund-Thread."""
+        from types import SimpleNamespace
+        from i18n import tr
+        root, box = app.root, app.input
+        recorder = app.recorder = SimpleNamespace(active=False, seconds=lambda: 3, cancel=mock.Mock())
+        recorder.start = lambda: setattr(recorder, "active", True)
+        recorder.stop = lambda: setattr(recorder, "active", False)
+        said, seen = ["Hallo", "Hallo Welt"], []
+        here = lambda *given: (given, threading.current_thread() is threading.main_thread())  # noqa: E731
+        app.background(lambda: app.ui_wait(here, 1, 2), lambda *result: seen.append(result))
+        self.wait(app, lambda: seen)
+        self.assertEqual(seen.pop(), (((1, 2), True), None))
+
+        def dictate(rec, language, show):
+            seen.append((rec, language, threading.current_thread() is threading.main_thread()))
+            for words in said:
+                seen.append(show("", words))
+            self.wait(app, lambda: not rec.active, own_thread=True)
+            if said:
+                show(said[-1] + ".", "")
+            return bool(said)
+
+        def finish():
+            self.wait(app, lambda: not app._transcribing and not recorder.active)
+
+        with mock.patch.object(speech, "dictate", dictate), mock.patch.object(speech, "ready", return_value=True), \
+                mock.patch.object(app, "send") as send, mock.patch("dialogs.showinfo") as info, \
+                mock.patch("dialogs.showerror") as error:
+            box.delete("1.0", "end")
+            app.toggle_dictation()
+            self.wait(app, lambda: box.get("1.0", "end-1c") == "Hallo Welt")
+            self.assertEqual(seen, [(recorder, app._speech_language(), False), True, True])
+            self.assertEqual(app.mic_hint(), tr('Diktat beenden'))
+            app.toggle_dictation()
+            self.assertEqual((app._transcribing, app.mic_hint()), (True, tr('Die letzten Wörter fehlen noch …')))
+            app.toggle_dictation()  # zu früh: wird übergangen
+            finish()
+            self.assertEqual(box.get("1.0", "end-1c"), "Hallo Welt.")
+            recorder.cancel.assert_called()
+            for shown in (send, info, error):
+                shown.assert_not_called()
+            # nichts verstanden
+            said.clear()
+            app.toggle_dictation()
+            app.toggle_dictation()
+            finish()
+            info.assert_called_once()
+            # das Modell startet nicht: Die Aufnahme hört auf, und es steht da, warum
+            recorder.cancel = mock.Mock(side_effect=recorder.stop)
+            with mock.patch.object(speech, "dictate", side_effect=RuntimeError("zu alt")), \
+                    mock.patch("protokoll.mistake"):
+                app.toggle_dictation()
+                finish()
+            self.assertEqual(error.call_args.args[1], "zu alt")
+        # „Senden“ mitten im Diktat: erst die letzten Wörter, dann geht die Nachricht ab
+        said[:] = ["Schick das"]
+        with mock.patch.object(speech, "dictate", dictate), mock.patch.object(speech, "ready", return_value=True), \
+                mock.patch.object(app, "_prepare_turn", return_value=None) as prepared:
+            box.delete("1.0", "end")
+            app.toggle_dictation()
+            self.wait(app, lambda: box.get("1.0", "end-1c") == "Schick das")
+            app.send()
+            app.send()
+            prepared.assert_not_called()
+            self.assertTrue(app._transcribing)
+            finish()
+            prepared.assert_called_once()
+            self.assertEqual(box.get("1.0", "end-1c"), "Schick das.")
+            # während einer Antwort wird nichts abgeschickt, also läuft das Diktat weiter
+            app.toggle_dictation()
+            with mock.patch.object(app, "busy", True):
+                app.send()
+            self.assertTrue(recorder.active)
+            app.toggle_dictation()
+            finish()
+            prepared.assert_called_once()
+            # wer danach gleich den Chat wechselt, schickt es nicht versehentlich dort ab
+            app.toggle_dictation()
+            app.send()
+            before, app.chat_data = app.chat_data, {"id": "ein anderer"}
+            finish()
+            prepared.assert_called_once()
+            self.assertIn("Schick das.", box.get("1.0", "end-1c"))
+            app.chat_data = before
+            # unter „Medien“ ist das Mikrofon nicht zu sehen, also läuft es dort auch nicht weiter
+            app.toggle_dictation()
+            self.assertTrue(recorder.active)
+            app.set_mode("images")
+            finish()
+            app.set_mode("chat")
+            prepared.assert_called_once()
+        root.update()
+
+    def wait(self, app, ready, own_thread=False):
+        """Ereignisse abarbeiten (im Tk-Thread), bis ready() stimmt."""
+        deadline = time.monotonic() + 10
+        while not ready():
+            self.assertLess(time.monotonic(), deadline)
+            if not own_thread:
+                app.root.update()
+            time.sleep(0.01)
 
     def check_speech_setup(self, app):
         """Diktat von der Aufnahme bis zum Text, das Einrichten und der Knopf für die Reste von Whisper."""
@@ -485,19 +641,12 @@ class Design(unittest.TestCase):
         from i18n import tr
         from speicher import size_text
         before = app.input.get("1.0", "end-1c")
+        with mock.patch.dict(vars(app)):
+            self.dictate(app, speech)
+        app.input.delete("1.0", "end")
+        app.input.insert("1.0", before)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(vars(app)), \
                 mock.patch.object(app, "background", lambda work, done: done(work(), None)):
-            wav = Path(tmp) / "Diktat.wav"
-            wav.touch()
-            app.recorder = SimpleNamespace(active=True, seconds=lambda: 3, stop=lambda: setattr(
-                app.recorder, "active", False) or wav)
-            with mock.patch.object(speech, "transcribe", return_value="Hallo\nWelt") as transcribe:
-                app.toggle_dictation()
-            transcribe.assert_called_once_with(wav, app._speech_language())
-            self.assertFalse(wav.exists())
-            self.assertIn("Hallo Welt", app.input.get("1.0", "end-1c"))
-            app.input.delete("1.0", "end")
-            app.input.insert("1.0", before)
             # noch kein Modell: erst fragen, dann gleich herunterladen
             with mock.patch.object(speech, "ready", return_value=False), mock.patch("dialogs.askyesno") as ask, \
                     mock.patch.object(app, "open_settings") as opened, mock.patch.object(app, "download_speech") as load:

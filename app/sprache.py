@@ -30,33 +30,15 @@ class SpracheMixin:
         return speech.LANGUAGES.get(self.speech_lang_var.get(), "de")
 
     def toggle_dictation(self):
-        """Mikrofon: Aufnahme starten bzw. beim zweiten Klick abschreiben und ins Eingabefeld setzen; beendet laufendes
-        Vorlesen."""
+        """Mikrofon: Der Text erscheint schon beim Sprechen im Eingabefeld, ein zweiter Klick beendet das Diktat.
+        Laufendes Vorlesen hört auf."""
         if self._transcribing:
             return
         self.speaker.stop()  # nicht die eigene Stimme aufnehmen
         if self.recorder.active:
-            try:
-                path = self.recorder.stop()
-            except RuntimeError as e:
-                self.show_mic()
-                dialogs.showerror(tr('Spracherkennung'), tr('Die Aufnahme konnte nicht gespeichert werden: {0}', e))
-                return
-            self._transcribing, language = True, self._speech_language()
+            self._transcribing = True
+            self.recorder.stop()
             self.show_mic()
-
-            def work():
-                try:
-                    return speech.transcribe(path, language)
-                finally:
-                    path.unlink(missing_ok=True)
-
-            def slow():  # lange Aufnahme
-                if self._transcribing:
-                    self._flash_status(tr('Schreibe die Aufnahme ab …'), 60000)
-
-            self.root.after(6000, slow)
-            self.background(work, self._dictated)
             return
         if not speech.ready():
             if dialogs.askyesno(tr('Spracherkennung'), tr(
@@ -75,6 +57,10 @@ class SpracheMixin:
                 'Die Aufnahme konnte nicht starten: {0}\n\nIst ein Mikrofon angeschlossen und in den '
                 'Systemeinstellungen als Eingang gewählt?', e))
             return
+        self.input.focus_set()
+        language = self._speech_language()
+        show = lambda done, words: self.ui_wait(self._show_spoken, done, words)  # noqa: E731
+        self.background(lambda: speech.dictate(self.recorder, language, show), self._dictated)
         self._tick_recording()
 
     def _tick_recording(self):
@@ -97,26 +83,54 @@ class SpracheMixin:
 
     def mic_hint(self) -> str:
         if self.recorder.active:
-            return tr('Aufnahme beenden und abschreiben')
-        return tr('Schreibe die Aufnahme ab …') if self._transcribing else tr("Diktieren")
+            return tr('Diktat beenden')
+        return tr('Die letzten Wörter fehlen noch …') if self._transcribing else tr("Diktieren")
 
-    def _dictated(self, text: str, err: str | None):
-        self._transcribing = False
-        self.refresh_status()
+    def _show_spoken(self, done: str, words: str) -> bool:
+        """Diktiertes ins Eingabefeld: done endgültig, words gedämpft dahinter, bis der nächste Aufruf es ersetzt.
+        False: Die Wörter vom letzten Mal hat der Nutzer angefasst, also bleiben sie, wie sie sind."""
+        box, spot, follow = self.input, "insert", self.input.dlineinfo("insert")
+        if self._spoken:
+            area = [str(i) for i in box.tag_ranges("spoken")]
+            if not area or self._touched(area[0], area[-1]):
+                self._keep_spoken()
+                return False
+            box.delete(area[0], area[-1])
+            spot = area[0]
+        before = box.get(f"{spot}-1c", spot)
+        gap = " " if before and not before.isspace() else ""
+        self._spoken = words and (" " if done else gap) + words
+        box.insert(spot, done and gap + done, (), self._spoken, "spoken")
+        if follow:  # wer weiter oben nachliest, bleibt dort
+            box.see("insert")
+        self._typing()
+        return True
+
+    def _touched(self, start: str, end: str) -> bool:
+        """Ist zwischen start und end etwas geändert oder markiert, oder steht die Schreibmarke darin?"""
+        box = self.input
+        chosen = [str(i) for i in box.tag_ranges("sel")]
+        return (box.get(start, end) != self._spoken
+                or box.compare(start, "<=", "insert") and box.compare("insert", "<", end)
+                or bool(chosen) and box.compare(chosen[0], "<", end) and box.compare(chosen[-1], ">", start))
+
+    def _keep_spoken(self):
+        self.input.tag_remove("spoken", "1.0", tk.END)
+        self._spoken = ""
+
+    def _dictated(self, heard: bool, err: str | None):
+        """Das Diktat ist zu Ende, sein Text steht schon da."""
+        send, self._send_spoken, self._transcribing = self._send_spoken, None, False
+        self.recorder.cancel()
+        self._keep_spoken()
         self.show_mic()
         if err:
             dialogs.showerror(tr('Spracherkennung'), err)
-            return
-        spoken = " ".join(text.split())
-        if not spoken:
-            dialogs.showinfo(tr('Spracherkennung'), tr('Es wurde nichts erkannt. War das Mikrofon an (und nicht stumm)?'))
-            return
-        before = self.input.get("insert-1c", "insert")
-        self.input.insert("insert", (" " if before and not before.isspace() else "") + spoken)
-        self.input.see("insert")
-        self.input.focus_set()
-        if self.question.open:
-            self.refresh_send()
+        elif send == self._place() and self.input.get("1.0", tk.END).strip():
+            self.send()
+        elif not heard:
+            dialogs.showinfo(tr('Spracherkennung'),
+                             tr('Es wurde nichts erkannt. War das Mikrofon an (und nicht stumm)?'))
 
     def download_speech(self, confirm=True):
         def finished(plan, _result):

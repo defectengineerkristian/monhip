@@ -13,7 +13,7 @@ Models, chats and files stay on your own computer.
   programs (EXE, DLL …) – each action can require your confirmation. The AI asks you when something is unclear, looks at
   the web pages it builds, checks its code and can write its own tools, which you approve.
 - **Media:** create, edit and upscale images, make short videos and 3D models (GLB, STL).
-- **Speech:** dictation, answers read aloud, audiobooks from PDFs.
+- **Speech:** live dictation, answers read aloud, audiobooks from PDFs.
 - **Teamwork:** rooms with other people and their AIs, with shared files and tasks.
 - **Compute station:** use a strong PC's models from your other computers.
 - **Connections:** both work at home, over a VPN, or directly and encrypted over the Internet without one.

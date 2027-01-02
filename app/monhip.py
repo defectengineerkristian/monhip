@@ -127,7 +127,9 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
         self.servers = llamacpp.find_llama_servers()
         self._downloads: dict[str, threading.Event] = {}  # laufende Downloads → Abbruch-Signal
         self.recorder = speech.Recorder()
-        self._transcribing = False
+        self._transcribing = False  # das Mikrofon ist aus, aber die letzten Wörter fehlen noch
+        self._spoken = ""           # diktierte Wörter im Eingabefeld, die sich noch ändern können
+        self._send_spoken = None    # mitten im Diktat auf „Senden“ gedrückt: in diesem Chat
         self.speaker = sprachausgabe.Speaker(on_error=lambda text: self.ui(self._tts_error, text),
                                              log=lambda t: self.events.put(("log", t)))
         self._tts_live = False   # die laufende Antwort wird schon beim Entstehen vorgelesen
@@ -223,6 +225,20 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
     def ui(self, fn, *args):
         """fn(*args) im Tk-Thread ausführen – aus anderen Threads der einzige Weg zur Oberfläche."""
         self.events.put(("call", (fn, args)))
+
+    def ui_wait(self, fn, *args):
+        """Wie ui(), wartet aber auf das Ergebnis – nie aus dem Tk-Thread."""
+        done, box = threading.Event(), []
+
+        def run():
+            try:
+                box.append(fn(*args))
+            finally:
+                done.set()
+
+        self.ui(run)
+        done.wait()
+        return box[0]
 
     def background(self, work, done=None):
         """work() im Hintergrund, danach done(ergebnis, fehlertext | None) im Tk-Thread."""
@@ -462,6 +478,8 @@ class App(EinstellungenMixin, ModelleMixin, SpracheMixin, ExpertenModusMixin, An
             self.browser.hide()
         if images:
             self.images.show()
+            if self.recorder.active:  # dort ist das Mikrofon nicht zu sehen
+                self.toggle_dictation()
         else:
             self.images.hide()
         self.refresh_send()

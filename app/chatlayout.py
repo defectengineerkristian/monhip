@@ -202,6 +202,7 @@ class Layout:
             _keep, self.images = self.images, {}  # leben, bis die Knöpfe neue Bilder haben (sonst Tk-Fehler)
             a.refresh_send()
             a.show_mic()
+            a.input.tag_configure("spoken", foreground=pal["muted"])
 
 
 class SingleChat:

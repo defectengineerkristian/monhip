@@ -107,9 +107,16 @@ class AntwortMixin:
         self.send_btn.configure(text=label, image=self.layout.round_image("stop" if stop else "send"), compound="image")
 
     def send(self):
+        if self.busy and self.mode == "chat" and not self.question.open:
+            return
+        if self.recorder.active or self._transcribing:  # erst die letzten Wörter, dann geht es von selbst weiter
+            self._send_spoken = self._place()
+            if self.recorder.active:
+                self.toggle_dictation()
+            return
         text = self.input.get("1.0", tk.END).strip()
         if self.busy and self.mode == "chat":
-            if text and self.question.open:
+            if text:
                 self.input.delete("1.0", tk.END)
                 self.question.answer(text)
             return
@@ -293,6 +300,10 @@ class AntwortMixin:
             restoring.join()
         with self._kv_lock:
             pass
+
+    def _place(self) -> tuple:
+        """Wohin „Senden“ gerade schickt: Bereich und Chat."""
+        return self.mode, (self.chat_data or {}).get("id")
 
     def _typing(self, _e=None):
         if self.question.open:

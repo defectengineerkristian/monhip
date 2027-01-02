@@ -431,22 +431,25 @@ class LinuxMedia(unittest.TestCase):
         self.assertEqual([nr for nr, _ in pngs], list(range(2, total + 1)))
         self.assertTrue(all(p.name == f"seite-{nr:04d}.png" and p.is_file() for nr, p in pngs))
 
-    def test_recorder_stops_cleanly_with_sigint(self):
-        """Statt eines Mikrofons ein Ersatz-„arecord“: schreibt erst beim SIGINT die Datei fertig – wie die echten."""
+    def test_recorder_reads_along_and_stops_cleanly(self):
+        """Statt eines Mikrofons ein Ersatz-„arecord“: schreibt laufend und nach SIGINT noch den Rest."""
         import spracherkennung as speech
         bin_dir = self.dir / "bin"
         bin_dir.mkdir()
         fake = bin_dir / "arecord"
         fake.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
-            import signal, sys, time
-            path = sys.argv[-1]
+            import signal, struct, sys, time
+            out = open(sys.argv[-1], "wb", buffering=0)
+            out.write(b"RIFF" + bytes(4) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16)
+                      + b"data" + bytes(4))
             def done(*_):
-                open(path, "wb").write(b"RIFF" + bytes(40) + bytes(3200))
+                out.write(struct.pack("<h", 999))
                 sys.exit(0)
             signal.signal(signal.SIGINT, done)
-            while True:
-                time.sleep(0.05)
+            for nr in range(10 ** 6):
+                out.write(struct.pack("<h", nr % 900) * 160)
+                time.sleep(0.01)
         """))
         fake.chmod(0o755)
         with mock.patch.dict(os.environ, {"PATH": str(bin_dir)}), \
@@ -455,10 +458,18 @@ class LinuxMedia(unittest.TestCase):
             self.assertIsInstance(rec, speech.LinuxRecorder)
             rec.start()
             self.assertTrue(rec.active)
-            time.sleep(0.3)
-            path = rec.stop()
-        self.assertFalse(rec.active)
-        self.assertTrue(path.name.startswith("Diktat ") and path.stat().st_size > 44)
+            early, deadline = rec.sound(), time.time() + 10
+            while len(rec.sound()) <= len(early) + 1600 and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertGreater(len(rec.sound()), len(early) + 1600)
+            rec.stop()
+            sound = rec.sound()
+            self.assertFalse(rec.active)
+            self.assertEqual(sound[-1], 999)  # auch der Schluss ist da
+            self.assertEqual(list(sound[:-1:160]), [nr % 900 for nr in range((len(sound) - 1) // 160)])
+            self.assertEqual(rec.sound(480), sound[480:])
+            rec.cancel()
+            self.assertEqual((len(rec.sound()), list((self.dir / "tmp").iterdir())), (0, []))
 
     def test_recorder_without_program(self):
         import spracherkennung as speech

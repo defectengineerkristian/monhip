@@ -130,8 +130,12 @@ def _version(tag: str) -> int:
 
 def _pick(assets: dict, vendor: str, cuda) -> tuple[str, dict | None]:
     """Passende Fassung von audio.cpp: Windows CUDA, Linux Vulkan, macOS Metal (Intel: Prozessor); sonst Prozessor."""
-    def first(ending):
-        return next((assets[n] for n in assets if n.endswith(ending)), None)
+    assets = {n: a for n, a in assets.items() if "-bin-" in n}  # „-lib-“ enthält nur die Bibliothek
+
+    def first(ending):  # am liebsten „portable“: die andere Fassung stürzt auf Prozessoren ohne AVX-512 ab
+        name, suffix = ending.split(".", 1)
+        endings = (f"{name}-portable.{suffix}", ending)
+        return next((assets[n] for end in endings for n in assets if n.endswith(end)), None)
 
     if plattform.MAC:
         apple = platform.machine().lower() == "arm64"

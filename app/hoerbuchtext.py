@@ -6,6 +6,8 @@ gebildet (sonst gleich lange Teile), Abkürzungen ausgeschrieben. Reine Textvera
 import re
 from collections import Counter
 
+from vorlesetext import ABBREVIATIONS
+
 CHARS_PER_SECOND = 14.5  # Lesetempo einer ruhigen Erzählstimme – für die geschätzte Dauer
 PART_CHARS = 25_000          # ohne erkennbare Kapitel: etwa so lange Teile (rund eine halbe Stunde)
 MAX_CHAPTERS = 80            # mehr „Kapitel“ sind eher Zwischenüberschriften
@@ -26,17 +28,6 @@ _REF = re.compile(r"\s?\[\d+(?:\s*[,–-]\s*\d+)*\]")
 # Adresse → nur der Name der Seite; Satzzeichen dahinter bleiben stehen
 _URL = re.compile(r"(?:https?://(?:www\.)?|www\.)([^/\s?#]*[^/\s?#.,;:!?'\")\]])\S*?(?=[.,;:!?'\")\]]*(?:\s|$))")
 _SENTENCE_END = tuple('.!?:;"“”»«)…')
-_ABBREVIATIONS = [  # (Muster, ausgeschrieben), nur deutsch; Zahlen liest Qwen3-TTS selbst
-    (r"\bz\.\s?B\.", "zum Beispiel"), (r"\bd\.\s?h\.", "das heißt"), (r"\bu\.\s?a\.", "unter anderem"),
-    (r"\bu\.\s?Ä\.", "und Ähnliches"), (r"\bo\.\s?Ä\.", "oder Ähnliches"), (r"\bz\.\s?T\.", "zum Teil"),
-    (r"\bs\.\s?o\.", "siehe oben"), (r"\bs\.\s?u\.", "siehe unten"), (r"\bi\.\s?d\.\s?R\.", "in der Regel"),
-    (r"\bbzw\.", "beziehungsweise"), (r"\busw\.", "und so weiter"), (r"\betc\.", "et cetera"),
-    (r"\bvgl\.", "vergleiche"), (r"\bggf\.", "gegebenenfalls"), (r"\bevtl\.", "eventuell"), (r"\binkl\.", "inklusive"),
-    (r"\bzzgl\.", "zuzüglich"), (r"\bca\.", "circa"), (r"\bsog\.", "sogenannte"), (r"\bNr\.(?=\s?\d)", "Nummer"),
-    (r"\bS\.(?=\s?\d)", "Seite"), (r"\bAbb\.", "Abbildung"), (r"\bKap\.", "Kapitel"), (r"\bDr\.", "Doktor"),
-    (r"\bProf\.", "Professor"), (r"\bJh\.", "Jahrhundert"), (r"\bMio\.", "Millionen"), (r"\bMrd\.", "Milliarden"),
-    (r"§§\s?", "Paragrafen "), (r"§\s?", "Paragraf "),
-]
 
 
 def _key(text: str) -> str:
@@ -83,7 +74,7 @@ def clean_line(text: str, language: str = "de") -> str:
     t = _REF.sub("", t)
     t = _URL.sub(lambda m: m.group(1), t)
     if language == "de":
-        for pattern, full in _ABBREVIATIONS:
+        for pattern, full in ABBREVIATIONS:  # Zahlen liest Qwen3-TTS selbst
             t = re.sub(pattern, full, t)
     return re.sub(r"\s+", " ", t).strip()
 

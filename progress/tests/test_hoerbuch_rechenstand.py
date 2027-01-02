@@ -243,6 +243,18 @@ class Render(unittest.TestCase):
                 mock.patch.object(hoerbuch.platform, "machine", return_value="x86_64"):
             self.assertEqual(hoerbuch._pick(assets, "amd", None)[0], "vulkan")
             self.assertEqual(hoerbuch._pick(assets, "", None)[0], "cpu")
+        # Ohne „portable“ stürzt das Programm auf Prozessoren ohne AVX-512 ab; in „lib“ steckt gar keines
+        assets = {**{n.replace("-bin-", "-lib-"): {"name": "nur die Bibliothek"} for n in assets}, **assets}
+        for kind, name in (("cpu", "windows-x64-cpu-portable.zip"), ("cpu", "ubuntu-x64-cpu-portable.tar.gz"),
+                           ("vulkan", "ubuntu-x64-vulkan-portable.tar.gz")):
+            assets["audio-v0.9.5-bin-" + name] = {"name": f"{kind}-portable"}
+        with mock.patch.object(hoerbuch.plattform, "WINDOWS", True):
+            self.assertEqual(hoerbuch._pick(assets, "amd", None)[1]["name"], "cpu-portable")
+            self.assertIn("-bin-windows-x64-cuda13.3", hoerbuch._pick(assets, "nvidia", (13, 4))[1]["name"])
+        with mock.patch.object(hoerbuch.plattform, "WINDOWS", False), \
+                mock.patch.object(hoerbuch.platform, "machine", return_value="x86_64"):
+            self.assertEqual(hoerbuch._pick(assets, "amd", None), ("vulkan", {"name": "vulkan-portable"}))
+            self.assertEqual(hoerbuch._pick(assets, "", None), ("cpu", {"name": "cpu-portable"}))
         self.assertEqual(hoerbuch._version("v0.9.5"), 905)
         self.assertEqual(hoerbuch._version("v1.12.0"), 11200)
 

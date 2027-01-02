@@ -2,6 +2,7 @@
 und das Hochskalieren (app/hochskalieren.py: Plan, Fortschritt, 2× über 4×, Rückweg über den Prozessor) – ohne Netz,
 ohne piper und ohne Grafikkarte: python -m unittest discover -s progress/tests -p test_sprachausgabe_hochskalieren.py"""
 
+import json
 import shutil
 import struct
 import sys
@@ -10,7 +11,9 @@ import threading
 import time
 import unittest
 import wave
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
@@ -18,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 import downloads
 import engines
 import hochskalieren
+import konfig
 import sprachausgabe as sa
+import sprache
 
 
 def write_wav(path: Path, seconds: float = 0.05):
@@ -35,9 +40,9 @@ def write_png_head(path: Path, width: int, height: int):
                      + b"\x08\x02\x00\x00\x00")
 
 
-def speakable(markdown: str, language: str = "de") -> list[str]:
+def speakable(markdown: str) -> list[str]:
     """Ganzer Text → Sätze zum Vorlesen."""
-    stream = sa.SpeechStream(language)
+    stream = sa.SpeechStream()
     return stream.feed(markdown) + stream.flush()
 
 
@@ -52,13 +57,40 @@ class Speakable(unittest.TestCase):
             "Erster Punkt.", "Zweiter Punkt.", "Codeblock ausgelassen.", "A, B.", "1, 2.",
             "Mehr unter github.com.", "Ende."])
 
-    def test_code_note_follows_the_voice_language(self):
-        self.assertEqual(speakable("```\nx = 1\n```", "en"), ["Code block skipped."])
+    def test_signs_that_mean_something_stay(self):
+        self.assertEqual(speakable("Das sind ~5 GB in C# und ~~alt~~."), ["Das sind ≈5 GB in C-Sharp und alt."])
+        self.assertEqual(speakable("Rechne 3 * 4 und *nicht* 2*5."), ["Rechne 3 × 4 und nicht 2 × 5."])
+
+    def test_html_footnotes_and_arrows(self):
+        self.assertEqual(speakable("Mit <b>Brot</b> &amp; 5 m<sup>2</sup> H<sub>2</sub>O.[^1]\nDas ![Bild](a.png) zeigt `<div>` "
+                                   "und <Name>.\nA -> B => C, x > 5, (<3)."),
+                         ["Mit Brot & 5 m^2 H2O.", "Das Bild zeigt div und Name .", "A , B , C, x > 5, (<3)."])
+        self.assertEqual([s.replace("\u2061", "") for s in speakable("Es gilt $n! = 6$ und $a^2 = 4$. Gut.")],
+                         ["Es gilt n! = 6 und a² = 4.", "Gut."])
+
+    def test_list_numbers_are_not_read(self):
+        self.assertEqual(speakable("### 1. Schlaf\n### **2. Essen**\n**3. Ruhe**\n1. Öffne es.\n**3 Dinge** helfen.\n"
+                                   "2027 wird gut."),
+                         ["Schlaf.", "Essen.", "Ruhe.", "Öffne es.", "3 Dinge helfen.", "2027 wird gut."])
+
+    def test_counted_things_keep_their_number(self):
+        self.assertEqual(speakable("- **3. Oktober**: Feiertag\n### 19. Jahrhundert\n1. Mai: frei\n2. Woche: Ausruhen\n"
+                                   "1. **Schritt:** Öffnen\n1. Maismehl sieben"),
+                         ["3. Oktober: Feiertag.", "19. Jahrhundert.", "1. Mai: frei.", "2. Woche: Ausruhen.",
+                          "1. Schritt: Öffnen.", "Maismehl sieben."])
+
+    def test_a_bold_date_stays_in_one_sentence(self):
+        self.assertEqual(speakable("Bis zum **31. Juli 2027**. Oder (meist *28. Februar*) später."),
+                         ["Bis zum 31. Juli 2027.", "Oder (meist 28. Februar) später."])
+
+    def test_abbreviations_do_not_end_a_sentence_but_years_do(self):
+        self.assertEqual(speakable("Siehe Abb. 4 und Tab. 2. Mai. Das war 2022. Danach mind. 8 GB. Am 3. Januar."),
+                         ["Siehe Abb. 4 und Tab. 2. Mai.", "Das war 2022.", "Danach mind. 8 GB.", "Am 3. Januar."])
 
     def test_streaming_in_small_pieces_gives_the_same_sentences(self):
         for size in (1, 3, 7, 50):
             with self.subTest(size=size):
-                stream = sa.SpeechStream("de")
+                stream = sa.SpeechStream()
                 out = []
                 for i in range(0, len(self.MD), size):
                     out += stream.feed(self.MD[i:i + size])
@@ -67,13 +99,13 @@ class Speakable(unittest.TestCase):
 
     def test_list_item_with_two_sentences_streams_like_the_whole(self):
         text = "- Erster Satz. Zweiter Teil\n## Titel. Mehr dazu\nEnde"
-        stream = sa.SpeechStream("de")
+        stream = sa.SpeechStream()
         out = [s for ch in text for s in stream.feed(ch)] + stream.flush()
         self.assertEqual(out, speakable(text))
         self.assertEqual(out, ["Erster Satz.", "Zweiter Teil.", "Titel.", "Mehr dazu.", "Ende"])
 
     def test_sentences_come_before_the_line_ends(self):
-        stream = sa.SpeechStream("de")
+        stream = sa.SpeechStream()
         self.assertEqual(stream.feed("Erster Satz. Zweiter"), ["Erster Satz."])
         self.assertEqual(stream.feed(" Satz ist da."), [])  # Satzende erst sicher, wenn danach etwas folgt
         self.assertEqual(stream.feed("\n"), ["Zweiter Satz ist da."])
@@ -92,17 +124,60 @@ class Speakable(unittest.TestCase):
         self.assertEqual(speakable("---\n\n🎉🎉\n"), [])
 
 
+AMY, THORSTEN, NEW = "en_US-amy-medium", "de_DE-thorsten-medium", "supertonic-F3"
+
+
+def installed(*voices):
+    """Nur diese Stimmen sind da."""
+    return mock.patch.multiple(sa, ready=voices.__contains__, voice_ready=voices.__contains__)
+
+
 class VoicesAndPlan(unittest.TestCase):
-    def test_voice_and_speed_defaults(self):
-        self.assertEqual(sa.voice_key("", "de"), "de_DE-thorsten-medium")
-        self.assertEqual(sa.voice_key(None, "en"), "en_US-amy-medium")
-        self.assertEqual(sa.voice_key("de_DE-kerstin-low", "en"), "de_DE-kerstin-low")
+    def test_speeds(self):
         self.assertEqual(sa.speed_value("fast"), 0.85)
         self.assertEqual(sa.speed_value("unbekannt"), 1.0)
         self.assertEqual(set(sa.speed_labels()), set(sa.SPEEDS))
 
+    def test_the_stored_voice_or_one_that_is_there(self):
+        self.assertEqual(sa.DEFAULT_VOICE, NEW)
+        with mock.patch.object(sa, "get_language", lambda: "de"):
+            for there, stored, expected in (((), "", NEW), ((), AMY, NEW), ((AMY,), AMY, AMY), ((AMY,), "", NEW),
+                                            ((THORSTEN,), "", THORSTEN), ((THORSTEN, NEW), "", NEW),
+                                            ((THORSTEN, NEW), THORSTEN, THORSTEN), ((NEW,), "gibt-es-nicht", NEW)):
+                with self.subTest(there=there, stored=stored), installed(*there):
+                    self.assertEqual(sa.voice_key(stored), expected)
+
+    def test_another_voice_helps_out_in_a_language_the_chosen_one_does_not_speak(self):
+        with installed(AMY, THORSTEN, NEW):
+            self.assertEqual(sa.voice_for(AMY, "de"), NEW)
+            self.assertEqual(sa.voice_for(AMY, "en"), AMY)
+            self.assertEqual(sa.voice_for(NEW, "en"), NEW)
+        with installed(AMY):
+            self.assertEqual(sa.voice_for(AMY, "de"), AMY)  # besser als nichts
+
+    def test_a_default_stored_by_an_older_version_does_not_count(self):
+        """Bis v0.2.0 stand die Vorgabe in config.json, als hätte sie jemand gewählt – auch die englische."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(konfig, "CONFIG_FILE", Path(d) / "config.json"):
+            for stored, expected in (({"tts_voice": AMY}, ""), ({"tts_voice": THORSTEN}, ""), ({}, ""),
+                                     ({"tts_voice": "de_DE-kerstin-low"}, "de_DE-kerstin-low"),
+                                     ({"tts_speaker": AMY}, AMY), ({"tts_speaker": AMY, "tts_voice": "x"}, AMY)):
+                with self.subTest(stored=stored):
+                    konfig.CONFIG_FILE.write_text(json.dumps(stored), encoding="utf-8")
+                    cfg = konfig.load_config()
+                    self.assertEqual(cfg["tts_speaker"], expected)
+                    self.assertNotIn("tts_voice", cfg)
+
+    def test_sample_and_hint_in_the_language_of_the_voice(self):
+        with mock.patch.object(sa, "get_language", lambda: "de"), installed(AMY, NEW), \
+                mock.patch.object(sa, "find_piper", return_value=Path("piper-b202311142-cpu/piper")):
+            self.assertEqual(sa.sample(NEW), sa.SAMPLES["de"])
+            self.assertEqual(sa.sample(AMY), sa.SAMPLES["en"])
+            self.assertIn("Piper 2023.11.14", sa.describe(AMY))
+            self.assertNotEqual(sa.describe(AMY).split(" · ")[2:], [])      # „nur für Englisch“
+            self.assertEqual(sa.describe(THORSTEN).split(" · ")[2:], [])
+
     def test_voices_are_pinned_to_v1_with_checksums(self):
-        for key in sa.VOICES:
+        for key in (k for k, v in sa.VOICES.items() if "supertonic" not in v):
             for dest, url, sha in sa.voice_files(key):
                 self.assertIn("/resolve/v1.0.0/", url)
                 self.assertTrue(url.endswith(dest.name))
@@ -160,7 +235,7 @@ class FakeSound:
         self.played = []
 
     def PlaySound(self, path, _flags):
-        self.played.append(Path(path).name if path else None)
+        self.played.append((Path(path).name if Path(path).is_file() else "fehlt") if path else None)
 
 
 class SpeakerTests(unittest.TestCase):
@@ -180,9 +255,12 @@ class SpeakerTests(unittest.TestCase):
         while self.speaker.active and time.monotonic() < end:
             time.sleep(0.02)
 
+    def speaking(self, say):
+        return mock.patch.object(sa.Speaker, "_speak", lambda _self, sentence, *_how: say(sentence))
+
     def test_reads_everything_in_order_and_reports_the_end(self):
         piper = FakePiper(self.dir)
-        with mock.patch.object(sa.Speaker, "_get_piper", lambda _self: piper):
+        with self.speaking(piper.say):
             self.speaker.say("Eins. Zwei. Drei.", "de_DE-thorsten-medium", tag="t")
             self.assertTrue(self.speaker.active)
             self.wait_inactive()
@@ -195,7 +273,7 @@ class SpeakerTests(unittest.TestCase):
 
     def test_stop_discards_the_rest(self):
         piper = FakePiper(self.dir, delay=0.2)
-        with mock.patch.object(sa.Speaker, "_get_piper", lambda _self: piper):
+        with self.speaking(piper.say):
             self.speaker.say("Eins. Zwei. Drei. Vier. Fünf.", "de_DE-thorsten-medium")
             time.sleep(0.3)
             self.speaker.stop()
@@ -206,7 +284,7 @@ class SpeakerTests(unittest.TestCase):
 
     def test_streaming_feed_flush_finish(self):
         piper = FakePiper(self.dir)
-        with mock.patch.object(sa.Speaker, "_get_piper", lambda _self: piper):
+        with self.speaking(piper.say):
             self.speaker.start("de_DE-thorsten-medium")
             for piece in ("Ich schau", " nach. ", "Moment"):
                 self.speaker.feed(piece)
@@ -217,13 +295,128 @@ class SpeakerTests(unittest.TestCase):
         self.assertEqual(piper.said, ["Ich schau nach.", "Moment", "Fertig: alles gut."])
 
     def test_errors_end_reading_and_are_reported(self):
-        def broken(_self):
+        def broken(_sentence):
             raise RuntimeError("piper fehlt")
-        with mock.patch.object(sa.Speaker, "_get_piper", broken):
+        with self.speaking(broken):
             self.speaker.say("Hallo.", "de_DE-thorsten-medium")
             self.wait_inactive()
         self.assertEqual(self.errors, ["piper fehlt"])
         self.assertFalse(self.speaker.active)
+
+    def heard(self, text, voice, there, language="de", pieces=False):
+        """[(Satz, Stimme, Sprache)], wie sie beim Vorlesen gesprochen würden."""
+        out = []
+
+        def speak(_self, sentence, voice, _speed, language):
+            out.append((sentence, voice, language))
+            write_wav(self.dir / f"{len(out)}.wav")
+            return self.dir / f"{len(out)}.wav"
+        with mock.patch.object(sa.Speaker, "_speak", speak), installed(*there), \
+                mock.patch.object(sa, "get_language", lambda: language):
+            if pieces:
+                self.speaker.start(voice)
+                for word in text.split(" "):
+                    self.speaker.feed(word + " ")
+                self.speaker.finish()
+            else:
+                self.speaker.say(text, voice)
+            self.wait_inactive()
+        return out
+
+    def test_german_is_read_by_a_voice_that_speaks_german(self):
+        text = "Klar! Das ist ganz einfach. This is the English sentence. Alles klar."
+        self.assertEqual(self.heard(text, AMY, (AMY, NEW)), [
+            ("Klar!", NEW, "de"), ("Das ist ganz einfach.", NEW, "de"), ("This is the English sentence.", NEW, "en"),
+            ("Alles klar.", NEW, "de")])
+        self.assertEqual({v for _, v, _ in self.heard(text, THORSTEN, (THORSTEN, NEW))}, {THORSTEN})
+        self.assertEqual({l for _, _, l in self.heard(text, THORSTEN, (THORSTEN, NEW))}, {"de"})
+        self.assertEqual(self.heard("Here is the answer. Sure.", AMY, (AMY, NEW)),
+                         [("Here is the answer.", AMY, "en"), ("Sure.", AMY, "en")])
+
+    def test_voice_changes_while_the_answer_grows(self):
+        text = "That is the question. Das ist die Antwort auf die Frage. Und sie ist lang. That is the end of it."
+        out = self.heard(text, AMY, (AMY, NEW), pieces=True)
+        self.assertEqual([v for _, v, _ in out], [AMY, AMY, NEW, NEW])  # danach bleibt es bei der neuen
+
+    def test_code_note_in_the_language_of_the_answer(self):
+        code = "\n```\nx = 1\n```\n"
+        self.assertEqual(self.heard("Das ist der Code:" + code, NEW, (NEW,), "en")[-1][0], "Codeblock ausgelassen.")
+        self.assertEqual(self.heard("This is the code:" + code, NEW, (NEW,), "de")[-1][0], "Code block skipped.")
+
+    def test_does_not_compute_far_ahead(self):
+        piper, most = FakePiper(self.dir), 0
+        with self.speaking(piper.say), mock.patch.object(sa, "AHEAD", 0.12):  # ein Satz dauert 0,05 s
+            self.speaker.say("Ein Satz. " * 12, THORSTEN)
+            while self.speaker.active:
+                most = max(most, len(piper.said) - len([p for p in self.sound.played if p]))
+                time.sleep(0.005)
+        self.assertEqual(len([p for p in self.sound.played if p]), 12)
+        self.assertLessEqual(most, 5)
+        self.assertEqual(self.errors, [])
+
+    def test_changing_the_voice_keeps_what_is_waiting_to_be_played(self):
+        readers = []
+
+        class Reader(FakePiper):
+            proc = None
+
+            def __init__(self, key, folder):
+                super().__init__(folder)
+                self.key, self.closed = key, False
+                readers.append(self)
+
+            def say(self, sentence, *_how):
+                return super().say(sentence)
+
+            def close(self):
+                self.closed = True
+        running = mock.Mock(poll=lambda: None)
+        with installed(AMY, NEW), mock.patch.object(sa, "TEMP_DIR", self.dir), \
+                mock.patch.object(sa, "find_piper"), \
+                mock.patch.object(sa.supertonic, "Server", lambda folder: Reader(sa.supertonic.NAME, folder)), \
+                mock.patch.object(sa, "_Piper", lambda exe, voice, speed, folder, log: Reader((voice, speed), folder)), \
+                mock.patch.object(Reader, "proc", running):
+            self.speaker.start(AMY)
+            self.speaker.feed("This is the first one. That is the second one. ")
+            self.speaker.feed("Das ist der dritte Satz. Hier ist noch einer für dich. Und der letzte. ")
+            self.speaker.finish()
+            self.wait_inactive()
+            self.assertEqual([r.key for r in readers], [(AMY, 1.0), sa.supertonic.NAME])
+            self.assertEqual([p for p in self.sound.played if p], ["1.wav", "2.wav", "1.wav", "2.wav", "3.wav"])
+            self.assertEqual([r.closed for r in readers], [True, False])
+            self.assertEqual(self.errors, [])
+            self.speaker.shutdown()
+            running.kill.assert_called()
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+
+class ReadAloud(unittest.TestCase):
+    """„Vorlesen“ unter einer Antwort und „Anhören“ in den Einstellungen, ohne Fenster."""
+
+    def setUp(self):
+        self.app = app = mock.Mock(speaker=mock.Mock(active=False, tag=None))
+        app.tts_voice_var, app.tts_speed_var = SimpleNamespace(get=lambda: self.label), SimpleNamespace(get=lambda: "")
+        for name in ("_tts_voice", "_tts_speed_key", "read_aloud", "try_voice"):
+            setattr(app, name, partial(getattr(sprache.SpracheMixin, name), app))
+        self.label = sa.VOICES[AMY]["label"]
+
+    def test_listening_and_a_second_click(self):
+        with installed(AMY):
+            self.app.try_voice()
+            self.app.speaker.say.assert_called_once_with(sa.SAMPLES["en"], AMY, 1.0, tag=sa.SAMPLES["en"])
+            self.app.speaker.active, self.app.speaker.tag = True, sa.SAMPLES["en"]
+            self.app.try_voice()
+        self.app.speaker.stop.assert_called_once_with()
+        self.assertEqual(self.app.speaker.say.call_count, 1)
+
+    def test_asks_before_the_first_download(self):
+        self.label = sa.VOICES[NEW]["label"]
+        for answer in (False, True):
+            with installed(), mock.patch.object(sprache.dialogs, "askyesno", return_value=answer) as ask:
+                self.app.read_aloud("Hallo.")
+            self.assertIn("280 MB", ask.call_args.args[1])
+            self.assertEqual(self.app.download_tts.called, answer)
+        self.app.speaker.say.assert_not_called()
 
 
 class Upscale(unittest.TestCase):

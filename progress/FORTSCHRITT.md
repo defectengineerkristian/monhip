@@ -15,6 +15,14 @@ Was in welcher Version neu ist, neueste zuerst. Neues kommt oben unter „Seit v
   `monhip_<Version>_all.deb`) und `progress/` (diese Datei, `tests/`, `tools/`). Die Quellen der Installer bleiben
   auf dem Entwicklungsrechner.
 
+## Seit v0.2.0
+- 02.01.2027: „Vorlesen“ hat zehn neue Stimmen, die Deutsch und Englisch sprechen (Supertonic 3, ohne Grafikspeicher).
+  In den Einstellungen unter „Sprache“ suchst du dir mit „Anhören“ eine aus.
+- 02.01.2027: Deutsche Antworten liest keine englische Stimme mehr vor. Zahlen, Preise, Uhrzeiten, Abkürzungen und
+  Formeln spricht Monhip jetzt richtig aus, auch mit den bisherigen deutschen Stimmen.
+- 02.01.2027: Hörbücher: Auf PCs ohne NVIDIA-Grafikkarte lädt Monhip jetzt das Programm, das auf jedem Prozessor
+  läuft. Das bisherige stürzte ohne AVX-512 ab.
+
 ## v0.2.0
 - 02.01.2027: Beim Diktieren steht der Text jetzt schon im Nachrichtenfeld, während du sprichst. Graue Wörter können
   sich noch ändern, „Senden“ wartet auf die letzten.

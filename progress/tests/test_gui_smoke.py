@@ -32,6 +32,13 @@ def images_in(widget) -> int:
     return count
 
 
+def button(widget, text):
+    """Der erste Knopf unter widget mit dieser Aufschrift."""
+    if widget.winfo_class() == "TButton" and str(widget.cget("text")) == text:
+        return widget
+    return next((b for child in widget.winfo_children() if (b := button(child, text))), None)
+
+
 class FakeLlama(BaseHTTPRequestHandler):
     """Nachgestellter llama-server: denkt, bis „Jetzt antworten“ kommt, und merkt sich die Anfragen."""
 
@@ -95,6 +102,7 @@ def gui_worker():
         import browser
         import memory
         import reminders
+        import sprachausgabe
         import teamwork_netz as room
         import teamwork as roomui
         import themes
@@ -122,6 +130,13 @@ def gui_worker():
             for tab in app.settings_tabs:
                 app.open_settings(tab)
                 yield
+            # „Anhören“ liest einen Satz mit der Stimme vor, die gerade gewählt ist
+            report["listen"] = [app._tts_voice()]
+            with mock.patch.object(sprachausgabe, "ready", return_value=True), \
+                    mock.patch.object(app.speaker, "say") as say:
+                app.tts_voice_var.set(sprachausgabe.VOICES["en_US-amy-medium"]["label"])
+                button(app.settings_tabs["speech"], "Anhören").invoke()
+            report["listen"] += say.call_args.args[:2]
             # Designs: alle, zuletzt wieder dunkel. Das offene Einstellungsfenster passt seine Breite jeweils an: jede
             # Seite hat Platz, und der letzte Reiter endet bündig mit dem Rahmen darunter
             nb, last = app.settings_nb, len(app.settings_nb.tabs()) - 1
@@ -493,6 +508,8 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(report["closed"], ["user", "assistant", "tool"])
         self.assertTrue(report["connected"], report)
         self.assertTrue(report["wheel_scrolled"], "Mausrad scrollt den Chat nicht")
+        self.assertEqual(report["listen"], ["supertonic-F3", "Hello! This is how the voice sounds when it reads an "
+                                            "answer to you.", "en_US-amy-medium"])
         self.assertEqual(report["ahead"], {
             "one": True, "tokens": 1, "slot": 0, "same_start": True, "limit": 5461,
             "ended": [{"id": "chatcmpl-7", "action": "reasoning_end"}], "link_gone": True, "answer": True, "open": False,

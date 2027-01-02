@@ -53,7 +53,7 @@ DEFAULTS = {
     "screenshots_enabled": False,
     "control_enabled": False,       # steuerung.py
     "speech_language": get_language(),
-    "tts_voice": "",  # leer = passend zur Oberfläche
+    "tts_speaker": "",             # sprachausgabe.VOICES; leer = voice_key wählt
     "tts_speed": "normal",         # slow | normal | fast
     "tts_auto": False,
     "audiobook_voice": hoerbuch.DEFAULT_VOICE,  # hoerbuch.VOICES
@@ -108,6 +108,9 @@ def load_config() -> dict:
     cfg.pop("show_thinking", None)
     cfg.pop("room_tools", None)
     cfg.pop("speech_model", None)
+    voice = cfg.pop("tts_voice", "")  # bis v0.2.0 – meist stand darin nur die Vorgabe, oft in der falschen Sprache
+    if voice not in ("de_DE-thorsten-medium", "en_US-amy-medium"):
+        cfg["tts_speaker"] = cfg["tts_speaker"] or voice
     if cfg.get("room_mode") not in ("all", "limited", "strict"):
         cfg["room_mode"] = DEFAULTS["room_mode"]
     try:  # „auto“ gibt es nicht mehr

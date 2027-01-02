@@ -1,14 +1,17 @@
-"""Sprachausgabe mit Piper: Antworten vorlesen. Programm nach server/piper-b<build>-cpu/, Stimmen aus
-rhasspy/piper-voices v1.0.0 nach modelle/stimmen/ (neuere laufen nur mit dem Python-Piper). Ablauf: Antwort → vorlesbare
-Sätze (SpeechStream) → piper schreibt je Zeile eine WAV → Wiedergabe; Erzeugen und Abspielen laufen in zwei Threads."""
+"""Antworten vorlesen: Antwort → vorlesbare Sätze (SpeechStream) → je Satz eine WAV-Datei → Wiedergabe; Erzeugen und
+Abspielen laufen in zwei Threads. Stimmen: Supertonic 3 (supertonic.py) oder Piper – Programm nach
+server/piper-b<build>-cpu/, Stimmen aus rhasspy/piper-voices v1.0.0 nach modelle/stimmen/ (neuere laufen nur mit dem
+Python-Piper)."""
 
 import collections
+import html
 import os
 import platform
 import queue
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import wave
@@ -18,7 +21,9 @@ import downloads
 import engines
 import llamacpp
 import plattform
-from i18n import tr
+import supertonic
+import vorlesetext
+from i18n import get_language, tr
 from images import TEMP_DIR
 from markdown_lite import classify, closes_fence, is_separator_row, plain, split_row
 
@@ -33,46 +38,73 @@ RELEASE_URL = "https://api.github.com/repos/rhasspy/piper/releases/tags/2023.11.
 VOICE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/{path}"
 EXE = plattform.exe("piper")
 _FOLDER_RE = re.compile(r"piper-b(\d+)-(.+)$")   # server/piper-b202311142-cpu
-IDLE_SECONDS = 600                                # so lange bleibt piper nach dem letzten Satz geladen
+IDLE_SECONDS = 600                                # so lange bleibt die Stimme nach dem letzten Satz geladen
+AHEAD = 30                                        # Sekunden Ton auf Vorrat – mehr bremst nur das Sprachmodell
 MAX_CHUNK = 350                                   # längere Sätze werden an Kommas geteilt
 
-# Stimmen: Name → Beschreibung, Ordner, Sprache, SHA-256 von .onnx und .onnx.json (v1.0.0)
-VOICES = {
+# Stimmen von Supertonic (ein Modell, zwei Sprachen)
+VOICES = {f"supertonic-{voice}": {"label": label, "supertonic": voice, "languages": ("de", "en")} for voice, label in (
+    ("F3", tr('Deutsch, Englisch – klare Sprecherin (empfohlen)')),
+    ("F1", tr('Deutsch, Englisch – ruhige Frauenstimme')), ("F2", tr('Deutsch, Englisch – fröhliche Frauenstimme')),
+    ("F4", tr('Deutsch, Englisch – energische Frauenstimme')), ("F5", tr('Deutsch, Englisch – sanfte Frauenstimme')),
+    ("M1", tr('Deutsch, Englisch – lebhafte Männerstimme')), ("M2", tr('Deutsch, Englisch – tiefe Männerstimme')),
+    ("M3", tr('Deutsch, Englisch – souveräne Männerstimme')), ("M4", tr('Deutsch, Englisch – weiche Männerstimme')),
+    ("M5", tr('Deutsch, Englisch – warme Männerstimme')))}
+# … und von Piper: Name → Beschreibung, Ordner, Sprache, SHA-256 von .onnx und .onnx.json (v1.0.0)
+VOICES.update({
     "de_DE-thorsten-medium": {
-        "label": tr('Deutsch – Thorsten (männlich, empfohlen, 63 MB)'), "path": "de/de_DE/thorsten/medium", "lang": "de",
+        "label": tr('Deutsch – Thorsten (männlich, 63 MB)'), "path": "de/de_DE/thorsten/medium", "languages": ("de",),
         "sha256": ("7e64762d8e5118bb578f2eea6207e1a35a8e0c30595010b666f983fc87bb7819",
                    "974adee790533adb273a1ac88f49027d2a1b8f0f2cf4905954a4791e79264e85")},
     "de_DE-thorsten-high": {
         "label": tr('Deutsch – Thorsten, beste Qualität (männlich, 114 MB)'), "path": "de/de_DE/thorsten/high",
-        "lang": "de",
+        "languages": ("de",),
         "sha256": ("9df1c43c61149ef9b39e618e2b861fbe41e1fcea9390b2dac62e8761573ea4f1",
                    "6de734444e4c3f9e33b7ebe2746dbc19b71e85f613e79c65acf623200b99a76a")},
     "de_DE-kerstin-low": {
-        "label": tr('Deutsch – Kerstin (weiblich, 63 MB)'), "path": "de/de_DE/kerstin/low", "lang": "de",
+        "label": tr('Deutsch – Kerstin (weiblich, 63 MB)'), "path": "de/de_DE/kerstin/low", "languages": ("de",),
         "sha256": ("d352a7641892cebf2903859af94e9ba81a141110215fe3943bcda7f7da401b7a",
                    "56e708556b7b9b7a53c4f8957e021421e69f11a600962bba554cffbe72cf2d47")},
     "de_DE-eva_k-x_low": {
-        "label": tr('Deutsch – Eva (weiblich, klein, 21 MB)'), "path": "de/de_DE/eva_k/x_low", "lang": "de",
+        "label": tr('Deutsch – Eva (weiblich, klein, 21 MB)'), "path": "de/de_DE/eva_k/x_low", "languages": ("de",),
         "sha256": ("e88cf290fbfb768bf111330d2e8a46e376b0d85e3423a28bfebbc863a260dad8",
                    "ef14b3dcb279ab4b18422a7a132877bee7a148821bd91152fb7ae9c4b3d79625")},
     "en_US-amy-medium": {
-        "label": tr('Englisch – Amy (US, weiblich, 63 MB)'), "path": "en/en_US/amy/medium", "lang": "en",
+        "label": tr('Englisch – Amy (US, weiblich, 63 MB)'), "path": "en/en_US/amy/medium", "languages": ("en",),
         "sha256": ("b3a6e47b57b8c7fbe6a0ce2518161a50f59a9cdd8a50835c02cb02bdd6206c18",
                    "95a23eb4d42909d38df73bb9ac7f45f597dbfcde2d1bf9526fdeaf5466977d77")},
     "en_US-ryan-medium": {
-        "label": tr('Englisch – Ryan (US, männlich, 63 MB)'), "path": "en/en_US/ryan/medium", "lang": "en",
+        "label": tr('Englisch – Ryan (US, männlich, 63 MB)'), "path": "en/en_US/ryan/medium", "languages": ("en",),
         "sha256": ("abf4c274862564ed647ba0d2c47f8ee7c9b717d27bdad9219100eb310db4047a",
                    "44034c056cb15681b2ad494307c7f3f2e4499d1253c700c711fa0a4607ffe78d")},
-}
-DEFAULT_VOICES = {"de": "de_DE-thorsten-medium", "en": "en_US-amy-medium"}  # je Sprache der Oberfläche
-SPEEDS = {"slow": 1.2, "normal": 1.0, "fast": 0.85}  # --length_scale: größer = langsamer
+})
+DEFAULT_VOICE = "supertonic-F3"
+SAMPLES = {"de": "Hallo! So klingt diese Stimme, wenn sie dir eine Antwort vorliest.",
+           "en": "Hello! This is how the voice sounds when it reads an answer to you."}
+SPEEDS = {"slow": 1.2, "normal": 1.0, "fast": 0.85}  # Länge eines Satzes: größer = langsamer
 # Programme zum Abspielen
 PLAYERS = (("pw-play", ()), ("paplay", ()), ("aplay", ("-q",)), ("afplay", ()))
 
 
-def voice_key(name: str | None, language: str = "de") -> str:
-    """Gültige Stimme: die gewählte, sonst die Standardstimme zur Sprache der Oberfläche."""
-    return name if name in VOICES else DEFAULT_VOICES.get(language, DEFAULT_VOICES["de"])
+def _installed(language: str) -> str | None:
+    """Die erste Stimme aus VOICES, die da ist und diese Sprache spricht."""
+    return next((k for k, v in VOICES.items() if language in v["languages"] and ready(k)), None)
+
+
+def voice_key(name: str | None) -> str:
+    """Die gespeicherte Stimme, sonst eine andere schon installierte, sonst die empfohlene."""
+    return name if name in VOICES and voice_ready(name) else _installed(get_language()) or DEFAULT_VOICE
+
+
+def voice_for(key: str, language: str) -> str:
+    """Die gewählte Stimme. Spricht sie die Sprache des Textes nicht, springt eine ein, die schon da ist."""
+    return key if language in VOICES[key]["languages"] else _installed(language) or key
+
+
+def sample(key: str) -> str:
+    """Ein Satz zum Anhören, in der Sprache der Oberfläche, falls die Stimme sie spricht."""
+    languages = VOICES[key]["languages"]
+    return SAMPLES[get_language() if get_language() in languages else languages[0]]
 
 
 def speed_value(name: str | None) -> float:
@@ -99,14 +131,18 @@ def voice_files(key: str) -> list[tuple[Path, str, str]]:
 
 
 def voice_ready(key: str) -> bool:
+    if "supertonic" in VOICES[key]:
+        return supertonic.model_ready()
     return all(dest.is_file() for dest, _, _ in voice_files(key))
 
 
 def ready(key: str) -> bool:
-    return bool(find_piper() and voice_ready(key))
+    return supertonic.ready() if "supertonic" in VOICES[key] else bool(find_piper() and voice_ready(key))
 
 
 def describe(key: str) -> str:
+    if "supertonic" in VOICES[key]:
+        return supertonic.describe()
     exe = find_piper()
     if not exe:
         return tr('Noch nicht installiert.')
@@ -114,7 +150,18 @@ def describe(key: str) -> str:
     build = m.group(1) if m else "?"
     name = key.split("-")[1].replace("_", " ").title() if "-" in key else key
     return (f"Piper {build[:4]}.{build[4:6]}.{build[6:8]}" if len(build) >= 8 else f"Piper {build}") + (
-        tr(' · Stimme {0}', name) if voice_ready(key) else tr(' · Stimme {0} fehlt noch', name))
+        tr(' · Stimme {0}', name) if voice_ready(key) else tr(' · Stimme {0} fehlt noch', name)) + (
+        "" if get_language() in VOICES[key]["languages"] else
+        tr(' · nur für Englisch') if "en" in VOICES[key]["languages"] else tr(' · nur für Deutsch'))
+
+
+def license_note(key: str) -> str:
+    return supertonic.LICENSE if "supertonic" in VOICES[key] else ""
+
+
+def download_size(key: str) -> str:
+    """Ungefähre Größe für die Frage vor dem ersten Vorlesen."""
+    return "240–280 MB" if "supertonic" in VOICES[key] else "20–135 MB"
 
 
 # ---------------------------------------------------------------- Herunterladen
@@ -134,11 +181,13 @@ def asset_name(windows: bool | None = None, machine: str | None = None, mac: boo
 
 def plan(key: str) -> dict:
     """Was fehlt (Netzwerk, im Thread)."""
-    p = {"tag": "", "target": None, "program": [], "voice": key}
+    if "supertonic" in VOICES[key]:
+        return {"voice": key, "name": "audio.cpp", **supertonic.plan()}
+    p = {"voice": key, "name": "Piper", "tag": "", "target": None, "program": []}
     if not find_piper():
         name = asset_name()
         if not name:
-            raise RuntimeError(tr('Für diesen Prozessor gibt es Piper nicht als fertiges Programm.'))
+            raise RuntimeError(tr('Für diesen Prozessor gibt es {0} nicht als fertiges Programm.', "Piper"))
         rel = downloads.get_json(RELEASE_URL)
         asset = next((a for a in rel.get("assets", []) if a.get("name") == name), None)
         if not asset:
@@ -151,33 +200,39 @@ def plan(key: str) -> dict:
 
 
 def install(p: dict, progress, cancel):
-    engines.install(p, PIPER_DIR, EXE, _FOLDER_RE, progress, cancel)
+    if "supertonic" in VOICES[p["voice"]]:
+        supertonic.install(p, progress, cancel)
+    else:
+        engines.install(p, PIPER_DIR, EXE, _FOLDER_RE, progress, cancel)
 
 
 # ---------------------------------------------------------------- Text → Sätze
 
-CODE_NOTE = {"de": "Codeblock ausgelassen.", "en": "Code block skipped."}  # gesprochen, in der Sprache der Stimme
-_PREFIX = re.compile(r"^\s*(?:>\s?)*(?:#{1,6}\s+|[-*+•]\s+(?:\[[ xX]\]\s+)?|\d{1,4}[.)]\s+)?")
+CODE_NOTE = {"de": "Codeblock ausgelassen.", "en": "Code block skipped."}  # gesprochen
+# Zeichen und Nummer vor Überschriften und Listenpunkten; „1. Mai“ und „2. Woche“ behalten ihre Zahl
+_PREFIX = re.compile(r"^\s*(?:>\s?)*(?:#{1,6}\s+|[-*+•]\s+(?:\[[ xX]\]\s+)?)?(?:(?:\*\*|__)?\d{1,3}[.)]\s+(?!\s|"
+                     rf"(?:\*\*|__)?(?:{'|'.join(vorlesetext.COUNTED)})\b))?")
 _END = re.compile(r"([.!?…]+)[\"'“”»)\]]*(\s+)")
 # Adresse → nur der Name der Seite; Satzzeichen dahinter bleiben stehen
 _URL = re.compile(r"https?://(?:www\.)?([^/\s?#]*[^/\s?#.,;:!?'\")\]])\S*?(?=[.,;:!?'\")\]]*(?:\s|$))")
 _ABBREV = {"z", "b", "d", "h", "u", "a", "o", "s", "dr", "nr", "bzw", "ca", "usw", "etc", "vgl", "ggf", "evtl", "inkl",
            "zzgl", "mio", "mrd", "fr", "hr", "st", "str", "tel", "bspw", "max", "min", "mr", "mrs", "ms", "vs", "prof",
-           "abs", "kap", "ff", "e.g", "i.e", "jh", "uvm", "o.ä", "u.a", "z.b", "d.h"}
+           "abs", "kap", "ff", "e.g", "i.e", "jh", "uvm", "o.ä", "u.a", "z.b", "d.h", "abb", "tab", "mind", "ggü",
+           "sog", "zzt", "art", "bd", "geb", "tägl", "chr", "med", "nat", "phil", "jur", "ing", "dipl"}
 
 
 def _cut(text: str) -> tuple[list[str], int]:
     """Fertige Sätze vorn in text → (Sätze, Position dahinter). Abkürzungen, Ordnungszahlen und ein Punkt vor kleinem
-    Buchstaben beenden keinen Satz."""
+    Buchstaben beenden keinen Satz, „n! = 6“ auch nicht."""
     out, start = [], 0
     for m in _END.finditer(text):
         nxt = text[m.end():m.end() + 1]
-        if nxt and nxt.islower():
+        if nxt and (nxt.islower() or nxt in "=<>≤≥+×·"):
             continue
         if m.group(1) == ".":
             words = text[start:m.start()].split()
-            token = words[-1].lower().strip("(„\"'") if words else ""
-            if token.isdigit() or token in _ABBREV or (len(token) == 1 and token.isalpha()):
+            token = words[-1].lower().strip("(„\"'*_") if words else ""
+            if token.isdigit() and len(token) < 4 or token in _ABBREV or (len(token) == 1 and token.isalpha()):
                 continue
         out.append(text[start:m.end()].strip())
         start = m.end()
@@ -185,26 +240,35 @@ def _cut(text: str) -> tuple[list[str], int]:
 
 
 def _skip_char(ch: str) -> bool:
-    """Emojis, Bildzeichen und unsichtbare Verbinder – Piper läse sie sonst als Namen vor oder stolperte."""
+    """Emojis, Bildzeichen und unsichtbare Verbinder – die Stimme läse sie sonst als Namen vor oder stolperte."""
     o = ord(ch)
     return o >= 0x1F000 or 0x2600 <= o < 0x27C0 or 0x2B00 <= o < 0x2C00 or 0xE000 <= o < 0xF900 or \
         ch in "️‍⃣"
 
 
+# Code in `…` bleibt; weg sollen Fußnoten und HTML, von Bildern bleibt die Beschreibung
+_MARKUP = re.compile(r"(`[^`]*`)|\[\^[^\]\s]+\]|!(?=\[)|</?(?:a|b|br|center|details|div|em|hr|i|img|kbd|li|mark|ol|p|"
+                     r"small|span|strong|summary|table|td|th|tr|u|ul)\b[^<>]*>", re.I)
+
+
 def clean(text: str) -> str:
     """Zeile Markdown → vorlesbarer Text (ohne Hervorhebungen, Code-Zeichen, Emojis; Links als Text, Adressen als
-    Seitenname). "" = nichts zum Vorlesen."""
-    t = plain(text)
+    Seitenname, Formeln in gewöhnlichen Zeichen). "" = nichts zum Vorlesen."""
+    t = re.sub(r"</?su[bp]>", lambda m: "^" * (m[0].lower() == "<sup>"), html.unescape(text), flags=re.I)
+    t = plain(vorlesetext.formulas(_MARKUP.sub(lambda m: m[1] or " " * (m[0] != "!"), t)))
     t = _URL.sub(lambda m: m.group(1), t)
     t = "".join(ch for ch in t if not _skip_char(ch))
     t = re.sub(r"(?<=\w)_(?=\w)", " ", t)  # snake_case
-    t = re.sub(r"[*`#~|<>]+", " ", t).replace("→", ", ").replace("⇒", ", ")
+    t = re.sub(r"~(?=\s?\d)", "≈", t.replace("C#", "C-Sharp"))  # „~5 GB“
+    t = re.sub(r"(?<=\d)\s?\*\s?(?=\d)|(?<=\w) \* (?=\w)", " × ", t)
+    t = re.sub(r"[-=]+>|[→⇒]", ", ", t)
+    t = re.sub(r"[*`#~|]+|(?<=[^\s(])[<>]|[<>](?!\s|\d)", " ", t)  # „< 5“ und „x > y“ bleiben
     t = " ".join(t.split()).strip(" -–—")
     return t if any(c.isalnum() for c in t) else ""
 
 
 def _chunks(sentence: str) -> list[str]:
-    """Überlange Sätze an Kommas/Semikolons teilen – je Zeile rechnet piper alles am Stück."""
+    """Überlange Sätze an Kommas/Semikolons teilen – die Stimme rechnet jeden am Stück."""
     out = []
     while len(sentence) > MAX_CHUNK:
         cut = max(sentence.rfind(sep, 0, MAX_CHUNK) for sep in (", ", "; ", ": ", " – "))
@@ -223,8 +287,7 @@ class SpeechStream:
     """Antworttext, wie er hereinkommt → fertige Sätze zum Vorlesen; das Vorlesen beginnt, während das Modell noch
     schreibt."""
 
-    def __init__(self, language: str = "de"):
-        self.language = language
+    def __init__(self):
         self.buf = ""        # angefangene Zeile
         self.done = 0        # … davon schon ausgegeben (Zeichen)
         self.marked = False  # … ist eine Überschrift oder ein Listenpunkt
@@ -261,7 +324,7 @@ class SpeechStream:
             kind, info = classify(raw)
             if kind == "fence":
                 self.fence = info["fence"]
-                return [CODE_NOTE.get(self.language, CODE_NOTE["en"])]
+                return [CODE_NOTE["de"]]  # Speaker._put übersetzt es
             if kind in ("blank", "hr", "pagebreak"):
                 return []
             if kind == "table":
@@ -285,7 +348,8 @@ class SpeechStream:
         offset = 0
         if at_start:
             m = _PREFIX.match(text)
-            offset, self.marked = m.end(), bool(m.group(0).strip())
+            offset = m.end()
+            self.marked = bool(m.group(0).strip() or re.match(r"[*_]*\d{1,3}[.)]\s", text[offset:]))
         marked, body = self.marked, text[offset:]
         parts, end = _cut(body)
         if final:
@@ -304,7 +368,7 @@ class SpeechStream:
         return out, offset + end
 
 
-# ---------------------------------------------------------------- piper und Wiedergabe
+# ---------------------------------------------------------------- Stimme und Wiedergabe
 
 def _arg_path(p: Path) -> str:
     """Pfad als Argument für piper: Windows übergibt Argumente in der ANSI-Codepage – andere Zeichen über den kurzen
@@ -398,11 +462,13 @@ class Speaker:
         self.tag = None
         self._lock = threading.Lock()
         self._gen = 0
-        self._texts: queue.Queue = queue.Queue()
-        self._wavs: queue.Queue = queue.Queue()
+        self._texts: queue.Queue = queue.Queue()  # (Nummer der Wiedergabe, (Satz, Stimme, Tempo, Sprache))
+        self._wavs: queue.Queue = queue.Queue()   # (Nummer der Wiedergabe, Datei, Sekunden)
         self._stream: SpeechStream | None = None
-        self._voice, self._speed = DEFAULT_VOICES["de"], 1.0
-        self._piper: _Piper | None = None
+        self._voice, self._speed = DEFAULT_VOICE, 1.0
+        self._votes: collections.Counter = collections.Counter()  # Sprache → so viele Sätze der Antwort bis hierher
+        self._language = "de"  # … und damit die der Antwort
+        self._reader: _Piper | supertonic.Server | None = None
         self._player: subprocess.Popen | None = None
         self._folder: Path | None = None
         self._threads: list[threading.Thread] = []
@@ -415,7 +481,7 @@ class Speaker:
         with self._lock:
             self._voice, self._speed, self.tag = voice, speed, tag
             self.active = True
-        self._stream = SpeechStream(VOICES.get(voice, VOICES[DEFAULT_VOICES["de"]])["lang"])
+        self._votes, self._language, self._stream = collections.Counter(), get_language(), SpeechStream()
         if not self._threads:
             self._threads = [threading.Thread(target=self._synth_loop, daemon=True),
                              threading.Thread(target=self._play_loop, daemon=True)]
@@ -456,15 +522,32 @@ class Speaker:
         self.stop()
         if self._threads:
             self._texts.put((None, None))
-            self._wavs.put((None, None))
+            self._wavs.put((None, None, 0))
+        if self._reader and self._reader.proc:
+            self._reader.proc.kill()  # rechnet vielleicht noch
+            self._reader.proc.wait(5)
         if self._folder:
             shutil.rmtree(self._folder, ignore_errors=True)
 
     # -------------------------------------------------- Hintergrund
 
     def _put(self, sentences: list[str]):
+        """Die Stimme richtet sich nach der Sprache der ganzen Antwort, die Aussprache nach der des Satzes."""
+        if not sentences:
+            return
+        self._votes.update(vorlesetext.language_of(s, "") for s in sentences)
+        self._language = max(CODE_NOTE, key=lambda x: (self._votes[x], x == self._language))
+        self._voice = voice_for(self._voice, self._language)
+        languages = VOICES[self._voice]["languages"]
         for s in sentences:
-            self._texts.put((self._gen, s))
+            language = vorlesetext.language_of(s, self._language)
+            self._texts.put((self._gen, (CODE_NOTE[self._language] if s == CODE_NOTE["de"] else s, self._voice,
+                                         self._speed, language if language in languages else languages[0])))
+
+    def _waiting(self) -> float:
+        """So viele Sekunden Ton liegen bereit."""
+        with self._wavs.mutex:
+            return sum(seconds for _gen, _path, seconds in self._wavs.queue)
 
     def _state(self, active: bool):
         if self.on_state:
@@ -489,56 +572,60 @@ class Speaker:
         if self.on_error:
             self.on_error(message)
 
-    def _get_piper(self) -> _Piper:
-        key = (self._voice, self._speed)
-        if self._piper and self._piper.key == key and self._piper.proc.poll() is None:
-            return self._piper
-        self._close_piper()
-        exe = find_piper()
-        if not exe or not voice_ready(self._voice):
-            raise RuntimeError(tr('Die Sprachausgabe ist noch nicht installiert (Einstellungen → Sprache).'))
-        if not self._folder:
-            TEMP_DIR.mkdir(parents=True, exist_ok=True)
-            self._folder = TEMP_DIR / f"vorlesen-{os.getpid()}"
-        shutil.rmtree(self._folder, ignore_errors=True)
-        self._folder.mkdir(parents=True, exist_ok=True)
-        self._piper = _Piper(exe, self._voice, self._speed, self._folder, self.log)
-        return self._piper
+    def _speak(self, sentence: str, voice: str, speed: float, language: str) -> Path:
+        """Satz → WAV-Datei. Das Programm bleibt geladen, bis eine andere Stimme kommt oder lange nichts."""
+        own = VOICES[voice].get("supertonic")
+        key = supertonic.NAME if own else (voice, speed)
+        if not (self._reader and self._reader.key == key and (own or self._reader.proc.poll() is None)):
+            self._close_reader()
+            if not ready(voice):
+                raise RuntimeError(tr('Die Sprachausgabe ist noch nicht installiert (Einstellungen → Sprache).'))
+            if not self._folder:
+                TEMP_DIR.mkdir(parents=True, exist_ok=True)
+                self._folder = Path(tempfile.mkdtemp(prefix="vorlesen-", dir=TEMP_DIR))
+            # Jedes Mal ein neuer Ordner – aus dem alten wird vielleicht noch abgespielt
+            folder = Path(tempfile.mkdtemp(dir=self._folder))
+            self._reader = supertonic.Server(folder) if own else _Piper(find_piper(), voice, speed, folder, self.log)
+        text = vorlesetext.spoken(sentence, language) or sentence
+        return self._reader.say(text, own, 1 / speed, language) if own else self._reader.say(text)
 
-    def _close_piper(self):
-        if self._piper:
-            self._piper.close()
-            self._piper = None
+    def _close_reader(self):
+        if self._reader:
+            self._reader.close()
+            self._reader = None
 
     def _synth_loop(self):
         while True:
             try:
                 gen, sentence = self._texts.get(timeout=IDLE_SECONDS)
             except queue.Empty:
-                self._close_piper()  # lange nichts vorgelesen: Arbeitsspeicher freigeben
+                self._close_reader()  # lange nichts vorgelesen: Arbeitsspeicher freigeben
                 continue
             if gen is None:
-                self._close_piper()
+                self._close_reader()
                 return
+            while gen == self._gen and self._waiting() > AHEAD:
+                time.sleep(0.1)
             if gen != self._gen:
                 continue
             if sentence is None:
-                self._wavs.put((gen, None))
+                self._wavs.put((gen, None, 0))
                 continue
             try:
-                path = self._get_piper().say(sentence)
-            except Exception as e:  # piper fehlt oder stürzt ab – melden, nächstes Mal neu starten
-                self._close_piper()
+                path = self._speak(*sentence)
+                seconds = wav_seconds(path)
+            except Exception as e:  # Programm fehlt oder stürzt ab – melden, nächstes Mal neu starten
+                self._close_reader()
                 self._fail(gen, str(e))
                 continue
             if gen != self._gen:
                 path.unlink(missing_ok=True)
                 continue
-            self._wavs.put((gen, path))
+            self._wavs.put((gen, path, seconds))
 
     def _play_loop(self):
         while True:
-            gen, path = self._wavs.get()
+            gen, path, seconds = self._wavs.get()
             if gen is None:
                 return
             if path is None:  # Ende des Textes
@@ -549,7 +636,7 @@ class Speaker:
                 self._state(False)
                 continue
             try:
-                self._play(gen, path)
+                self._play(gen, path, seconds)
             except Exception as e:
                 self._fail(gen, tr('Wiedergabe fehlgeschlagen: {0}', e))
             finally:
@@ -558,9 +645,8 @@ class Speaker:
                 except OSError:
                     pass
 
-    def _play(self, gen: int, path: Path):
+    def _play(self, gen: int, path: Path, seconds: float):
         """Eine WAV-Datei abspielen – blockiert, bis sie zu Ende ist oder stop() kommt."""
-        seconds = wav_seconds(path)
         with self._lock:
             if gen != self._gen:
                 return

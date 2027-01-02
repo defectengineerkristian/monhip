@@ -163,13 +163,12 @@ class SpracheMixin:
 
         self.background(speech.remove_old_files, done)
 
-    # ---------------------------------------------------------------- Sprachausgabe (Piper)
+    # ---------------------------------------------------------------- Sprachausgabe
 
     def _tts_voice(self) -> str:
         """Schlüssel in sprachausgabe.VOICES – nur im Tk-Thread lesen."""
-        key = next((k for k, v in sprachausgabe.VOICES.items() if v["label"] == self.tts_voice_var.get()),
-                   self.cfg.get("tts_voice"))
-        return sprachausgabe.voice_key(key, self.cfg.get("ui_language", "de"))
+        return next((k for k, v in sprachausgabe.VOICES.items() if v["label"] == self.tts_voice_var.get()),
+                    sprachausgabe.DEFAULT_VOICE)
 
     def _tts_speed_key(self) -> str:
         return next((k for k, v in sprachausgabe.speed_labels().items() if v == self.tts_speed_var.get()), "normal")
@@ -182,12 +181,16 @@ class SpracheMixin:
         voice = self._tts_voice()
         if not sprachausgabe.ready(voice):
             if dialogs.askyesno(tr('Sprachausgabe'), tr(
-                    'Zum Vorlesen wird die Sprachausgabe (Piper und eine Stimme) gebraucht. Sie läuft komplett auf '
-                    'deinem PC.\n\nJetzt herunterladen (einmalig, etwa 20–135 MB je nach Stimme)?')):
+                    'Zum Vorlesen fehlt noch die Stimme. Sie läuft komplett auf deinem PC.\n\nJetzt herunterladen '
+                    '(einmalig, {0})?', sprachausgabe.download_size(voice))):
                 self.open_settings("speech")
                 self.download_tts(confirm=False)
             return
         self.speaker.say(text, voice, sprachausgabe.speed_value(self._tts_speed_key()), tag=text)
+
+    def try_voice(self):
+        """„Anhören“ neben der Auswahl – ein zweiter Klick beendet es."""
+        self.read_aloud(sprachausgabe.sample(self._tts_voice()))
 
     def _start_live_tts(self):
         """Zu Beginn einer Antwort: mit „automatisch vorlesen“ schon mitlesen."""
@@ -220,10 +223,10 @@ class SpracheMixin:
         self._download_flow(
             self.tts_btn, self.tts_status, tr('Sprachausgabe'), lambda: sprachausgabe.plan(voice),
             lambda plan: downloads.file_lines(
-                (f"Piper {plan['tag']}", plan["program"]),
+                (f"{plan['name']} {plan['tag']}", plan["program"]),
                 (tr('Stimme {0}', sprachausgabe.VOICES[voice]["label"]), plan["weights"])), sprachausgabe.install,
             lambda *_: tr('Installiert: {0} – „Vorlesen“ steht unter jeder Antwort.', sprachausgabe.describe(voice)),
-            lambda _p: sprachausgabe.describe(voice), confirm=confirm)
+            lambda _p: sprachausgabe.describe(voice), sprachausgabe.license_note(voice), confirm)
 
     # ---------------------------------------------------------------- Hörbuch (hoerbuch.py, hoerbuchtext.py)
 

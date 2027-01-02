@@ -329,7 +329,7 @@ class EinstellungenMixin:
         self._fill_memory()
 
     def _speech_tab(self, t: ttk.Frame):
-        """Spracherkennung (Cohere Transcribe), Sprachausgabe (Piper) und Hörbuch (Qwen3-TTS über audio.cpp)."""
+        """Spracherkennung (Cohere Transcribe), Sprachausgabe (Supertonic, Piper) und Hörbuch (Qwen3-TTS)."""
         wrap = round(600 * self.ui_scale)
         self.speech_lang_var = tk.StringVar(value=next((k for k, v in speech.LANGUAGES.items()
                                                         if v == self.cfg["speech_language"]), tr("Deutsch")))
@@ -355,7 +355,7 @@ class EinstellungenMixin:
             row=7, column=0, columnspan=2, sticky="w", pady=(0, 12))
         self.tts_btn = ttk.Button(t, text=tr('Sprachausgabe herunterladen / aktualisieren'), command=self.download_tts)
         self.tts_btn.grid(row=8, column=0, columnspan=2, sticky="w")
-        voice = sprachausgabe.voice_key(self.cfg["tts_voice"], self.cfg["ui_language"])
+        voice = sprachausgabe.voice_key(self.cfg["tts_speaker"])
         self.tts_status = tk.StringVar(value=sprachausgabe.describe(voice))
         ttk.Label(t, textvariable=self.tts_status, style="Muted.TLabel", wraplength=wrap).grid(
             row=9, column=0, columnspan=2, sticky="w", pady=(2, 12))
@@ -366,10 +366,14 @@ class EinstellungenMixin:
                 (tr('Stimme'), self.tts_voice_var, [v["label"] for v in sprachausgabe.VOICES.values()]),
                 (tr('Tempo'), self.tts_speed_var, list(speeds.values()))), 10):
             ttk.Label(t, text=label).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=3)
-            combo = ttk.Combobox(t, textvariable=var, values=values, state="readonly", width=48)
-            combo.grid(row=r, column=1, sticky="w", pady=3)
+            row = ttk.Frame(t)
+            row.grid(row=r, column=1, sticky="w", pady=3)
+            combo = ttk.Combobox(row, textvariable=var, values=values, state="readonly", width=48)
+            combo.pack(side=tk.LEFT)
             self.theme.register_combo(combo)
             combo.bind("<<ComboboxSelected>>", lambda e: self.tts_status.set(sprachausgabe.describe(self._tts_voice())))
+            if var is self.tts_voice_var:
+                ttk.Button(row, text=tr('Anhören'), command=self.try_voice).pack(side=tk.LEFT, padx=(8, 0))
         self.tts_auto_var = tk.BooleanVar(value=self.cfg["tts_auto"])
         ttk.Checkbutton(t, text=tr('Antworten automatisch vorlesen'), variable=self.tts_auto_var).grid(
             row=12, column=0, columnspan=2, sticky="w", pady=(8, 0))
@@ -792,7 +796,7 @@ class EinstellungenMixin:
             "screenshots_enabled": self.screen_var.get(),
             "control_enabled": self.control_var.get(),
             "speech_language": self._speech_language(),
-            "tts_voice": self._tts_voice(),
+            "tts_speaker": self._tts_voice(),
             "tts_speed": self._tts_speed_key(),
             "tts_auto": self.tts_auto_var.get(),
             "audiobook_voice": self._audiobook_voice(),
